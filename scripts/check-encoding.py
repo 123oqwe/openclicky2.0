@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-NAMES = {"open", "read_text", "write_text"}
+NAMES = {"open", "read_text", "write_text", "run"}
 
 
 def offenders(path):
@@ -23,6 +23,12 @@ def offenders(path):
         if name not in NAMES:
             continue
         if any(kw.arg == "encoding" for kw in node.keywords):
+            continue
+        # subprocess with text=True decodes child output with the locale codec, which is
+        # cp1252 on Windows, and a UTF-8 document from a child process then raises there
+        # while passing everywhere else.
+        if name == "run" and any(kw.arg == "text" for kw in node.keywords):
+            found.append(f"{path.relative_to(ROOT)}:{node.lineno}: runs a subprocess with text=True and no encoding")
             continue
         if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, bytes):
             continue

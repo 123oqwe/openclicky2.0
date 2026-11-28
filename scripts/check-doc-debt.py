@@ -24,7 +24,7 @@ def violations():
     for script in ("criteria-coverage.py", "doc-audit.py"):
         run = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / script), "--check"],
-            capture_output=True, text=True, cwd=ROOT,
+            capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
         )
         for line in (run.stdout + run.stderr).splitlines():
             if not line.startswith("VIOLATION:"):
@@ -72,7 +72,7 @@ def touched_entries(known):
             continue
         diff = subprocess.run(
             ["git", "diff", "-U0", "origin/main...HEAD", "--", path],
-            capture_output=True, text=True, cwd=ROOT,
+            capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
         ).stdout
         for line in diff.splitlines():
             if not line.startswith("@@"):
@@ -106,7 +106,7 @@ def main():
         failed = True
 
     base = subprocess.run(["git", "show", "origin/main:docs/.doc-debt"],
-                          capture_output=True, text=True, cwd=ROOT)
+                          capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
     if base.returncode == 0:
         was = len([l for l in base.stdout.splitlines() if l.strip() and not l.startswith("#")])
         if len(known) > was:
