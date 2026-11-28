@@ -30,7 +30,7 @@ def main():
     floor = float(open(args.floor, encoding="utf-8").read().strip())
     previous = subprocess.run(
         ["git", "show", f"origin/main:{args.floor}"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8",
     )
     if previous.returncode == 0 and previous.stdout.strip():
         was = float(previous.stdout.strip())
