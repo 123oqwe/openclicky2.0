@@ -1,0 +1,2 @@
+platform: any
+encoding-declared|python3 scripts/break-one.py scripts/check-doc-debt.py "DEBT.read_text(encoding=\"utf-8\")" "DEBT.read_text()"|python3 scripts/check-encoding.py
