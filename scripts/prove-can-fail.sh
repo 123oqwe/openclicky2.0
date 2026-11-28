@@ -155,6 +155,18 @@ case_platform() {
     sed -n 's/^platform:[[:space:]]*//p' "$1" | head -1
 }
 
+case_requires() {
+    sed -n 's/^requires:[[:space:]]*//p' "$1" | head -1
+}
+
+# A missing tool is not a platform. Saying `platform: linux` here would have produced a
+# green that depended on the order of steps inside one workflow file.
+requires_met() {
+    local tool
+    tool="$(case_requires "$1")"
+    [ -z "$tool" ] || command -v "$tool" >/dev/null 2>&1
+}
+
 case_line() {
     grep -v -e '^platform:' -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$1" | head -1
 }
@@ -182,6 +194,7 @@ case "${1:-}" in
 --list)
     for f in $(case_files); do
         platform_matches "$(case_platform "$f")" || continue
+        requires_met "$f" || continue
         case_name "$f"
         echo
     done
@@ -216,8 +229,13 @@ case "${1:-}" in
     status=0
     CASES_RUN=0
     listed=0
+    skipped=""
     for f in $(case_files); do
         platform_matches "$(case_platform "$f")" || continue
+        if ! requires_met "$f"; then
+            skipped="${skipped}  skipped: $(case_name "$f") (requires $(case_requires "$f"))\n"
+            continue
+        fi
         listed=$((listed + 1))
         name="$(case_name "$f")"
         if [ -z "$name" ]; then
@@ -257,6 +275,7 @@ case "${1:-}" in
         exit 1
     fi
     echo "prove-can-fail: $CASES_RUN guards, every one went red when its fix was removed"
+    [ -z "$skipped" ] || printf '%b' "$skipped"
     exit 0
     ;;
 esac
