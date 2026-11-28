@@ -46,6 +46,8 @@ note "== docs: numbering and coverage =="
 # One owner for both audits. check-doc-debt.py runs doc-audit.py and
 # criteria-coverage.py itself and merges their findings, so running either of them
 # again here would report the recorded debt a second time with nothing to compare it to.
+python3 scripts/check-encoding.py \
+  || bad "a script opens a file without naming its encoding; Windows reads cp1252 (scripts/check-encoding.py)"
 python3 scripts/check-doc-debt.py \
   || bad "documentation debt changed: new debt appeared, a recorded entry went stale, or the record grew (scripts/check-doc-debt.py)"
 python3 scripts/ref-check.py >/dev/null || bad "broken cross-reference (section, ADR id or path)"
