@@ -106,7 +106,14 @@ prove() {
 
     report "$name: clean" "exit 0"
     local summary
-    summary="$(printf '%s\n' "$broken_out" | grep -vE '^[[:space:]]*$' | grep -m1 -E 'VIOLATION|error|FAILED|Traceback' || true)"
+    # Anchored, so a test whose name contains "error" is not mistaken for a diagnosis:
+    # `test an_unreadable_state_is_an_error ... ok` used to be printed as if it were one.
+    # `error` must be followed by `[` or `:`; VIOLATION first because it names the rule.
+    summary="$(
+        printf '%s\n' "$broken_out" \
+            | grep -E '^(VIOLATION|error(\[|:)|test result: FAILED|--- FAILED|Traceback|coverage:)' \
+            | head -1
+    )"
     [ -n "$summary" ] || summary="(no diagnostic line; exit $broken_rc)"
     report "$name: broken" "exit $broken_rc — $summary"
     return 0
