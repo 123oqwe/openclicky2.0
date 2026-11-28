@@ -2,7 +2,7 @@
 """Replace one literal in one file, and refuse to pretend it worked.
 
     break-one.py <path> <old> <new>
-    break-one.py <path> <old> <new> --append
+    break-one.py <path> <old> <new> [--append | --append-file <path>]
 
 A break command that quietly matches nothing is worse than no break at all: the check
 stays green, the pair is printed as proof, and the guard has been validated by a test
@@ -15,13 +15,17 @@ import pathlib
 import sys
 
 if len(sys.argv) < 4:
-    print("usage: break-one.py <path> <old> <new> [--append]", file=sys.stderr)
+    print("usage: break-one.py <path> <old> <new> [--append | --append-file <path>]", file=sys.stderr)
     sys.exit(2)
 
 path = pathlib.Path(sys.argv[1])
 old = sys.argv[2]
 new = sys.argv[3]
 append = "--append" in sys.argv[4:]
+append_file = None
+if "--append-file" in sys.argv:
+    append_file = sys.argv[sys.argv.index("--append-file") + 1]
+    append = True
 
 if not path.exists():
     print(f"break-one: {path} does not exist", file=sys.stderr)
@@ -39,6 +43,8 @@ new = new.replace("\\n", "\n")
 
 raw = path.read_bytes()
 old_b = old.encode("utf-8")
+if append_file is not None:
+    new = "\n" + open(append_file, encoding="utf-8").read().rstrip("\n")
 new_b = (old + new).encode("utf-8") if append else new.encode("utf-8")
 if old_b not in raw:
     print(f"break-one: {old!r} is not in {path}", file=sys.stderr)

@@ -37,6 +37,16 @@ def main():
         if floor < was:
             print(f"VIOLATION: the coverage floor was lowered from {was} to {floor}")
             return 1
+    else:
+        # "The baseline is not there yet" and "I could not read the baseline" are
+        # different facts. The first is allowed once, when this file is introduced. The
+        # second means the comparison silently stopped happening, which is how a floor
+        # gets lowered without anyone noticing.
+        err = previous.stderr or ""
+        missing = "does not exist" in err or "exists on disk, but not in" in err
+        if not missing:
+            print("VIOLATION: cannot read the baseline scripts/coverage-floor from origin/main")
+            return 1
     print(f"coverage: {actual}% lines, floor {floor}%")
     if actual < floor:
         print(f"VIOLATION: line coverage fell to {actual}%, below the floor of {floor}%")

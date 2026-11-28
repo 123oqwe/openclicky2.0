@@ -168,7 +168,7 @@ requires_met() {
 }
 
 case_line() {
-    grep -v -e '^platform:' -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$1" | head -1
+    grep -v -e '^platform:' -e '^requires:' -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$1" | head -1
 }
 
 case_name() {
