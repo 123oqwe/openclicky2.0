@@ -1,0 +1,3 @@
+surface-baseline-not-ancestor|python3 scripts/break-one.py scripts/check-new-tests.py '    compare = (git("merge-base", base, "HEAD") or base).strip()' '    compare = (git("merge-base", base, "HEAD") or base).strip()
+    if git("merge-base", "--is-ancestor", base, "HEAD") is None:
+        return 1'|python3 -c 'import pathlib,subprocess;t=subprocess.run(["git","rev-parse","HEAD^{tree}"],capture_output=True,text=True,encoding="utf-8").stdout.strip();c=subprocess.run(["git","commit-tree",t,"-m","chore: fixture"],capture_output=True,text=True,encoding="utf-8").stdout;pathlib.Path("docs/.surface-baseline").write_text(c,encoding="utf-8")' && python3 scripts/check-new-tests.py

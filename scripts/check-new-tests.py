@@ -192,19 +192,19 @@ def main(argv):
     if git("rev-parse", "--verify", "--quiet", base) is None:
         print(f"surface baseline {base[:7]} is not in this clone; run --rebase")
         return 1
-    # A squash merge rewrites the branch, so a baseline recorded from that branch
-    # is no longer an ancestor of main. Comparing across the two lines reports
-    # every function as new, which is noise, not a finding.
-    # A shallow checkout cannot answer "is this an ancestor", so the question is not
-    # asked there. The diff below still fails loudly if the baseline object is absent,
-    # which is the case that actually matters.
-    shallow = git("rev-parse", "--is-shallow-repository") or ""
-    if shallow.strip() != "true" and base != head() and git("merge-base", "--is-ancestor", base, "HEAD") is None:
+    # The baseline is a commit id, and a commit id can stop being an ancestor of
+    # HEAD without anything in the code changing: a squash merge rewrites the branch
+    # it came from, and a shallow clone cannot answer the question at all. Failing
+    # on that turned a main build red while every file was fine — the same shape as
+    # a non-forced fetch of `main`, where a bookkeeping ref decides whether a job is
+    # green. Compare against the merge base when there is one, because that is the
+    # narrowest honest diff, and against the baseline tree otherwise.
+    compare = (git("merge-base", base, "HEAD") or base).strip()
+    if base != head() and compare != base:
         print(
-            f"surface baseline {base[:7]} is not an ancestor of HEAD (squashed away?). "
-            "Run --rebase to record the current commit."
+            f"note: baseline {base[:7]} is not an ancestor of HEAD, so the diff starts at "
+            f"the merge base {compare[:7]}. Run --rebase to record a fresh baseline."
         )
-        return 1
 
     matrix = MATRIX.read_text(encoding="utf-8")
     # Backticked spans, matched whole. A substring test let `pub fn the` pass because
@@ -221,7 +221,7 @@ def main(argv):
     }
 
     missing, ghosts = [], []
-    for name in new_public_fns(base):
+    for name in new_public_fns(compare):
         if name not in tests:
             missing.append(name)
             continue
