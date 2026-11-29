@@ -1,0 +1,1 @@
+dictation-types-once|python3 scripts/break-one.py crates/core/src/dictation.rs '        let (_, remaining) = merge_partial(\&injected, \&final_text);' '        let remaining = final_text.clone();'|cargo test -q -p openclicky-core --test e2e_dictation the_utterance_is_typed_once
