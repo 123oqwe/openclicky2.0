@@ -75,6 +75,10 @@ note "== docs: numbering and coverage =="
 # again here would report the recorded debt a second time with nothing to compare it to.
 python3 scripts/check-encoding.py \
   || bad "a script opens a file without naming its encoding; Windows reads cp1252 (scripts/check-encoding.py)"
+python3 scripts/check-new-tests.py \
+  || bad "a new public function has no test-matrix row, or a row names a case that is not there (scripts/check-new-tests.py)"
+python3 scripts/check-tc-ids.py \
+  || bad "a test case named in docs has no row in the matrix (scripts/check-tc-ids.py)"
 python3 scripts/check-doc-debt.py \
   || bad "documentation debt changed: new debt appeared, a recorded entry went stale, or the record grew (scripts/check-doc-debt.py)"
 python3 scripts/ref-check.py >/dev/null || bad "broken cross-reference (section, ADR id or path)"
