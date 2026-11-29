@@ -1,0 +1,2 @@
+platform: linux
+install-runs|python3 scripts/break-one.py scripts/install.sh 'die "the downloaded binary' 'true "the downloaded binary'|bash scripts/check-install-runs.sh

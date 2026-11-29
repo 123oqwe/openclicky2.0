@@ -161,8 +161,27 @@ install_cli() {
     mkdir -p "$PREFIX"
     mv "$tmp/openclicky" "$PREFIX/openclicky"
     chmod +x "$PREFIX/openclicky"
-    say "installed $("$PREFIX/openclicky" --version 2>/dev/null || echo openclicky)"
+    local version
+    if ! version="$(require_runnable "$PREFIX/openclicky")"; then
+        rm -f "$PREFIX/openclicky"
+        die "the downloaded binary does not run on this system, so nothing was installed. The line above is what it said."
+    fi
+    say "installed ${version}"
     say "  at ${PREFIX}/openclicky"
+}
+
+# `--version` is the only proof that this binary runs here. Without it,
+# `version `GLIBC_2.39' not found`, `cannot execute binary file` and `Bad CPU type in
+# executable` all read as a successful install: the failure then arrives later as an
+# unrelated exit code from whatever tries to start the app. PR #170 spent a whole
+# round chasing GLIBC_2.39 that this line had already printed and discarded.
+require_runnable() {
+    local bin="$1" out
+    if ! out="$("$bin" --version 2>&1)"; then
+        printf '%s\n' "$out" | head -1 >&2
+        return 1
+    fi
+    printf '%s' "$out"
 }
 
 install_desktop() {
