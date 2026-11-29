@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# A commit id that is not an ancestor of HEAD, for the case that proves the
-# surface check does not require one. Built from HEAD's own tree, so the diff it
-# produces is empty and the commit is garbage the moment it is made.
+# A baseline file holding a commit id that is not an ancestor of HEAD, for the case
+# that proves the surface check does not require one. The commit is built from HEAD's
+# own tree, so the diff it produces is empty and it is garbage the moment it is made.
+# Prints the path of the file it wrote, for SURFACE_BASELINE.
 set -eu
-tree="$(git rev-parse 'HEAD^{tree}')"
-git commit-tree "$tree" -m "chore: dangling baseline fixture"
+out="${TMPDIR:-/tmp}/openclicky-surface-baseline.$$"
+git commit-tree "$(git rev-parse 'HEAD^{tree}')" -m "chore: dangling baseline fixture" >"$out"
+printf '%s\n' "$out"
