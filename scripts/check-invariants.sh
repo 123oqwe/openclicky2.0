@@ -35,6 +35,8 @@ else
     base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
   fi
   range=$(git log --no-merges --format=%B "$base"..HEAD 2>/dev/null)
+  note "   diag: head=$(git rev-parse --short HEAD) p1=$(git rev-parse --short HEAD^1 2>/dev/null || echo none) p2=$(git rev-parse --short HEAD^2 2>/dev/null || echo none) origin_main=$(git rev-parse --short "$main_ref" 2>/dev/null || echo none)"
+  note "   diag: first=$(git log --oneline "$base"..HEAD 2>/dev/null | tail -1 | cut -c1-60)"
   note "   diag: base=$(printf '%s' "$base" | cut -c1-7) commits=$(git rev-list --no-merges --count "$base"..HEAD 2>/dev/null) body_lines=$(printf '%s\n' "$range" | grep -c . || true)"
   # Per commit, so the report names the commit instead of a line number in a concatenated
   # log. 1296 was unactionable; a hash and a subject is not.
