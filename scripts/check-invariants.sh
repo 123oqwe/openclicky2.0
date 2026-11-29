@@ -35,6 +35,13 @@ else
     base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
   fi
   range=$(git log --no-merges --format=%B "$base"..HEAD 2>/dev/null)
+  # A base that is not an ancestor of HEAD makes `base..HEAD` mean "all of HEAD", which is
+  # how main's own #77/#78/#80 ended up judged as if this branch wrote them.
+  if ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
+    note "   diag: base $base is not an ancestor of HEAD"
+    base=$(git merge-base --all "$main_ref" HEAD 2>/dev/null | tail -1)
+    note "   diag: fell back to $base"
+  fi
   note "   diag: head=$(git rev-parse --short HEAD) p1=$(git rev-parse --short HEAD^1 2>/dev/null || echo none) p2=$(git rev-parse --short HEAD^2 2>/dev/null || echo none) origin_main=$(git rev-parse --short "$main_ref" 2>/dev/null || echo none)"
   note "   diag: first=$(git log --oneline "$base"..HEAD 2>/dev/null | tail -1 | cut -c1-60)"
   note "   diag: base=$(printf '%s' "$base" | cut -c1-7) commits=$(git rev-list --no-merges --count "$base"..HEAD 2>/dev/null) body_lines=$(printf '%s\n' "$range" | grep -c . || true)"
