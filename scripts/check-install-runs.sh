@@ -9,6 +9,11 @@
 #
 # The machine that cannot run the artifact is the only case that matters here, so this
 # builds a fake release whose binary fails the way a loader fails.
+#
+# An upgrade has a second failure of the same kind. The probe used to run only after
+# the download had replaced `$PREFIX/openclicky`, and a failed probe then deleted that
+# path. A person who already had a working CLI was left with nothing, and the error
+# still said nothing was installed.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
@@ -61,7 +66,37 @@ if [ -e "$root/prefix/openclicky" ]; then
     bad "install.sh left a binary behind that cannot run on this machine"
 fi
 
+# The prefix above is empty, so it cannot show that a working CLI survives. Plant
+# one and run the same bad release again.
+cat >"$root/prefix/openclicky" <<'GOOD'
+#!/bin/sh
+echo "openclicky 1.0.0"
+GOOD
+chmod +x "$root/prefix/openclicky"
+
+up_out="$(
+    PREFIX="$root/prefix" NO_LAUNCH=1 \
+        RELEASE_BASE="file://$root/rel" RELEASES_API="file://$root/rel/release.json" \
+        sh scripts/install.sh 2>&1
+)" && up_rc=0 || up_rc=$?
+
+if [ "$up_rc" -eq 0 ]; then
+    bad "install.sh exited 0 when upgrading to a binary that will not run"
+fi
+case "$up_out" in
+*GLIBC_2.39*) ;;
+*) bad "a failed upgrade never said why the binary will not run" ;;
+esac
+kept="$("$root/prefix/openclicky" --version 2>/dev/null || true)"
+if [ "$kept" != "openclicky 1.0.0" ]; then
+    bad "a failed upgrade removed the working CLI (left: ${kept:-nothing})"
+fi
+extras="$(find "$root/prefix" -mindepth 1 -maxdepth 1 ! -name openclicky -print)"
+if [ -n "$extras" ]; then
+    bad "a failed upgrade left extra files in PREFIX: $extras"
+fi
+
 if [ "$fail" -eq 0 ]; then
-    echo "   ok: a binary that will not run is refused, named and removed"
+    echo "   ok: a binary that will not run is refused and named, and a working CLI stays"
 fi
 exit "$fail"

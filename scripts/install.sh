@@ -145,10 +145,13 @@ install_cli() {
     base="$(release_base)"
     url="${base}/${asset}"
 
-    # global on purpose: the EXIT trap outlives this function, and a local would
-    # be gone by the time it fires.
+    # Both are global on purpose: the EXIT trap outlives this function, and a
+    # local would be gone by the time it fires. `_install_stage` is cleared
+    # after the rename, so the trap removes the probed file only when this
+    # function exits before that rename.
     tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
+    _install_stage=""
+    trap 'rm -rf "$tmp"; [ -n "${_install_stage:-}" ] && rm -f "$_install_stage"' EXIT
 
     say "downloading ${asset}"
     command -v curl >/dev/null 2>&1 || die "curl is required"
@@ -156,16 +159,23 @@ install_cli() {
     verify_asset "$tmp/openclicky" "$asset" "$base"
 
     # Artifact uploads do not keep the executable bit, so the download is 644 and
-    # has to be made runnable before anything else.
+    # has to be made runnable before anything else. Probe a sibling in `$PREFIX`
+    # and rename it over the real path only after `--version` works, so a download
+    # that cannot start leaves a working CLI where it was. `$tmp` is often mounted
+    # noexec, so the probe has to run on the filesystem the binary will live on.
     chmod +x "$tmp/openclicky"
     mkdir -p "$PREFIX"
-    mv "$tmp/openclicky" "$PREFIX/openclicky"
-    chmod +x "$PREFIX/openclicky"
+    _install_stage="${PREFIX}/openclicky.installing"
+    rm -f "$_install_stage"
+    mv "$tmp/openclicky" "$_install_stage"
+    chmod +x "$_install_stage"
     local version
-    if ! version="$(require_runnable "$PREFIX/openclicky")"; then
-        rm -f "$PREFIX/openclicky"
+    if ! version="$(require_runnable "$_install_stage")"; then
         die "the downloaded binary does not run on this system, so nothing was installed. The line above is what it said."
     fi
+    mv "$_install_stage" "$PREFIX/openclicky"
+    _install_stage=""
+    chmod +x "$PREFIX/openclicky"
     say "installed ${version}"
     say "  at ${PREFIX}/openclicky"
 }
