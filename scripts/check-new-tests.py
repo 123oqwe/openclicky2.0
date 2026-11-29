@@ -13,13 +13,17 @@ useless as a rule.
     check-new-tests.py            compare HEAD against the baseline
     check-new-tests.py --rebase   record HEAD as the new baseline
 """
+import os
 import pathlib
 import re
 import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BASELINE = ROOT / "docs" / ".surface-baseline"
+# Overridable so the guard can hand it a baseline that is not an ancestor of HEAD
+# without touching a tracked file. A check whose fixture rewrites the tree under
+# test is a check that fails when something else runs first.
+BASELINE = pathlib.Path(os.environ.get("SURFACE_BASELINE") or (ROOT / "docs" / ".surface-baseline"))
 MATRIX = ROOT / "docs" / "04-test-design.md"
 
 
