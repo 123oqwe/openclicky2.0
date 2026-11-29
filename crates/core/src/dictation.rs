@@ -433,7 +433,7 @@ impl DictationEngine {
 
         Ok(DictationResult {
             final_text,
-            injected_text: injected_text,
+            injected_text,
             outcome,
             charged_units: units,
         })
