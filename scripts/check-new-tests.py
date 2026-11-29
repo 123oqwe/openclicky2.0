@@ -47,7 +47,7 @@ def new_public_fns(base):
     # "new public function" was a getter on a test double.
     diff = git(
         "diff",
-        f"{base}...HEAD",
+        base,
         "-U0",
         "--",
         "crates",
@@ -61,7 +61,47 @@ def new_public_fns(base):
         )
     added = {m.group(1) for m in re.finditer(r"^\+\s*pub fn (\w+)", diff, re.M)}
     removed = {m.group(1) for m in re.finditer(r"^-\s*pub fn (\w+)", diff, re.M)}
-    return sorted(added - removed)
+    return sorted(added - removed | set(trait_methods(diff)))
+
+
+def enclosing_block(path, line):
+    """The nearest `trait` or `impl` line above `line`, or None."""
+    source = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    for index in range(min(line, len(source)) - 1, -1, -1):
+        if re.match(r"\s*(pub\s+)?(unsafe\s+)?(trait|impl)\b", source[index]):
+            return source[index].strip()
+        if re.match(r"\s*(pub\s+)?fn\b", source[index]) and index != line - 1:
+            continue
+    return None
+
+
+def trait_methods(diff):
+    """Functions added inside a trait or an impl block.
+
+    A new method on `Clock` is new contract surface exactly like a new `pub fn`: an
+    implementor can be written against it and no case in the matrix proves it. Only
+    `pub fn` was matched, so `fn zzq_trait_probe` inside `pub trait Clock` was
+    invisible to this rule.
+    """
+    found, path, new_line = set(), None, 0
+    for line in diff.splitlines():
+        if line.startswith("+++ b/"):
+            path, new_line = line[6:].strip(), 0
+            continue
+        header = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+        if header:
+            new_line = int(header.group(1))
+            continue
+        if path is None:
+            continue
+        if line.startswith("+"):
+            name = re.match(r"\+\s*(?:pub\s+)?(?:async\s+)?fn (\w+)", line)
+            if name and enclosing_block(path, new_line) is not None:
+                found.add(name.group(1))
+            new_line += 1
+        elif not line.startswith("-"):
+            new_line += 1
+    return found
 
 
 def main(argv):
@@ -82,7 +122,11 @@ def main(argv):
     # A squash merge rewrites the branch, so a baseline recorded from that branch
     # is no longer an ancestor of main. Comparing across the two lines reports
     # every function as new, which is noise, not a finding.
-    if base != head() and git("merge-base", "--is-ancestor", base, "HEAD") is None:
+    # A shallow checkout cannot answer "is this an ancestor", so the question is not
+    # asked there. The diff below still fails loudly if the baseline object is absent,
+    # which is the case that actually matters.
+    shallow = git("rev-parse", "--is-shallow-repository") or ""
+    if shallow.strip() != "true" and base != head() and git("merge-base", "--is-ancestor", base, "HEAD") is None:
         print(
             f"surface baseline {base[:7]} is not an ancestor of HEAD (squashed away?). "
             "Run --rebase to record the current commit."
@@ -90,11 +134,35 @@ def main(argv):
         return 1
 
     matrix = MATRIX.read_text(encoding="utf-8")
-    missing = [name for name in new_public_fns(base) if name not in matrix]
-    if missing:
-        print(f"{len(missing)} new public function(s) have no line in the test matrix:")
+    # Backticked spans, matched whole. A substring test let `pub fn the` pass because
+    # the matrix contains the word "the" somewhere, and a row naming a test that does
+    # not exist satisfied nothing at all.
+    named = [span.strip() for span in re.findall(r"`([^`]+)`", matrix)]
+    # Only spans whose left side is a file path point at a callable source of truth.
+    # `MicrophoneAccess::as_str` names a type, and demanding a file called
+    # MicrophoneAccess reported two rows as broken that were fine.
+    tests = {
+        path.split("::")[-1]: path.split("::")[0]
+        for path in named
+        if "::" in path and (".rs" in path.split("::")[0] or "/" in path.split("::")[0])
+    }
+
+    missing, ghosts = [], []
+    for name in new_public_fns(base):
+        if name not in tests:
+            missing.append(name)
+            continue
+        source = ROOT / tests[name]
+        if not source.exists():
+            ghosts.append(f"{name} -> {tests[name]} does not exist")
+        elif not re.search(rf"\bfn {re.escape(name)}\b", source.read_text(encoding="utf-8")):
+            ghosts.append(f"{name} -> {tests[name]} has no `fn {name}`")
+
+    if missing or ghosts:
         for name in missing:
-            print("  -", name)
+            print(f"VIOLATION: new public function `{name}` has no test-matrix row")
+        for line in ghosts:
+            print(f"VIOLATION: matrix row names a case that is not there: {line}")
         print("Add the case to docs/04-test-design.md, or drop the function.")
         return 1
     print("new public surface is reflected in the test matrix")

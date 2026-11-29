@@ -1,0 +1,2 @@
+platform: any
+new-public-fn-named|python3 scripts/break-one.py crates/core/src/usage.rs "pub struct" "pub fn thething() -> u8 { 1 }\n\npub struct"|python3 scripts/check-new-tests.py

@@ -1,0 +1,2 @@
+platform: any
+trait-method-named|python3 scripts/break-one.py crates/core/src/ports.rs "    fn monotonic_ms(&self) -> u64;" "    fn monotonic_ms(&self) -> u64;\n    fn zzq_trait_probe(&self) -> u8;"|python3 scripts/check-new-tests.py
