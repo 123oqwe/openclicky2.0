@@ -104,7 +104,11 @@ jobs:
           cargo install cargo-llvm-cov --locked
           # actions/checkout fetches one commit on a shallow clone, so origin/main is
           # not a ref yet and the floor comparison would have nothing to compare with.
-          git fetch --depth=1 origin main:refs/remotes/origin/main
+          # A remote-tracking ref is ours to move: without the leading `+`, a PR
+          # whose checkout already has an older origin/main is rejected with
+          # "non-fast-forward" and the whole coverage step fails before it measures
+          # anything. That is a red job about a bookkeeping ref, not about coverage.
+          git fetch --depth=1 origin +refs/heads/main:refs/remotes/origin/main
           echo "baseline ref: $(git rev-parse --short origin/main)"
           echo "baseline value: $(git show origin/main:scripts/coverage-floor 2>&1 | head -1)"
           cargo llvm-cov --workspace --summary-only > /tmp/coverage.txt
