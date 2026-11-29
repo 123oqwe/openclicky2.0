@@ -184,11 +184,13 @@ case_name() {
     printf '%s' "${line%%|*}"
 }
 
+# Split on the outer bars only. A break command may contain `|` of its own (a table cell,
+# a shell pipe), and taking the first bar after the name cut those commands in half.
 case_break() {
     local line rest
     line="$(case_line "$1")"
     rest="${line#*|}"
-    printf '%s' "${rest%%|*}"
+    printf '%s' "${rest%|*}"
 }
 
 case_check() {

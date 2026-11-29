@@ -47,7 +47,7 @@ def new_public_fns(base):
     # "new public function" was a getter on a test double.
     diff = git(
         "diff",
-        f"{base}...HEAD",
+        base,
         "-U0",
         "--",
         "crates",
@@ -90,11 +90,35 @@ def main(argv):
         return 1
 
     matrix = MATRIX.read_text(encoding="utf-8")
-    missing = [name for name in new_public_fns(base) if name not in matrix]
-    if missing:
-        print(f"{len(missing)} new public function(s) have no line in the test matrix:")
+    # Backticked spans, matched whole. A substring test let `pub fn the` pass because
+    # the matrix contains the word "the" somewhere, and a row naming a test that does
+    # not exist satisfied nothing at all.
+    named = [span.strip() for span in re.findall(r"`([^`]+)`", matrix)]
+    # Only spans whose left side is a file path point at a callable source of truth.
+    # `MicrophoneAccess::as_str` names a type, and demanding a file called
+    # MicrophoneAccess reported two rows as broken that were fine.
+    tests = {
+        path.split("::")[-1]: path.split("::")[0]
+        for path in named
+        if "::" in path and (".rs" in path.split("::")[0] or "/" in path.split("::")[0])
+    }
+
+    missing, ghosts = [], []
+    for name in new_public_fns(base):
+        if name not in tests:
+            missing.append(name)
+            continue
+        source = ROOT / tests[name]
+        if not source.exists():
+            ghosts.append(f"{name} -> {tests[name]} does not exist")
+        elif not re.search(rf"\bfn {re.escape(name)}\b", source.read_text(encoding="utf-8")):
+            ghosts.append(f"{name} -> {tests[name]} has no `fn {name}`")
+
+    if missing or ghosts:
         for name in missing:
-            print("  -", name)
+            print(f"VIOLATION: new public function `{name}` has no test-matrix row")
+        for line in ghosts:
+            print(f"VIOLATION: matrix row names a case that is not there: {line}")
         print("Add the case to docs/04-test-design.md, or drop the function.")
         return 1
     print("new public surface is reflected in the test matrix")
