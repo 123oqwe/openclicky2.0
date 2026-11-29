@@ -280,6 +280,14 @@ jobs:
             echo "::error::no artifacts to checksum"
             exit 1
           }
+      - name: The published verifier accepts what we just published
+        # scripts/verify-checksums.sh shipped for two releases and was never run by
+        # anything, including by us on the release it exists to check. A verifier
+        # nobody runs is a claim, not a check.
+        shell: bash
+        run: |
+          cd artifacts
+          bash ../scripts/verify-checksums.sh SHA256SUMS
       - name: Publish with gh
         # softprops/action-gh-release races with its own asset metadata updates:
         # uploading in parallel produced "error updating release asset metadata
