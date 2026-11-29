@@ -47,7 +47,7 @@ def new_public_fns(base):
     # "new public function" was a getter on a test double.
     diff = git(
         "diff",
-        f"{base}...HEAD",
+        base,
         "-U0",
         "--",
         "crates",

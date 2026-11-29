@@ -60,7 +60,7 @@ def added_names():
     if not base:
         return {}
     diff = subprocess.run(
-        ["git", "diff", f"{base}...HEAD", "-U0", "--", "docs"],
+        ["git", "diff", base, "-U0", "--", "docs"],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
     )
     if diff.returncode != 0:
