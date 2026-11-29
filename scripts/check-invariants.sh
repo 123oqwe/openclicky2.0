@@ -174,6 +174,10 @@ if [ "$has_code" -eq 1 ]; then
   python3 scripts/check-platform-gates.py >/dev/null \
     || bad "a platform-only path has no cfg gate (scripts/check-platform-gates.py)"
 
+  note "== the block walk can tell a method from a free function =="
+  python3 scripts/check-new-tests.py --self-test \
+    || bad "the surface check counts functions in a mod as trait methods"
+
   note "== new public surface has a line in the test matrix =="
   python3 scripts/check-new-tests.py \
     || bad "a new public function has no case in docs/04-test-design.md"

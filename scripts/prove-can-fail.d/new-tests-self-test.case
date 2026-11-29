@@ -1,0 +1,1 @@
+new-tests-self-test|python3 scripts/break-one.py scripts/check-new-tests.py 'if kinds.get("fn a_test_helper() {}") != "mod":' 'if kinds.get("fn a_test_helper() {}") == "mod":'|python3 scripts/check-new-tests.py --self-test
