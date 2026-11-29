@@ -367,7 +367,7 @@ impl DictationEngine {
         // here put the whole utterance on screen a second time, and the only test
         // that reached this code had no focused target, so tick() never injected
         // and the duplicate looked correct. `#101`.
-        let remaining = final_text.clone();
+        let (_, remaining) = merge_partial(&injected, &final_text);
         let mut injected_text = injected.clone();
         injected_text.push_str(&remaining);
         let payload = if target.kind == TargetKind::Terminal {
