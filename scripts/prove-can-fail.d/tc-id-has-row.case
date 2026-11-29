@@ -1,2 +1,2 @@
 platform: any
-tc-id-has-row|python3 scripts/break-one.py docs/06-acceptance.md "| 项 | 值 |" "\n| TC-DICT-009 | probe | TC-DICT-009 | **已实现** | `crates/core/tests/e2e_dictation.rs::x` | — |" --append|python3 scripts/check-tc-ids.py
+tc-id-has-row|python3 scripts/break-one.py docs/06-acceptance.md "| 项 | 值 |" "\n| TC-DICT-009 | probe | TC-DICT-009 | 已实现 | crates/core/tests/e2e_dictation.rs::x | - |" --append|python3 scripts/check-tc-ids.py
