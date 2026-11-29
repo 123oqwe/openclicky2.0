@@ -26,7 +26,14 @@ else
   # merge-base, not the ref: once a branch merges main, everything main brought in is
   # reachable from HEAD and a plain `main..HEAD` starts judging commits this branch did
   # not write. --no-merges keeps the merge commit itself out of the same trap.
-  base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
+  # On CI the checkout is the pull request's merge commit, so its first parent IS the base
+  # the merge will use. `origin/main` there resolved to a commit old enough that main's own
+  # history (#77, #78, #80) fell inside the range and was judged as if this branch wrote it.
+  if [ "$(git rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" = "3" ]; then
+    base=$(git rev-parse HEAD^1)
+  else
+    base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
+  fi
   range=$(git log --no-merges --format=%B "$base"..HEAD 2>/dev/null)
   note "   diag: base=$(printf '%s' "$base" | cut -c1-7) commits=$(git rev-list --no-merges --count "$base"..HEAD 2>/dev/null) body_lines=$(printf '%s\n' "$range" | grep -c . || true)"
   # Per commit, so the report names the commit instead of a line number in a concatenated
