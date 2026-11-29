@@ -64,15 +64,86 @@ def new_public_fns(base):
     return sorted(added - removed | set(trait_methods(diff)))
 
 
+HEADER = re.compile(
+    r"^\s*(?:(?:pub|unsafe|default|const|async|extern)\s+)*(trait|impl|mod|fn)\b"
+)
+
+SELF_TEST = """impl Thing {
+    fn method(&self) {}
+}
+
+mod tests {
+    fn a_test_helper() {}
+}
+
+pub fn free() {}
+"""
+
+
+def no_noise(line):
+    """The line with comments and string bodies removed.
+
+    A `{` inside a format string or a comment is not a block opening, and counting
+    it shifts every depth after it.
+    """
+    line = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
+    return line.split("//", 1)[0]
+
+
+def walk(source):
+    """Line number to the innermost block header kind that encloses it."""
+    stack, pending, found = [], None, {}
+    for number, raw in enumerate(source, start=1):
+        line = no_noise(raw)
+        found[number] = stack[-1] if stack else None
+        header = HEADER.match(line)
+        if header:
+            pending = header.group(1)
+        for _ in range(line.count("{")):
+            stack.append(pending or "other")
+            pending = None
+        for _ in range(line.count("}")):
+            if stack:
+                stack.pop()
+        if line.rstrip().endswith(";"):
+            pending = None
+    return found
+
+
 def enclosing_block(path, line):
-    """The nearest `trait` or `impl` line above `line`, or None."""
+    """The kind of the innermost block around `line`: trait, impl, mod, fn, or None.
+
+    Walking upwards for the nearest `trait` or `impl` counted a function inside
+    `mod config_issue_tests` as a method of whichever `impl` appeared earlier in the
+    file. Only a brace-scoped answer can tell a trait method from a free function
+    that happens to sit below one.
+    """
     source = (ROOT / path).read_text(encoding="utf-8").splitlines()
-    for index in range(min(line, len(source)) - 1, -1, -1):
-        if re.match(r"\s*(pub\s+)?(unsafe\s+)?(trait|impl)\b", source[index]):
-            return source[index].strip()
-        if re.match(r"\s*(pub\s+)?fn\b", source[index]) and index != line - 1:
-            continue
-    return None
+    return walk(source).get(line)
+
+
+def self_test():
+    """A mod-scoped function is not a method, however many impls sit above it."""
+    lines = SELF_TEST.splitlines()
+    kinds = {
+        lines[number - 1].strip(): kind
+        for number, kind in walk(lines).items()
+        if "fn " in lines[number - 1]
+    }
+    problem = []
+    if kinds.get("fn method(&self) {}") != "impl":
+        problem.append(f"a method should read impl, got {kinds.get('fn method(&self) {}')}")
+    if kinds.get("fn a_test_helper() {}") != "mod":
+        problem.append(f"a fn in a mod should read mod, got {kinds.get('fn a_test_helper() {}')}")
+    if kinds.get("pub fn free() {}") is not None:
+        problem.append(f"a free fn should read None, got {kinds.get('pub fn free() {}')}")
+    if problem:
+        print("VIOLATION: the block walk cannot tell a method from a free function")
+        for line in problem:
+            print(f"  {line}")
+        return 1
+    print("block walk: a method reads impl, a fn in a mod reads mod, a free fn reads None")
+    return 0
 
 
 def trait_methods(diff):
@@ -96,7 +167,7 @@ def trait_methods(diff):
             continue
         if line.startswith("+"):
             name = re.match(r"\+\s*(?:pub\s+)?(?:async\s+)?fn (\w+)", line)
-            if name and enclosing_block(path, new_line) is not None:
+            if name and enclosing_block(path, new_line) in ("trait", "impl"):
                 found.add(name.group(1))
             new_line += 1
         elif not line.startswith("-"):
@@ -105,6 +176,8 @@ def trait_methods(diff):
 
 
 def main(argv):
+    if "--self-test" in argv:
+        return self_test()
     if "--rebase" in argv:
         BASELINE.write_text(head() + "\n", encoding="utf-8")
         print(f"surface baseline recorded at {head()[:7]}")
