@@ -19,46 +19,40 @@ has_code=0
 # 498e39a: the pull request said Refs and the commit body closed it anyway.
 # Closing intent belongs in the pull request, where it can be reviewed.
 note "== history: no auto-close keyword in a commit body =="
-main_ref=$(git rev-parse --verify --quiet origin/main || true)
-if [ -z "$main_ref" ]; then
-  note "   skipped: this clone has no origin/main to compare against"
-else
-  # merge-base, not the ref: once a branch merges main, everything main brought in is
-  # reachable from HEAD and a plain `main..HEAD` starts judging commits this branch did
-  # not write. --no-merges keeps the merge commit itself out of the same trap.
-  # On CI the checkout is the pull request's merge commit, so its first parent IS the base
-  # the merge will use. `origin/main` there resolved to a commit old enough that main's own
-  # history (#77, #78, #80) fell inside the range and was judged as if this branch wrote it.
-  # The workflow knows the base from the event; asking git to infer it produced a range
-  # that contained main's own #77/#78/#80 and judged them as this branch's commits.
-  if [ -n "${PR_BASE_SHA:-}" ]; then
-    base="$PR_BASE_SHA"
-  elif [ "$(git rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" = "3" ]; then
-    # The merge base of the PR merge commit's two parents is where this branch diverged,
-    # which by definition bounds the commits this branch wrote. Using HEAD^1 instead
-    # produced a range that reached the repository's first commit, so main's own
-    # #77/#78/#80 were judged as if they belonged to this branch.
-    base=$(git merge-base HEAD^1 HEAD^2 2>/dev/null || git rev-parse HEAD^1)
-  else
-    base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
-  fi
-  range=$(git log --no-merges --format=%B "$base"..HEAD 2>/dev/null)
-  # A base that is not an ancestor of HEAD makes `base..HEAD` mean "all of HEAD", which is
-  # how main's own #77/#78/#80 ended up judged as if this branch wrote them.
-  if ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
-    note "   diag: base $base is not an ancestor of HEAD"
-    base=$(git merge-base --all "$main_ref" HEAD 2>/dev/null | tail -1)
-    note "   diag: fell back to $base"
-  fi
-  note "   diag: head=$(git rev-parse --short HEAD) p1=$(git rev-parse --short HEAD^1 2>/dev/null || echo none) p2=$(git rev-parse --short HEAD^2 2>/dev/null || echo none) origin_main=$(git rev-parse --short "$main_ref" 2>/dev/null || echo none)"
-  note "   diag: first=$(git log --oneline "$base"..HEAD 2>/dev/null | tail -1 | cut -c1-60)"
-  note "   diag: base=$(printf '%s' "$base" | cut -c1-7) commits=$(git rev-list --no-merges --count "$base"..HEAD 2>/dev/null) body_lines=$(printf '%s\n' "$range" | grep -c . || true)"
-  # Per commit, so the report names the commit instead of a line number in a concatenated
-  # log. 1296 was unactionable; a hash and a subject is not.
-  for c in $(git rev-list --no-merges "$base"..HEAD 2>/dev/null); do
-    hit=$(git log -1 --format=%B "$c" | grep -inE '^[[:space:]]*(closes|fixes|resolves)[[:space:]]+#' || true)
-    [ -z "$hit" ] || bad "commit $(printf '%s' "$c" | cut -c1-7) ($(git log -1 --format=%s "$c")) carries an auto-close keyword a squash merge will act on: $hit"
+
+scan_body() {
+  # Sets `hits` to one line per commit whose message would auto-close an issue.
+  local c line
+  hits=""
+  for c in "$@"; do
+    line=$(git log -1 --format=%B "$c" | grep -inE '^[[:space:]]*(closes|fixes|resolves)[[:space:]]+#' || true)
+    [ -z "$line" ] || hits="$hits
+  $(printf '%s' "$c" | cut -c1-7) ($(git log -1 --format=%s "$c")) :: $line"
   done
+}
+
+note "   diag: shallow=$(git rev-parse --is-shallow-repository 2>/dev/null) pr_commits=${PR_COMMITS:-none} head=$(git rev-parse --short HEAD)"
+if [ -n "${PR_COMMITS:-}" ] && [ "${PR_COMMITS:-0}" -gt 0 ] 2>/dev/null; then
+  # A shallow checkout grafts the base parentless, so `base..HEAD` cannot exclude the
+  # history this branch inherited: main's own #77/#78/#80 came back as violations of a
+  # branch that never touched them. The pull request's own commit count is exact at any
+  # clone depth, so that is what the rule uses when the event provides it.
+  scan_body $(git log -n "$PR_COMMITS" --no-merges --format=%H "${HEAD_REV:-HEAD}" 2>/dev/null)
+  [ -z "$hits" ] || bad "a commit body carries an auto-close keyword a squash merge will act on:$hits"
+else
+  main_ref=$(git rev-parse --verify --quiet origin/main || true)
+  if [ -z "$main_ref" ]; then
+    note "   skipped: this clone has no origin/main to compare against"
+  else
+    if [ "$(git rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" = "3" ]; then
+      base=$(git merge-base HEAD^1 HEAD^2 2>/dev/null || git rev-parse HEAD^1)
+    else
+      base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
+    fi
+    note "   diag: base=$(printf '%s' "$base" | cut -c1-7) commits=$(git rev-list --no-merges --count "$base"..HEAD 2>/dev/null)"
+    scan_body $(git rev-list --no-merges "$base"..HEAD 2>/dev/null)
+    [ -z "$hits" ] || bad "a commit body carries an auto-close keyword a squash merge will act on:$hits"
+  fi
 fi
 
 # ---------------------------------------------------------------- docs
