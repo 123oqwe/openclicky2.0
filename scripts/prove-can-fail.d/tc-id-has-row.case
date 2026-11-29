@@ -1,0 +1,2 @@
+platform: any
+tc-id-has-row|python3 scripts/break-one.py docs/06-acceptance.md "| TC-" "| TC-DICT-009 | 新命名但矩阵没有行 | TC-DICT-009 | **已实现** | `crates/core/tests/e2e_dictation.rs::x` | — |\n| TC-"|python3 scripts/check-tc-ids.py
