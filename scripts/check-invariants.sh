@@ -29,7 +29,11 @@ else
   # On CI the checkout is the pull request's merge commit, so its first parent IS the base
   # the merge will use. `origin/main` there resolved to a commit old enough that main's own
   # history (#77, #78, #80) fell inside the range and was judged as if this branch wrote it.
-  if [ "$(git rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" = "3" ]; then
+  # The workflow knows the base from the event; asking git to infer it produced a range
+  # that contained main's own #77/#78/#80 and judged them as this branch's commits.
+  if [ -n "${PR_BASE_SHA:-}" ]; then
+    base="$PR_BASE_SHA"
+  elif [ "$(git rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" = "3" ]; then
     base=$(git rev-parse HEAD^1)
   else
     base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
