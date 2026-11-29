@@ -29,9 +29,12 @@ else
   base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
   range=$(git log --no-merges --format=%B "$base"..HEAD 2>/dev/null)
   note "   diag: base=$(printf '%s' "$base" | cut -c1-7) commits=$(git rev-list --no-merges --count "$base"..HEAD 2>/dev/null) body_lines=$(printf '%s\n' "$range" | grep -c . || true)"
-  closers=$(printf '%s\n' "$range" \
-            | grep -inE '^[[:space:]]*(closes|fixes|resolves)[[:space:]]+#' || true)
-  [ -z "$closers" ] || bad "commit body carries an auto-close keyword and a squash merge will act on it: $closers"
+  # Per commit, so the report names the commit instead of a line number in a concatenated
+  # log. 1296 was unactionable; a hash and a subject is not.
+  for c in $(git rev-list --no-merges "$base"..HEAD 2>/dev/null); do
+    hit=$(git log -1 --format=%B "$c" | grep -inE '^[[:space:]]*(closes|fixes|resolves)[[:space:]]+#' || true)
+    [ -z "$hit" ] || bad "commit $(printf '%s' "$c" | cut -c1-7) ($(git log -1 --format=%s "$c")) carries an auto-close keyword a squash merge will act on: $hit"
+  done
 fi
 
 # ---------------------------------------------------------------- docs
