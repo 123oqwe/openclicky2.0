@@ -61,10 +61,123 @@ def new_public_fns(base):
         )
     added = {m.group(1) for m in re.finditer(r"^\+\s*pub fn (\w+)", diff, re.M)}
     removed = {m.group(1) for m in re.finditer(r"^-\s*pub fn (\w+)", diff, re.M)}
-    return sorted(added - removed)
+    return sorted(added - removed | set(trait_methods(diff)))
+
+
+HEADER = re.compile(
+    r"^\s*(?:(?:pub|unsafe|default|const|async|extern)\s+)*(trait|impl|mod|fn)\b"
+)
+
+SELF_TEST = """impl Thing {
+    fn method(&self) {}
+}
+
+mod tests {
+    fn a_test_helper() {}
+}
+
+pub fn free() {}
+"""
+
+
+def no_noise(line):
+    """The line with comments and string bodies removed.
+
+    A `{` inside a format string or a comment is not a block opening, and counting
+    it shifts every depth after it.
+    """
+    line = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
+    return line.split("//", 1)[0]
+
+
+def walk(source):
+    """Line number to the innermost block header kind that encloses it."""
+    stack, pending, found = [], None, {}
+    for number, raw in enumerate(source, start=1):
+        line = no_noise(raw)
+        found[number] = stack[-1] if stack else None
+        header = HEADER.match(line)
+        if header:
+            pending = header.group(1)
+        for _ in range(line.count("{")):
+            stack.append(pending or "other")
+            pending = None
+        for _ in range(line.count("}")):
+            if stack:
+                stack.pop()
+        if line.rstrip().endswith(";"):
+            pending = None
+    return found
+
+
+def enclosing_block(path, line):
+    """The kind of the innermost block around `line`: trait, impl, mod, fn, or None.
+
+    Walking upwards for the nearest `trait` or `impl` counted a function inside
+    `mod config_issue_tests` as a method of whichever `impl` appeared earlier in the
+    file. Only a brace-scoped answer can tell a trait method from a free function
+    that happens to sit below one.
+    """
+    source = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    return walk(source).get(line)
+
+
+def self_test():
+    """A mod-scoped function is not a method, however many impls sit above it."""
+    lines = SELF_TEST.splitlines()
+    kinds = {
+        lines[number - 1].strip(): kind
+        for number, kind in walk(lines).items()
+        if "fn " in lines[number - 1]
+    }
+    problem = []
+    if kinds.get("fn method(&self) {}") != "impl":
+        problem.append(f"a method should read impl, got {kinds.get('fn method(&self) {}')}")
+    if kinds.get("fn a_test_helper() {}") != "mod":
+        problem.append(f"a fn in a mod should read mod, got {kinds.get('fn a_test_helper() {}')}")
+    if kinds.get("pub fn free() {}") is not None:
+        problem.append(f"a free fn should read None, got {kinds.get('pub fn free() {}')}")
+    if problem:
+        print("VIOLATION: the block walk cannot tell a method from a free function")
+        for line in problem:
+            print(f"  {line}")
+        return 1
+    print("block walk: a method reads impl, a fn in a mod reads mod, a free fn reads None")
+    return 0
+
+
+def trait_methods(diff):
+    """Functions added inside a trait or an impl block.
+
+    A new method on `Clock` is new contract surface exactly like a new `pub fn`: an
+    implementor can be written against it and no case in the matrix proves it. Only
+    `pub fn` was matched, so `fn zzq_trait_probe` inside `pub trait Clock` was
+    invisible to this rule.
+    """
+    found, path, new_line = set(), None, 0
+    for line in diff.splitlines():
+        if line.startswith("+++ b/"):
+            path, new_line = line[6:].strip(), 0
+            continue
+        header = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+        if header:
+            new_line = int(header.group(1))
+            continue
+        if path is None:
+            continue
+        if line.startswith("+"):
+            name = re.match(r"\+\s*(?:pub\s+)?(?:async\s+)?fn (\w+)", line)
+            if name and enclosing_block(path, new_line) in ("trait", "impl"):
+                found.add(name.group(1))
+            new_line += 1
+        elif not line.startswith("-"):
+            new_line += 1
+    return found
 
 
 def main(argv):
+    if "--self-test" in argv:
+        return self_test()
     if "--rebase" in argv:
         BASELINE.write_text(head() + "\n", encoding="utf-8")
         print(f"surface baseline recorded at {head()[:7]}")
@@ -82,7 +195,11 @@ def main(argv):
     # A squash merge rewrites the branch, so a baseline recorded from that branch
     # is no longer an ancestor of main. Comparing across the two lines reports
     # every function as new, which is noise, not a finding.
-    if base != head() and git("merge-base", "--is-ancestor", base, "HEAD") is None:
+    # A shallow checkout cannot answer "is this an ancestor", so the question is not
+    # asked there. The diff below still fails loudly if the baseline object is absent,
+    # which is the case that actually matters.
+    shallow = git("rev-parse", "--is-shallow-repository") or ""
+    if shallow.strip() != "true" and base != head() and git("merge-base", "--is-ancestor", base, "HEAD") is None:
         print(
             f"surface baseline {base[:7]} is not an ancestor of HEAD (squashed away?). "
             "Run --rebase to record the current commit."
