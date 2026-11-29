@@ -23,7 +23,13 @@ main_ref=$(git rev-parse --verify --quiet origin/main || true)
 if [ -z "$main_ref" ]; then
   note "   skipped: this clone has no origin/main to compare against"
 else
-  closers=$(git log --format=%B "$main_ref"..HEAD 2>/dev/null \
+  # merge-base, not the ref: once a branch merges main, everything main brought in is
+  # reachable from HEAD and a plain `main..HEAD` starts judging commits this branch did
+  # not write. --no-merges keeps the merge commit itself out of the same trap.
+  base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
+  range=$(git log --no-merges --format=%B "$base"..HEAD 2>/dev/null)
+  note "   diag: base=$(printf '%s' "$base" | cut -c1-7) commits=$(git rev-list --no-merges --count "$base"..HEAD 2>/dev/null) body_lines=$(printf '%s\n' "$range" | grep -c . || true)"
+  closers=$(printf '%s\n' "$range" \
             | grep -inE '^[[:space:]]*(closes|fixes|resolves)[[:space:]]+#' || true)
   [ -z "$closers" ] || bad "commit body carries an auto-close keyword and a squash merge will act on it: $closers"
 fi
