@@ -34,7 +34,11 @@ else
   if [ -n "${PR_BASE_SHA:-}" ]; then
     base="$PR_BASE_SHA"
   elif [ "$(git rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" = "3" ]; then
-    base=$(git rev-parse HEAD^1)
+    # The merge base of the PR merge commit's two parents is where this branch diverged,
+    # which by definition bounds the commits this branch wrote. Using HEAD^1 instead
+    # produced a range that reached the repository's first commit, so main's own
+    # #77/#78/#80 were judged as if they belonged to this branch.
+    base=$(git merge-base HEAD^1 HEAD^2 2>/dev/null || git rev-parse HEAD^1)
   else
     base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
   fi
