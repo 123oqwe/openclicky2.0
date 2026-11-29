@@ -229,10 +229,11 @@ fn build_state(
     paths: Paths,
 ) -> Result<AppState, Box<dyn std::error::Error>> {
     paths.ensure()?;
-    let config = Config::load(&paths.config_file())?;
+    let (loaded, mut issues) = load_config_at_startup(&paths.config_file());
+    let config = loaded.unwrap_or_default();
     // Reported, not enforced: a config with a missing model still starts, and the
     // banner is how the user finds out why nothing works.
-    let issues = config_issues(&paths.config_file(), &config);
+    issues.extend(config_issues(&paths.config_file(), &config));
     let secrets = openclicky_platform::open_secrets(&paths.data_dir);
     let store = Arc::from(Store::open(&paths.db_file())?);
     let http: Arc<dyn HttpTransport> = Arc::from(UreqTransport::default());
@@ -417,6 +418,33 @@ fn app_state(state: TauriState<'_, AppState>) -> serde_json::Value {
         has_key(&state),
         &state.paths,
     )
+}
+
+/// Read the config at start-up, and refuse to let a bad file kill the app.
+///
+/// `build_state` used to do `Config::load(...)?`. One unparsable character returned
+/// `Err` out of the setup closure, `Builder::build` panicked on it, and
+/// `#![windows_subsystem = "windows"]` meant a release Windows build printed nothing
+/// at all: the app simply disappeared. The file is kept beside itself and the app
+/// starts on defaults with the reason on the banner the user already reads.
+fn load_config_at_startup(path: &Path) -> (Option<Config>, Vec<String>) {
+    match Config::load(path) {
+        Ok(config) => (Some(config), Vec::new()),
+        Err(e) => {
+            let backup = path.with_extension("toml.broken");
+            let kept = std::fs::copy(path, &backup).is_ok();
+            let kept_note = if kept {
+                format!("，原文件已备份到 {}", backup.display())
+            } else {
+                String::new()
+            };
+            let issue = format!(
+                "配置读不了（{}）{kept_note}，已按默认值启动，修好文件后点「重新读取配置」",
+                e.user_message()
+            );
+            (None, vec![issue])
+        }
+    }
 }
 
 /// Read the file from disk again.
@@ -1087,6 +1115,43 @@ mod config_issue_tests {
 
     fn cleanup(path: &Path) {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_config_file_that_does_not_parse_starts_on_defaults_and_says_so() {
+        let path = scratch("config-broken");
+        std::fs::write(&path, "provider = [oops\n").unwrap();
+        let (loaded, issues) = load_config_at_startup(&path);
+        assert!(
+            loaded.is_none(),
+            "a file that does not parse must not be half-applied"
+        );
+        assert_eq!(issues.len(), 1, "one problem, one line: {issues:?}");
+        assert!(
+            issues[0].contains("配置读不了"),
+            "the banner has to say what happened: {}",
+            issues[0]
+        );
+        assert!(
+            path.with_extension("toml.broken").exists(),
+            "the unreadable file has to survive so it can be repaired"
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_config_file_that_parses_is_used_and_reports_nothing_extra() {
+        let path = scratch("config-good");
+        let cfg = usable();
+        cfg.save(&path).unwrap();
+        let (loaded, issues) = load_config_at_startup(&path);
+        let loaded = loaded.expect("a good file has to produce a config");
+        assert_eq!(loaded.provider.chat_model, "gpt-4o-mini");
+        assert!(
+            issues.is_empty(),
+            "a good file is not a problem: {issues:?}"
+        );
+        cleanup(&path);
     }
 
     #[test]
