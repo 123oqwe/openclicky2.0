@@ -61,7 +61,47 @@ def new_public_fns(base):
         )
     added = {m.group(1) for m in re.finditer(r"^\+\s*pub fn (\w+)", diff, re.M)}
     removed = {m.group(1) for m in re.finditer(r"^-\s*pub fn (\w+)", diff, re.M)}
-    return sorted(added - removed)
+    return sorted(added - removed | set(trait_methods(diff)))
+
+
+def enclosing_block(path, line):
+    """The nearest `trait` or `impl` line above `line`, or None."""
+    source = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    for index in range(min(line, len(source)) - 1, -1, -1):
+        if re.match(r"\s*(pub\s+)?(unsafe\s+)?(trait|impl)\b", source[index]):
+            return source[index].strip()
+        if re.match(r"\s*(pub\s+)?fn\b", source[index]) and index != line - 1:
+            continue
+    return None
+
+
+def trait_methods(diff):
+    """Functions added inside a trait or an impl block.
+
+    A new method on `Clock` is new contract surface exactly like a new `pub fn`: an
+    implementor can be written against it and no case in the matrix proves it. Only
+    `pub fn` was matched, so `fn zzq_trait_probe` inside `pub trait Clock` was
+    invisible to this rule.
+    """
+    found, path, new_line = set(), None, 0
+    for line in diff.splitlines():
+        if line.startswith("+++ b/"):
+            path, new_line = line[6:].strip(), 0
+            continue
+        header = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+        if header:
+            new_line = int(header.group(1))
+            continue
+        if path is None:
+            continue
+        if line.startswith("+"):
+            name = re.match(r"\+\s*(?:pub\s+)?(?:async\s+)?fn (\w+)", line)
+            if name and enclosing_block(path, new_line) is not None:
+                found.add(name.group(1))
+            new_line += 1
+        elif not line.startswith("-"):
+            new_line += 1
+    return found
 
 
 def main(argv):

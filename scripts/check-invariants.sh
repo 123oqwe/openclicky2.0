@@ -77,6 +77,8 @@ python3 scripts/check-encoding.py \
   || bad "a script opens a file without naming its encoding; Windows reads cp1252 (scripts/check-encoding.py)"
 python3 scripts/check-new-tests.py \
   || bad "a new public function has no test-matrix row, or a row names a case that is not there (scripts/check-new-tests.py)"
+python3 scripts/check-test-counts.py \
+  || bad "the test count in docs/06-acceptance.md section 6 is not what the tree has (scripts/check-test-counts.py)"
 python3 scripts/check-tc-ids.py \
   || bad "a test case named in docs has no row in the matrix (scripts/check-tc-ids.py)"
 python3 scripts/check-doc-debt.py \
