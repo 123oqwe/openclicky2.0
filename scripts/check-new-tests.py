@@ -122,7 +122,11 @@ def main(argv):
     # A squash merge rewrites the branch, so a baseline recorded from that branch
     # is no longer an ancestor of main. Comparing across the two lines reports
     # every function as new, which is noise, not a finding.
-    if base != head() and git("merge-base", "--is-ancestor", base, "HEAD") is None:
+    # A shallow checkout cannot answer "is this an ancestor", so the question is not
+    # asked there. The diff below still fails loudly if the baseline object is absent,
+    # which is the case that actually matters.
+    shallow = git("rev-parse", "--is-shallow-repository") or ""
+    if shallow.strip() != "true" and base != head() and git("merge-base", "--is-ancestor", base, "HEAD") is None:
         print(
             f"surface baseline {base[:7]} is not an ancestor of HEAD (squashed away?). "
             "Run --rebase to record the current commit."
