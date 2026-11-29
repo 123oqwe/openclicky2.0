@@ -93,9 +93,28 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
         run: cargo test --workspace
+      - name: coverage floor
+        # Measured only on Linux, because that is the only place the number is
+        # compared. Two decimals of slack under today's 70.88 is enough for toolchain
+        # drift and far too small for a function that arrives without tests: 150
+        # uncovered lines take it to 68.44.
+        if: runner.os == 'Linux'
+        run: |
+          rustup component add llvm-tools-preview
+          cargo install cargo-llvm-cov --locked
+          # actions/checkout fetches one commit on a shallow clone, so origin/main is
+          # not a ref yet and the floor comparison would have nothing to compare with.
+          git fetch --depth=1 origin main:refs/remotes/origin/main
+          echo "baseline ref: $(git rev-parse --short origin/main)"
+          echo "baseline value: $(git show origin/main:scripts/coverage-floor 2>&1 | head -1)"
+          cargo llvm-cov --workspace --summary-only > /tmp/coverage.txt
+          python3 scripts/check-coverage.py /tmp/coverage.txt
       - name: invariants
         env:
           RUN_INVARIANT_MUTATIONS: "1"
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+          HEAD_REV: ${{ github.event.pull_request.head.sha }}
         # bash, not the default shell: the guard below is bash syntax and the
         # default on Windows is PowerShell.
         shell: bash

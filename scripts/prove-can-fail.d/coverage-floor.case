@@ -1,0 +1,2 @@
+requires: cargo-llvm-cov
+coverage-floor|python3 scripts/break-one.py crates/core/src/usage.rs "(INV-D2)." "" --append-file scripts/fixtures/uncovered-padding.rs|bash -c 'cargo llvm-cov --workspace --summary-only > /tmp/cov-case.txt && python3 scripts/check-coverage.py /tmp/cov-case.txt'

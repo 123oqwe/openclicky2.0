@@ -19,13 +19,40 @@ has_code=0
 # 498e39a: the pull request said Refs and the commit body closed it anyway.
 # Closing intent belongs in the pull request, where it can be reviewed.
 note "== history: no auto-close keyword in a commit body =="
-main_ref=$(git rev-parse --verify --quiet origin/main || true)
-if [ -z "$main_ref" ]; then
-  note "   skipped: this clone has no origin/main to compare against"
+
+scan_body() {
+  # Sets `hits` to one line per commit whose message would auto-close an issue.
+  local c line
+  hits=""
+  for c in "$@"; do
+    line=$(git log -1 --format=%B "$c" | grep -inE '^[[:space:]]*(closes|fixes|resolves)[[:space:]]+#' || true)
+    [ -z "$line" ] || hits="$hits
+  $(printf '%s' "$c" | cut -c1-7) ($(git log -1 --format=%s "$c")) :: $line"
+  done
+}
+
+note "   diag: shallow=$(git rev-parse --is-shallow-repository 2>/dev/null) pr_commits=${PR_COMMITS:-none} head=$(git rev-parse --short HEAD)"
+if [ -n "${PR_COMMITS:-}" ] && [ "${PR_COMMITS:-0}" -gt 0 ] 2>/dev/null; then
+  # A shallow checkout grafts the base parentless, so `base..HEAD` cannot exclude the
+  # history this branch inherited: main's own #77/#78/#80 came back as violations of a
+  # branch that never touched them. The pull request's own commit count is exact at any
+  # clone depth, so that is what the rule uses when the event provides it.
+  scan_body $(git log -n "$PR_COMMITS" --no-merges --format=%H "${HEAD_REV:-HEAD}" 2>/dev/null)
+  [ -z "$hits" ] || bad "a commit body carries an auto-close keyword a squash merge will act on:$hits"
 else
-  closers=$(git log --format=%B "$main_ref"..HEAD 2>/dev/null \
-            | grep -inE '^[[:space:]]*(closes|fixes|resolves)[[:space:]]+#' || true)
-  [ -z "$closers" ] || bad "commit body carries an auto-close keyword and a squash merge will act on it: $closers"
+  main_ref=$(git rev-parse --verify --quiet origin/main || true)
+  if [ -z "$main_ref" ]; then
+    note "   skipped: this clone has no origin/main to compare against"
+  else
+    if [ "$(git rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" = "3" ]; then
+      base=$(git merge-base HEAD^1 HEAD^2 2>/dev/null || git rev-parse HEAD^1)
+    else
+      base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
+    fi
+    note "   diag: base=$(printf '%s' "$base" | cut -c1-7) commits=$(git rev-list --no-merges --count "$base"..HEAD 2>/dev/null)"
+    scan_body $(git rev-list --no-merges "$base"..HEAD 2>/dev/null)
+    [ -z "$hits" ] || bad "a commit body carries an auto-close keyword a squash merge will act on:$hits"
+  fi
 fi
 
 # ---------------------------------------------------------------- docs
