@@ -32,27 +32,53 @@ scan_body() {
 }
 
 note "   diag: shallow=$(git rev-parse --is-shallow-repository 2>/dev/null) pr_commits=${PR_COMMITS:-none} head=$(git rev-parse --short HEAD)"
-if [ -n "${PR_COMMITS:-}" ] && [ "${PR_COMMITS:-0}" -gt 0 ] 2>/dev/null; then
-  # A shallow checkout grafts the base parentless, so `base..HEAD` cannot exclude the
-  # history this branch inherited: main's own #77/#78/#80 came back as violations of a
-  # branch that never touched them. The pull request's own commit count is exact at any
-  # clone depth, so that is what the rule uses when the event provides it.
-  scan_body $(git log -n "$PR_COMMITS" --no-merges --format=%H "${HEAD_REV:-HEAD}" 2>/dev/null)
-  [ -z "$hits" ] || bad "a commit body carries an auto-close keyword a squash merge will act on:$hits"
+# Commits this branch wrote are reachable from its head and not from its base.
+# `git log -n PR_COMMITS --no-merges` is not that set: the count includes merge
+# commits, so a merge of main is skipped and replaced by one of main's own, and
+# with no base the walk continues into inherited history.
+tip="${HEAD_REV:-HEAD}"
+if ! git cat-file -e "${tip}^{commit}" 2>/dev/null; then
+  tip=HEAD
+fi
+if [ -n "${PR_BASE_SHA:-}" ]; then
+  base="$PR_BASE_SHA"
 else
   main_ref=$(git rev-parse --verify --quiet origin/main || true)
   if [ -z "$main_ref" ]; then
     note "   skipped: this clone has no origin/main to compare against"
+    base=""
   else
-    if [ "$(git rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" = "3" ]; then
-      base=$(git merge-base HEAD^1 HEAD^2 2>/dev/null || git rev-parse HEAD^1)
-    else
-      base=$(git merge-base "$main_ref" HEAD 2>/dev/null || printf '%s' "$main_ref")
-    fi
-    note "   diag: base=$(printf '%s' "$base" | cut -c1-7) commits=$(git rev-list --no-merges --count "$base"..HEAD 2>/dev/null)"
-    scan_body $(git rev-list --no-merges "$base"..HEAD 2>/dev/null)
-    [ -z "$hits" ] || bad "a commit body carries an auto-close keyword a squash merge will act on:$hits"
+    # Not merge-base of a merge commit's two parents. On the pull request's
+    # merge commit that pair's base is the fork, so main since the fork is
+    # judged as this branch. The merge-base with main is the boundary both for
+    # a linear branch and for one that already merged main.
+    base=$(git merge-base "$main_ref" "$tip" 2>/dev/null || printf '%s' "$main_ref")
   fi
+fi
+if [ -n "$base" ]; then
+  shallow=$(git rev-parse --git-path shallow 2>/dev/null || true)
+  hold=""
+  if [ -n "$shallow" ] && [ -f "$shallow" ]; then
+    # A depth-1 fetch grafts the base parentless, so `base..tip` excludes only
+    # that commit and main's own #77/#78/#80 come back as violations. The
+    # objects are still in the clone; the graft is a view. Lift it for the walk.
+    hold="${shallow}.hold"
+    if cp "$shallow" "$hold"; then
+      rm -f "$shallow"
+    else
+      hold=""
+    fi
+  fi
+  # `base..tip` does not need base to be an ancestor. A linear branch leaves
+  # main's tip off to the side; the range is still only the commits the branch
+  # added. Requiring ancestry skipped that pull request.
+  note "   diag: base=$(printf '%s' "$base" | cut -c1-7) commits=$(git rev-list --no-merges --count "$base".."$tip" 2>/dev/null || echo '?')"
+  revs=$(git rev-list --no-merges "$base".."$tip" 2>/dev/null) || revs=""
+  if [ -n "$hold" ]; then
+    mv -f "$hold" "$shallow"
+  fi
+  scan_body $revs
+  [ -z "$hits" ] || bad "a commit body carries an auto-close keyword a squash merge will act on:$hits"
 fi
 
 # ---------------------------------------------------------------- docs
