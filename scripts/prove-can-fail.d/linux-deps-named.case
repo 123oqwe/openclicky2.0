@@ -1,0 +1,2 @@
+platform: linux
+linux-deps-named|python3 scripts/break-one.py scripts/check-linux-deps.sh 'check libgtk-3.so.0 libgtk-3-0' 'true'|bash scripts/check-linux-deps.sh

@@ -130,7 +130,7 @@ uninstall() {
             say "removed ${mac_app}"
             ;;
         linux)
-            rm -f "$PREFIX/OpenClicky.AppImage" "$PREFIX/openclicky-desktop"
+            rm -f "$PREFIX/openclicky-desktop" "$PREFIX/OpenClicky.AppImage"
             rm -f "$desktop_entry"
             say "removed the AppImage, its symlink and the desktop entry"
             ;;
@@ -190,7 +190,9 @@ install_desktop() {
 
     case "$os" in
         macos) pattern='^OpenClicky\.app\.zip$' ;;
-        linux) pattern='^OpenClicky_.*_amd64\.AppImage$' ;;
+        # The tarball first: an AppImage needs /dev/fuse, and a machine without it
+        # gets exit 127 after a successful-looking download. `#173`.
+        linux) pattern='^OpenClicky_.*_amd64\.tar\.gz$' ;;
         *) return 0 ;;
     esac
 
@@ -227,20 +229,29 @@ install_desktop() {
         fi
         say "installed the desktop app at ${mac_app}"
     else
-        cp "$tmp/${name}" "$PREFIX/OpenClicky.AppImage"
-        chmod +x "$PREFIX/OpenClicky.AppImage"
-        ln -sf "$PREFIX/OpenClicky.AppImage" "$PREFIX/openclicky-desktop"
+        tar -xzf "$tmp/${name}" -C "$tmp"
+        if [ ! -f "$tmp/openclicky-desktop" ]; then
+            say "  ${name} did not contain openclicky-desktop; the CLI still works"
+            rm -rf "$tmp"
+            return 0
+        fi
+        cp "$tmp/openclicky-desktop" "$PREFIX/openclicky-desktop"
+        chmod +x "$PREFIX/openclicky-desktop"
         mkdir -p "$(dirname "$desktop_entry")"
         cat >"$desktop_entry" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=OpenClicky
 Comment=An AI buddy that lives on your computer
-Exec=${PREFIX}/OpenClicky.AppImage
+Exec=${PREFIX}/openclicky-desktop
 Terminal=false
 Categories=Utility;
 DESKTOP
-        say "installed the desktop app at ${PREFIX}/OpenClicky.AppImage"
+        bash "$(dirname "$0")/check-linux-deps.sh" || {
+            say "  installed ${PREFIX}/openclicky-desktop, but it will not start until the packages above are installed"
+            return 0
+        }
+        say "installed the desktop app at ${PREFIX}/openclicky-desktop"
     fi
     rm -rf "$tmp"
 }
@@ -277,9 +288,9 @@ launch() {
             open "$mac_app" || say "  could not start it; run: open \"$mac_app\""
             ;;
         linux)
-            [ -x "$PREFIX/OpenClicky.AppImage" ] || return 0
+            [ -x "$PREFIX/openclicky-desktop" ] || return 0
             say "starting OpenClicky"
-            exec "$PREFIX/OpenClicky.AppImage"
+            exec "$PREFIX/openclicky-desktop"
             ;;
     esac
 }
