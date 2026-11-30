@@ -329,6 +329,35 @@ fn typed_answers_stream_deltas_then_the_answer() {
 }
 
 #[test]
+fn answering_does_not_wait_for_the_speech_to_finish() {
+    // The desktop command that answers is synchronous, so anything it blocks on blocks
+    // the next key press. Speech that finishes at once hides that; this one never
+    // finishes on its own, so the only way the call can return is by not waiting.
+    let speech = SlowSpeech::new();
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("第一句回答。")],
+        speech: Some(speech.clone()),
+        ..Default::default()
+    });
+    let deps = h.deps.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let engine = VoiceEngine::new(deps);
+        // The spoken path is the voice one; a typed answer never speaks.
+        let _ = tx.send(engine.on_hotkey_up_with_trail(None).is_ok());
+    });
+
+    match rx.recv_timeout(std::time::Duration::from_millis(800)) {
+        Ok(_) => {}
+        Err(_) => {
+            speech.finish();
+            panic!("the answer waited for the utterance to finish, so a second press would queue behind it");
+        }
+    }
+    assert_eq!(speech.cancellations(), 0, "nothing cancelled this one");
+}
+
+#[test]
 fn cancelling_a_typed_answer_stops_the_stream_and_charges_nothing() {
     let h = harness(HarnessOpts {
         chat: vec![ScriptedChat::text(
