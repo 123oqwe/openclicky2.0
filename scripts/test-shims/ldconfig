@@ -1,0 +1,8 @@
+#!/bin/sh
+# An `ldconfig -p` that reports every library the probe looks for, so the probe can
+# be exercised on a machine that does not have webkit installed. `SHIM_MISSING`
+# names one soname to leave out.
+for soname in libwebkit2gtk-4.1.so.0 libjavascriptcoregtk-4.1.so.0 libgtk-3.so.0 libsoup-3.0.so.0 libasound.so.2; do
+    [ "$soname" = "${SHIM_MISSING:-}" ] && continue
+    printf '    %s (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/%s\n' "$soname" "$soname"
+done
