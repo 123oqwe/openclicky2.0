@@ -594,7 +594,7 @@ mod tests {
         assert!(why.contains("did not decrypt"), "got: {why}");
 
         // A healthy store says nothing, so the notice means something.
-        let (dir2, clean) = disk_store();
+        let (_dir2, clean) = disk_store();
         clean.set("k", &"value".into()).unwrap();
         clean.get("k").unwrap();
         assert!(
