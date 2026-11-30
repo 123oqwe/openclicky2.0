@@ -295,6 +295,8 @@
 | `install_dictation_shortcut` | 按住出字、松手收尾、预算耗尽停 ticker | spec-only（需真人按键与真麦克风） |
 | `reregister_dictation` | 保存后按新配置重注册，旧键解绑 | spec-only（需真人改配置后按键） |
 | `durable` | 文件存储持久；钥匙串拒写后不持久；两者组合的四种取值 | `crates/platform/src/secrets.rs::durability_is_decided_by_the_file_store_and_the_keychain` |
+| `crates/platform/src/secrets.rs::file_problem` | 文件在但读不了时记录原因；可读的文件不记录 | `crates/platform/src/secrets.rs::a_damaged_file_says_why` |
+| `crates/platform/src/secrets.rs::note_file_problem` | 三种损坏情形各记一句，且不改 degraded | `crates/platform/src/secrets.rs::a_damaged_file_says_why` |
 | `is_durable` | 只剩内存时不得自称已保存 | `::a_store_that_cannot_persist_does_not_call_itself_durable` |
 | `allow_file_store` | 显式落盘后新进程仍读得到（文件即开关） | `::an_opted_in_store_is_still_opted_in_after_a_restart` |
 | `set-key` | 钥匙串拒写时报错退出，不打印 saved | 手工：`printf '"'"'k'"'"' \| openclicky --data-dir /tmp/x set-key` → exit 1 |
