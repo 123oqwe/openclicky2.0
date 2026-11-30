@@ -295,6 +295,10 @@
 | `install_dictation_shortcut` | 按住出字、松手收尾、预算耗尽停 ticker | spec-only（需真人按键与真麦克风） |
 | `reregister_dictation` | 保存后按新配置重注册，旧键解绑 | spec-only（需真人改配置后按键） |
 | `durable` | 文件存储持久；钥匙串拒写后不持久；两者组合的四种取值 | `crates/platform/src/secrets.rs::durability_is_decided_by_the_file_store_and_the_keychain` |
+| `apps/desktop/src/main.rs::post_json` | 测试替身：记录每次调用去的地址 | `apps/desktop/src/main.rs::a_saved_setting_reaches_the_next_call_without_a_restart` |
+| `apps/desktop/src/main.rs::next_line` | 测试替身：空流，本测试不涉及流式 | `apps/desktop/src/main.rs::a_saved_setting_reaches_the_next_call_without_a_restart` |
+| `apps/desktop/src/main.rs::get` | 测试替身：钥匙串总是答有 key | `apps/desktop/src/main.rs::a_saved_setting_reaches_the_next_call_without_a_restart` |
+| `apps/desktop/src/main.rs::delete` | 测试替身：删除是空操作 | `apps/desktop/src/main.rs::a_saved_setting_reaches_the_next_call_without_a_restart` |
 | `crates/platform/src/secrets.rs::file_problem` | 文件在但读不了时记录原因；可读的文件不记录 | `crates/platform/src/secrets.rs::a_damaged_file_says_why` |
 | `crates/platform/src/secrets.rs::note_file_problem` | 三种损坏情形各记一句，且不改 degraded | `crates/platform/src/secrets.rs::a_damaged_file_says_why` |
 | `is_durable` | 只剩内存时不得自称已保存 | `::a_store_that_cannot_persist_does_not_call_itself_durable` |
