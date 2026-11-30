@@ -7,6 +7,16 @@
 # This prints the package.
 set -eu
 
+case "$(uname -s)" in
+Linux) ;;
+*)
+    # The list is a Debian package list. On another OS every entry reads as missing,
+    # which would red a build for the crime of being macOS.
+    echo "skipped: the desktop library list is Linux only"
+    exit 0
+    ;;
+esac
+
 missing=0
 check() {
     soname="$1"
