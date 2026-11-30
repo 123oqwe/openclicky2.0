@@ -1,0 +1,1 @@
+surface-skips-test-modules|python3 scripts/break-one.py scripts/check-new-tests.py 'and not in_cfg_test(path, new_line):' 'and True:'|python3 scripts/check-new-tests.py --self-test
