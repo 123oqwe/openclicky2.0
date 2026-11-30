@@ -338,6 +338,65 @@ impl SpeechHandle for Done {
     fn wait(&self) {}
 }
 
+/// A handle whose `wait` blocks until it is cancelled or finished.
+///
+/// `FakeSpeech` returns `Done`, whose `wait` returns at once, so no test could stand
+/// in the state that matters for a second key press: speech still playing while the
+/// next request arrives.
+pub struct SlowSpeech {
+    cancel_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    open: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl SlowSpeech {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            cancel_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            open: std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+        })
+    }
+    /// Let a blocked `wait` return, as if the sentence had finished on its own.
+    pub fn finish(&self) {
+        let (lock, cvar) = &*self.open;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    pub fn cancellations(&self) -> usize {
+        self.cancel_count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+struct Blocking {
+    cancel_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    open: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl SpeechHandle for Blocking {
+    fn cancel(&self) {
+        self.cancel_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (lock, cvar) = &*self.open;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    fn wait(&self) {
+        let (lock, cvar) = &*self.open;
+        let mut done = lock.lock().unwrap();
+        while !*done {
+            done = cvar.wait(done).unwrap();
+        }
+    }
+}
+
+impl SpeechOut for SlowSpeech {
+    fn speak(&self, _text: &str, _o: &SpeechOptions) -> Result<Box<dyn SpeechHandle>> {
+        Ok(Box::new(Blocking {
+            cancel_count: self.cancel_count.clone(),
+            open: self.open.clone(),
+        }))
+    }
+}
+
 impl SpeechOut for FakeSpeech {
     fn speak(&self, text: &str, _o: &SpeechOptions) -> Result<Box<dyn SpeechHandle>> {
         if self.fail {
@@ -601,6 +660,9 @@ pub struct HarnessOpts {
     pub target: Option<TargetInfo>,
     pub tts_fail: bool,
     pub http: Vec<HttpResponse>,
+    /// Replace the default `FakeSpeech`. Speech that finishes at once cannot show
+    /// whether a second press waits for it.
+    pub speech: Option<Arc<dyn SpeechOut>>,
 }
 
 impl Default for HarnessOpts {
@@ -611,6 +673,7 @@ impl Default for HarnessOpts {
             chat: vec![ScriptedChat::text("点了它会导出。")],
             target: None,
             tts_fail: false,
+            speech: None,
             http: vec![],
         }
     }
@@ -623,10 +686,17 @@ pub fn harness(opts: HarnessOpts) -> Harness {
     let audio = FakeAudio::new(opts.audio_ms);
     let stt = FakeTranscriber::new(&opts.transcript);
     let chat = ScriptedChat::new(opts.chat);
-    let speech = if opts.tts_fail {
+    // `opts.speech` replaces the default for the engine; the field on `Harness` is the
+    // `FakeSpeech` handle existing tests assert against, so it keeps its own copy and
+    // simply records nothing when a custom speech was supplied.
+    let default_speech = if opts.tts_fail {
         FakeSpeech::failing()
     } else {
         FakeSpeech::new()
+    };
+    let speech: Arc<dyn SpeechOut> = match &opts.speech {
+        Some(custom) => custom.clone(),
+        None => default_speech.clone(),
     };
     let overlay = FakeOverlay::new();
     let injector = match opts.target {
@@ -673,7 +743,7 @@ pub fn harness(opts: HarnessOpts) -> Harness {
         screen,
         audio,
         chat,
-        speech,
+        speech: default_speech,
         overlay,
         injector,
         http,
