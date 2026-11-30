@@ -1107,6 +1107,119 @@ mod config_issue_tests {
         cfg
     }
 
+    /// Records the url each call went to, so a test can tell whether the wrapper
+    /// rebuilt its provider or kept the one it made first.
+    struct RecordingHttp {
+        urls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl openclicky_core::ports::HttpTransport for RecordingHttp {
+        fn get(
+            &self,
+            url: &str,
+            _h: &[(String, String)],
+            _t: std::time::Duration,
+        ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
+            self.urls.lock().unwrap().push(url.to_string());
+            Ok(reply())
+        }
+        fn post_json(
+            &self,
+            url: &str,
+            _h: &[(String, String)],
+            _b: &serde_json::Value,
+            _t: std::time::Duration,
+        ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
+            self.urls.lock().unwrap().push(url.to_string());
+            Ok(reply())
+        }
+        fn post_multipart(
+            &self,
+            _url: &str,
+            _h: &[(String, String)],
+            _f: &openclicky_core::ports::MultipartForm,
+            _t: std::time::Duration,
+        ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
+            Ok(reply())
+        }
+        fn post_json_stream(
+            &self,
+            _url: &str,
+            _h: &[(String, String)],
+            _b: &serde_json::Value,
+            _t: std::time::Duration,
+        ) -> openclicky_core::Result<Box<dyn openclicky_core::ports::LineStream>> {
+            Ok(Box::new(NoLines))
+        }
+    }
+
+    fn reply() -> openclicky_core::ports::HttpResponse {
+        openclicky_core::ports::HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: br#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#.to_vec(),
+        }
+    }
+
+    /// An empty stream: these tests never exercise streaming.
+    struct NoLines;
+
+    impl openclicky_core::ports::LineStream for NoLines {
+        fn next_line(&mut self) -> openclicky_core::Result<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    struct AnyKey;
+
+    impl openclicky_core::ports::Secrets for AnyKey {
+        fn get(&self, _k: &str) -> openclicky_core::Result<Option<openclicky_core::ports::SecretString>> {
+            Ok(Some(openclicky_core::ports::SecretString::from("k")))
+        }
+        fn set(&self, _k: &str, _v: &openclicky_core::ports::SecretString) -> openclicky_core::Result<()> {
+            Ok(())
+        }
+        fn delete(&self, _k: &str) -> openclicky_core::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_saved_setting_reaches_the_next_call_without_a_restart() {
+        // The wrapper exists so a config change does not need a relaunch. If it ever
+        // builds its provider once and keeps it, the second call still goes to the old
+        // address and this test is the only thing that says so.
+        let http = std::sync::Arc::new(RecordingHttp {
+            urls: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut first = usable();
+        first.provider.base_url = "http://one.test".into();
+        let config = std::sync::Arc::new(std::sync::RwLock::new(first));
+        let chat = ReloadableChat {
+            http: http.clone(),
+            secrets: std::sync::Arc::new(AnyKey),
+            config: config.clone(),
+        };
+
+        let req = openclicky_core::ports::ChatRequest::simple("m", "s", "u");
+        chat.complete(&req).unwrap();
+        config.write().unwrap().provider.base_url = "http://two.test".into();
+        chat.complete(&req).unwrap();
+
+        let urls = http.urls.lock().unwrap().clone();
+        assert_eq!(urls.len(), 2, "both calls should have reached the transport");
+        assert!(
+            urls[0].starts_with("http://one.test"),
+            "first call: {}",
+            urls[0]
+        );
+        assert!(
+            urls[1].starts_with("http://two.test"),
+            "the second call must use the saved address, got: {}",
+            urls[1]
+        );
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("openclicky-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
