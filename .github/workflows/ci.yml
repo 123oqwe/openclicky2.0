@@ -121,9 +121,13 @@ jobs:
             -e PREFIX=/tmp/prefix \
             ubuntu:24.04 \
             bash -c '/tmp/prefix/openclicky --version' 
+          # The installer's own report comes first: grepping a log you have not shown
+          # hides the reason the grep failed, which is what happened on the first run.
+          echo "--- installer output ---"
+          cat /tmp/install.log
+          echo "--- end ---"
           grep -q "libwebkit2gtk-4.1.so.0 is missing" /tmp/install.log || {
             echo "::error::the installer did not name the missing desktop library"
-            tail -20 /tmp/install.log
             exit 1
           }
 
