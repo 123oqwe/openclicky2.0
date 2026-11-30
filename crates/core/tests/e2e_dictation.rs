@@ -26,6 +26,34 @@ fn only_the_new_suffix_is_typed() {
 }
 
 #[test]
+fn the_utterance_is_typed_once() {
+    // tick() types each new suffix; finish() used to type the whole utterance again.
+    // The old test for this had no focused target, so tick() never injected and the
+    // duplicate was invisible. `#101`.
+    let h = harness(HarnessOpts {
+        transcript: "这个按钮是干什么的".into(),
+        target: Some(TargetInfo::editor("Notes")),
+        ..Default::default()
+    });
+    let engine = DictationEngine::new(h.deps.clone());
+    engine.start().unwrap();
+    engine.tick().unwrap();
+    engine.finish().unwrap();
+    let texts = h.injector.texts();
+    assert_eq!(
+        texts.len(),
+        1,
+        "tick already typed it, so finish must add nothing: {texts:?}"
+    );
+    let typed = texts.join("");
+    assert_eq!(
+        typed.matches("这个按钮是干什么的").count(),
+        1,
+        "the utterance must appear once on screen: {typed:?}"
+    );
+}
+
+#[test]
 fn terminal_targets_get_a_single_line() {
     let h = harness(HarnessOpts {
         target: Some(TargetInfo::terminal("iTerm2")),
