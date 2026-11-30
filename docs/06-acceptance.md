@@ -115,11 +115,7 @@
 
 | 证据 | 位置 |
 |---|---|
-<<<<<<< HEAD
-| 单元/集成测试 | `cargo test --workspace`（298） |
-=======
-| 单元/集成测试 | `cargo test --workspace`（297） |
->>>>>>> origin/main
+| 单元/集成测试 | `cargo test --workspace`（299） |
 | 文档检查 | `scripts/doc-audit.py`、`criteria-coverage.py`、`ref-check.py`、`tds-evidence.py` |
 | 结构不变量 | `scripts/check-invariants.sh` |
 | 复核原始数据 | `docs/reviews/audit/findings-2026-11-23.json` |
