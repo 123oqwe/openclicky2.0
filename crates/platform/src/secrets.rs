@@ -46,6 +46,10 @@ pub struct PlatformSecrets {
     /// Set when the OS keychain is unavailable or failed a read-back.
     degraded: AtomicBool,
     file_store: AtomicBool,
+    /// Why the encrypted file could not be read, when it exists but is not a file
+    /// this build understands. Separate from `degraded_reason`: a damaged file says
+    /// nothing about the keychain, so it must not switch the keychain off.
+    file_problem: Mutex<Option<String>>,
     memory: Mutex<HashMap<String, Vec<u8>>>,
 }
 
@@ -68,6 +72,7 @@ impl PlatformSecrets {
             degraded: AtomicBool::new(degraded),
             degraded_reason: Mutex::new(None),
             file_store,
+            file_problem: Mutex::new(None),
             memory: Mutex::new(HashMap::new()),
         }
     }
@@ -129,6 +134,19 @@ impl PlatformSecrets {
             .collect()
     }
 
+    fn note_file_problem(&self, why: &str) {
+        if let Ok(mut slot) = self.file_problem.lock() {
+            slot.get_or_insert_with(|| why.to_string());
+        }
+    }
+
+    /// Why the encrypted file reads as empty, if it does. `None` when there is no
+    /// file or it decodes. A caller showing this turns "no key saved" into "there
+    /// was a file and it could not be opened".
+    pub fn file_problem(&self) -> Option<String> {
+        self.file_problem.lock().ok().and_then(|r| r.clone())
+    }
+
     fn read_store(&self) -> Vec<(String, Vec<u8>)> {
         let Ok(raw) = std::fs::read(&self.fallback_path) else {
             return Vec::new();
@@ -136,15 +154,20 @@ impl PlatformSecrets {
         // Anything that is not this format (a file from an older release, a
         // truncated write, someone else's file) reads as empty.
         if raw.len() <= HEADER_LEN || &raw[..FILE_MAGIC.len()] != FILE_MAGIC {
+            self.note_file_problem("the file is not in this build's format");
             return Vec::new();
         }
         let salt = &raw[FILE_MAGIC.len()..FILE_MAGIC.len() + SALT_LEN];
         let nonce = &raw[FILE_MAGIC.len() + SALT_LEN..HEADER_LEN];
         let ciphertext = &raw[HEADER_LEN..];
         let Ok(cipher) = Aes256Gcm::new_from_slice(&file_key(salt)) else {
+            self.note_file_problem("the file's key could not be derived");
             return Vec::new();
         };
         let Ok(plain) = cipher.decrypt(Nonce::from_slice(nonce), ciphertext) else {
+            self.note_file_problem(
+                "the file did not decrypt, so it is damaged or from another machine",
+            );
             return Vec::new();
         };
         let Ok(json) = serde_json::from_slice::<Vec<(String, String)>>(&plain) else {
@@ -552,6 +575,32 @@ mod tests {
         let salt_b = &raw_b[FILE_MAGIC.len()..FILE_MAGIC.len() + SALT_LEN];
         assert_ne!(salt_a, salt_b, "each install needs its own random salt");
         assert_ne!(raw_a, raw_b, "same plaintext must not produce same file");
+    }
+
+    #[test]
+    fn a_damaged_file_says_why_it_reads_as_empty() {
+        let (dir, store) = disk_store();
+        store.set("k", &"value".into()).unwrap();
+        let path = dir.path().join("secrets.enc");
+        let mut raw = std::fs::read(&path).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0xff;
+        std::fs::write(&path, &raw).unwrap();
+
+        assert!(store.get("k").unwrap().is_none(), "it still reads as empty");
+        let why = store
+            .file_problem()
+            .expect("a damaged file must be able to say so");
+        assert!(why.contains("did not decrypt"), "got: {why}");
+
+        // A healthy store says nothing, so the notice means something.
+        let (dir2, clean) = disk_store();
+        clean.set("k", &"value".into()).unwrap();
+        clean.get("k").unwrap();
+        assert!(
+            clean.file_problem().is_none(),
+            "a readable file is not a problem"
+        );
     }
 
     #[test]
