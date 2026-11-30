@@ -1,0 +1,1 @@
+gpt6-reasoning|python3 scripts/break-one.py crates/core/src/providers/openai.rs 'const REASONING_FAMILIES: [&str; 5] = ["o1", "o3", "o4", "gpt-5", "gpt-6"];' 'const REASONING_FAMILIES: [&str; 4] = ["o1", "o3", "o4", "gpt-5"];'|cargo test -q -p openclicky-core --test providers gpt_6
