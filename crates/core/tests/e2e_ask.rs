@@ -3,6 +3,9 @@
 
 mod support;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use openclicky_core::ports::{AudioSource, TargetInfo, TextInjector};
 use openclicky_core::store::UsageRow;
 use openclicky_core::voice::{State, VoiceEngine};
@@ -373,6 +376,94 @@ fn cancelling_a_typed_answer_stops_the_stream_and_charges_nothing() {
         )
         .unwrap();
     assert!(rows.is_empty(), "a canceled answer costs nothing");
+}
+
+#[test]
+fn a_second_press_keeps_listening_when_the_old_stream_cancels() {
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text(
+            "第一段内容在这里，第二段内容在后面，第三段也要被丢掉。",
+        )],
+        ..Default::default()
+    });
+    let engine = Arc::new(VoiceEngine::new(h.deps.clone()));
+    let pressed = Arc::new(AtomicBool::new(false));
+    let engine_for_hook = engine.clone();
+    let pressed_for_hook = pressed.clone();
+    *h.chat.on_delta.lock().unwrap() = Some(Arc::new(move |_d: &str| {
+        // The next token is when a live stream notices the press. Do it on the
+        // first chunk, which is the line the transport is about to stop on.
+        if !pressed_for_hook.swap(true, Ordering::SeqCst) {
+            engine_for_hook.on_hotkey_down().unwrap();
+        }
+    }));
+
+    engine.on_hotkey_down().unwrap();
+    let err = engine.on_hotkey_up().unwrap_err();
+
+    assert_eq!(
+        engine.state(),
+        State::Listening,
+        "the press already opened the next session"
+    );
+    assert!(
+        h.audio.is_recording(),
+        "the mic opened for that session is still open"
+    );
+    assert_eq!(
+        err.code(),
+        "E_CANCELLED",
+        "the discarded turn must not come back as an internal failure, got {err:?}"
+    );
+    let events = h.events.lock().unwrap();
+    let listening_at = events
+        .iter()
+        .rposition(|e| matches!(e, AppEvent::State(State::Listening)))
+        .expect("the second press publishes Listening");
+    assert!(
+        !events[listening_at + 1..]
+            .iter()
+            .any(|e| matches!(e, AppEvent::State(State::Idle))),
+        "the cancelled stream must not publish Idle over the new session: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, AppEvent::Answer { .. })),
+        "a superseded turn is discarded"
+    );
+    drop(events);
+    let now = chrono::Utc::now();
+    let rows = h
+        .store
+        .usage_between(
+            now - chrono::Duration::hours(1),
+            now + chrono::Duration::hours(1),
+        )
+        .unwrap();
+    assert!(rows.is_empty(), "a discarded turn costs nothing");
+}
+
+#[test]
+fn a_second_press_during_a_typed_answer_keeps_listening() {
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text(
+            "第一段内容在这里，第二段内容在后面，第三段也要被丢掉。",
+        )],
+        ..Default::default()
+    });
+    let engine = Arc::new(VoiceEngine::new(h.deps.clone()));
+    let pressed = Arc::new(AtomicBool::new(false));
+    let engine_for_hook = engine.clone();
+    let pressed_for_hook = pressed.clone();
+    *h.chat.on_delta.lock().unwrap() = Some(Arc::new(move |_d: &str| {
+        if !pressed_for_hook.swap(true, Ordering::SeqCst) {
+            engine_for_hook.on_hotkey_down().unwrap();
+        }
+    }));
+
+    let err = engine.ask_typed("怎么打开设置").unwrap_err();
+    assert_eq!(engine.state(), State::Listening);
+    assert!(h.audio.is_recording(), "the mic stays open");
+    assert_eq!(err.code(), "E_CANCELLED", "got {err:?}");
 }
 
 #[test]

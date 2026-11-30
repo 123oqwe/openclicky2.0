@@ -4,7 +4,7 @@
 //! stripped before speaking; usage is charged once, in the same transaction as
 //! the messages.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
@@ -83,6 +83,9 @@ pub struct VoiceEngine {
     state: Mutex<State>,
     conversation: Mutex<Option<Conversation>>,
     cancel: Arc<AtomicBool>,
+    /// Bumped when a press interrupts a turn that is already running. That turn
+    /// captured the previous value and must not close the session that replaced it.
+    epoch: AtomicU64,
     /// The utterance currently playing, so a new press can stop it.
     speech: Mutex<Option<Box<dyn crate::ports::SpeechHandle>>>,
 }
@@ -94,6 +97,7 @@ impl VoiceEngine {
             state: Mutex::new(State::Idle),
             conversation: Mutex::new(None),
             cancel: Arc::new(AtomicBool::new(false)),
+            epoch: AtomicU64::new(0),
             speech: Mutex::new(None),
         }
     }
@@ -122,6 +126,9 @@ impl VoiceEngine {
         // in-flight stream actually observes the interruption instead of the
         // reset wiping it out in the same breath.
         if matches!(*state, State::Speaking | State::Thinking) {
+            // Under the same lock as the Listening publish, so the turn we
+            // interrupt cannot decide it still owns the engine.
+            self.epoch.fetch_add(1, Ordering::SeqCst);
             self.cancel.store(true, Ordering::SeqCst);
         }
         self.deps.audio.start()?;
@@ -192,6 +199,7 @@ impl VoiceEngine {
             return Err(Error::BudgetExhausted);
         }
         self.begin_request();
+        let turn = self.epoch.load(Ordering::SeqCst);
 
         let config = self.deps.config_snapshot();
         let session_id = self.conversation_session("ask")?;
@@ -377,21 +385,13 @@ impl VoiceEngine {
                 .complete_stream(&request, &mut on_delta, &stop)
             {
                 Ok(r) => r,
-                // A cancelled turn is what the user asked for, so it is not an
-                // error: the caller sees the same cancelled state it always did.
-                Err(Error::Cancelled) => {
-                    self.set_state(State::Idle);
-                    self.deps.overlay.clear().ok();
-                    return Err(Error::State("已取消".into()));
-                }
+                Err(Error::Cancelled) => return discard_cancelled(self, turn),
                 Err(e) => return Err(e),
             }
         };
 
         if self.cancel.load(Ordering::SeqCst) {
-            self.set_state(State::Idle);
-            self.deps.overlay.clear().ok();
-            return Err(Error::State("已取消".into()));
+            return discard_cancelled(self, turn);
         }
 
         let parsed = annotations::parse_reply(&response.text, &displays, cursor_display);
@@ -631,6 +631,7 @@ impl VoiceEngine {
             temperature: 0.3,
         };
         self.begin_request();
+        let turn = self.epoch.load(Ordering::SeqCst);
         let cancel = self.cancel.clone();
         let mut first_delta_at: Option<u64> = None;
         let stream_started = self.deps.clock.monotonic_ms();
@@ -662,22 +663,15 @@ impl VoiceEngine {
                 .complete_stream(&request, &mut on_delta, &stop)
             {
                 Ok(r) => r,
-                // A cancelled turn is what the user asked for, so it is not an
-                // error: the caller sees the same cancelled state it always did.
-                Err(Error::Cancelled) => {
-                    self.set_state(State::Idle);
-                    self.deps.overlay.clear().ok();
-                    return Err(Error::State("已取消".into()));
-                }
+                Err(Error::Cancelled) => return discard_cancelled(self, turn),
                 Err(e) => return Err(e),
             }
         };
 
         if cancelled || self.cancel.load(Ordering::SeqCst) {
-            // Canceled mid-stream: no Answer event, no usage row, back to Idle.
-            self.set_state(State::Idle);
-            self.deps.overlay.clear().ok();
-            return Err(Error::State("已取消".into()));
+            // Canceled mid-stream: no Answer event, no usage row. Idle only if
+            // this ask is still the current one.
+            return discard_cancelled(self, turn);
         }
         let parsed = annotations::parse_reply(&response.text, &displays, cursor_display);
         self.set_state(State::Speaking);
@@ -759,4 +753,23 @@ impl VoiceEngine {
             },
         })
     }
+}
+
+/// The stream stopped because the user cancelled it. Close the engine only while
+/// `turn` is still the one on screen. A second press bumps the epoch and moves to
+/// Listening before this returns; forcing Idle here would drop that session and
+/// report the cancellation as a failure of the new one.
+fn discard_cancelled(engine: &VoiceEngine, turn: u64) -> Result<AskOutcome> {
+    let mut state = engine.state.lock().unwrap();
+    let superseded = engine.epoch.load(Ordering::SeqCst) != turn || *state == State::Listening;
+    if superseded {
+        return Err(Error::Cancelled);
+    }
+    if matches!(*state, State::Thinking | State::Speaking) {
+        *state = State::Idle;
+        drop(state);
+        engine.deps.emit(AppEvent::State(State::Idle));
+        engine.deps.overlay.clear().ok();
+    }
+    Err(Error::State("已取消".into()))
 }

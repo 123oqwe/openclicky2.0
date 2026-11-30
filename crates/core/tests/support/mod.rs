@@ -284,7 +284,7 @@ impl ChatProvider for ScriptedChat {
         &self,
         req: &ChatRequest,
         on_delta: &mut dyn FnMut(&str),
-        _stop: &dyn Fn() -> bool,
+        stop: &dyn Fn() -> bool,
     ) -> Result<ChatResponse> {
         self.requests.lock().unwrap().push(req.clone());
         let mut r = self.responses.lock().unwrap();
@@ -294,11 +294,20 @@ impl ChatProvider for ScriptedChat {
         let resp = r.remove(0);
         let hook = self.on_delta.lock().unwrap().clone();
         for chunk in resp.text.as_bytes().chunks(8) {
+            // Same point the real providers ask: before the next read. A press
+            // during the previous chunk is visible here, and the turn stops
+            // instead of running on to `[DONE]`.
+            if stop() {
+                return Err(openclicky_core::Error::Cancelled);
+            }
             let s = String::from_utf8_lossy(chunk).to_string();
             on_delta(&s);
             if let Some(h) = &hook {
                 h(&s);
             }
+        }
+        if stop() {
+            return Err(openclicky_core::Error::Cancelled);
         }
         Ok(resp)
     }

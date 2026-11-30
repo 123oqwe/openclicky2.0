@@ -596,11 +596,13 @@ fn reregister_dictation(state: &AppState, _saved_model: &str) {
 
 #[tauri::command]
 fn ask_text(state: TauriState<'_, AppState>, text: String) -> Result<String, String> {
-    state
-        .engine
-        .ask_typed(&text)
-        .map(|o| o.answer_text)
-        .map_err(|e| format!("{} ({})", e.user_message(), e.code()))
+    match state.engine.ask_typed(&text) {
+        Ok(o) => Ok(o.answer_text),
+        // A hotkey press replaced this question. The cancellation belongs to
+        // the discarded turn, not to the session that is now recording.
+        Err(openclicky_core::Error::Cancelled) => Ok(String::new()),
+        Err(e) => Err(format!("{} ({})", e.user_message(), e.code())),
+    }
 }
 
 #[tauri::command]
@@ -1063,6 +1065,9 @@ fn main() {
                                 Ok(o) => {
                                     let _ = handle.emit("answer", o.answer_text);
                                 }
+                                // The turn lost to a second press, which is already
+                                // recording. That is not a failure to show.
+                                Err(openclicky_core::Error::Cancelled) => {}
                                 Err(e) => {
                                     let _ = handle.emit("error", e.user_message());
                                 }
