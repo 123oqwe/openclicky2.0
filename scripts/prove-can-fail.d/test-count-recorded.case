@@ -1,2 +1,2 @@
 requires: cargo
-test-count-recorded|python3 -c 'import pathlib,re;p=pathlib.Path("docs/06-acceptance.md");s=p.read_text(encoding="utf-8");p.write_text(re.sub(r"（\d+）","（1）",s,count=1),encoding="utf-8")'|python3 scripts/check-test-counts.py
+test-count-recorded|python3 -c 'import pathlib,re,sys;p=pathlib.Path("docs/06-acceptance.md");s=p.read_text(encoding="utf-8");n,c=re.subn(r"共 \d+ 条","共 1 条",s,count=1);sys.exit("recorded test-count span missing") if c!=1 else p.write_text(n,encoding="utf-8")'|python3 scripts/check-test-counts.py
