@@ -433,12 +433,12 @@ impl VoiceEngine {
             },
         ) {
             Ok(handle) => {
-                // Keep the handle so the next press can cut the audio off.
+                // Kept so the next press can cut the audio off. Waiting here would
+                // block the thread that handles key presses, so a second press could
+                // not arrive until the sentence finished. Playback ends on its own;
+                // the handle is taken and cancelled by the next press, and cancelling
+                // a finished handle is a no-op.
                 *self.speech.lock().unwrap() = Some(handle);
-                if let Some(h) = self.speech.lock().unwrap().as_ref() {
-                    h.wait();
-                }
-                self.speech.lock().unwrap().take();
             }
             Err(e) => {
                 speech_fallback = true;
