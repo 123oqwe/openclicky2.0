@@ -1,6 +1,7 @@
-# Nextest exists here for one reason: a JUnit file, so every test has a name on the
-# pull request instead of living inside a job log. `cargo test` stays the local
-# command; this profile is a CI concern.
+# Nextest is here for readable output, not for a JUnit file. Publishing that file to
+# the pull request took four CI rounds and three different tool failures (python
+# bootstrap, composite vs docker variant, then the config schema), which is more than
+# the visibility is worth right now. Per-test names in the job log are enough, and the
+# reporter is recorded as a wave-I item.
 [profile.ci]
 fail-fast = false
-junit = "target/nextest/ci/junit.xml"

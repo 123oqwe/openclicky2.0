@@ -105,17 +105,7 @@ jobs:
           # nextest does not run doctests, so they keep their own step: dropping
           # them would quietly remove checks while the suite looked green.
           cargo test --workspace --doc
-      - name: publish test results
-        # Linux only: the action needs a python interpreter, and three legs publishing
-        # the same check name would overwrite each other. A failure on macOS or Windows
-        # still shows as a red job; this is the one that names the test.
-        if: always() && runner.os == 'Linux'
-        # The /composite variant bootstraps its own python and fails on a runner that
-        # only has python3. The docker variant needs none, and this step runs on Linux.
-        uses: EnricoMi/publish-unit-test-result-action@v2
-        with:
-          files: target/nextest/ci/junit.xml
-          check_name: Test Results (ubuntu)
+
       - name: coverage floor
         # Measured only on Linux, because that is the only place the number is
         # compared. Two decimals of slack under today's 70.88 is enough for toolchain
