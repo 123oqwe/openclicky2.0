@@ -92,9 +92,6 @@ jobs:
       - name: System deps (Linux)
         if: runner.os == 'Linux'
         run: bash scripts/linux-deps.sh
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
@@ -113,7 +110,9 @@ jobs:
         # the same check name would overwrite each other. A failure on macOS or Windows
         # still shows as a red job; this is the one that names the test.
         if: always() && runner.os == 'Linux'
-        uses: EnricoMi/publish-unit-test-result-action/composite@v2
+        # The /composite variant bootstraps its own python and fails on a runner that
+        # only has python3. The docker variant needs none, and this step runs on Linux.
+        uses: EnricoMi/publish-unit-test-result-action@v2
         with:
           files: target/nextest/ci/junit.xml
           check_name: Test Results (ubuntu)
