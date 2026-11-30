@@ -434,6 +434,12 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
             "key store: encrypted file (0600) — the file key comes from a salt stored beside it"
         );
         println!("           this keeps the key off the command line, not off the disk");
+        // A file that is there but unreadable is not "no key saved". Saying so is the
+        // difference between a user re-entering a key and a user wondering where it went.
+        if let Some(why) = app.secrets.file_problem() {
+            println!("           this file reads as empty: {why}");
+            println!("           move it aside and save the key again to start clean");
+        }
     } else {
         println!("key store: system keychain");
     }
