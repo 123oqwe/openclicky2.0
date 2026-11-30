@@ -67,6 +67,71 @@ jobs:
           fi
           echo "workspace present: running code checks"
 
+  install-smoke:
+    # Nothing verified that scripts/install.sh works on a machine that is not the
+    # builder. A release can ship a binary that will not run and the first signal is
+    # a user's exit 127 (#173). This job installs from a locally served "release"
+    # inside a bare ubuntu container, where no display, no webkit and no /dev/fuse
+    # exist, and asserts what a user would actually see.
+    name: install-smoke
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: build dependencies
+        # The job builds the binaries on this runner; the container that installs them
+        # is a different machine and deliberately does not get these.
+        run: bash scripts/linux-deps.sh
+      - name: build the assets the installer expects
+        run: |
+          cargo build --release -p openclicky-cli -p openclicky-desktop
+          mkdir -p /tmp/release
+          cp target/release/openclicky /tmp/release/openclicky-linux
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/core/Cargo.toml | head -1)"
+          mkdir -p /tmp/stage
+          cp target/release/openclicky-desktop /tmp/stage/
+          tar -czf "/tmp/release/OpenClicky_${version}_amd64.tar.gz" -C /tmp/stage openclicky-desktop
+          ( cd /tmp/release && sha256sum openclicky-linux "OpenClicky_${version}_amd64.tar.gz" > SHA256SUMS )
+          ls -l /tmp/release
+      - name: install inside a bare ubuntu container
+        run: |
+          python3 -m http.server 8099 --directory /tmp/release &
+          sleep 1
+          # The prefix is mounted, so the next container can run what this one installed.
+          mkdir -p /tmp/prefix
+          docker run --rm --network host \
+            -v "$PWD:/w" -w /w -v /tmp/prefix:/tmp/prefix \
+            -e RELEASE_BASE=http://127.0.0.1:8099 \
+            -e NO_LAUNCH=1 \
+            -e PREFIX=/tmp/prefix \
+            ubuntu:24.04 \
+            bash -c 'bash scripts/install-smoke-deps.sh && bash scripts/install.sh' \
+            2>&1 | tee /tmp/install.log
+      - name: the installer refuses, and says what the loader said
+        # The CLI binary is not self-contained: it links libwayland-client, so it cannot
+        # run in a bare container either. Asserting `--version` answers would assert
+        # something false about the product. What is true, and what a user needs, is
+        # that the installer refuses to leave a binary that will not start and quotes
+        # the loader's own line naming the missing library. Both halves are asserted.
+        run: |
+          echo "--- installer output ---"
+          cat /tmp/install.log
+          echo "--- end ---"
+          grep -q "does not run on this system" /tmp/install.log || {
+            echo "::error::the installer accepted a binary that cannot run"
+            exit 1
+          }
+          grep -q "cannot open shared object file" /tmp/install.log || {
+            echo "::error::the refusal does not quote the loader, so the user cannot see what is missing"
+            exit 1
+          }
+          if grep -q "^installed" /tmp/install.log; then
+            echo "::error::the installer reported success while refusing to install"
+            exit 1
+          fi
+
   rust:
     name: rust-${{ matrix.os }}
     needs: prepare
