@@ -1,1 +1,1 @@
-linux-deps-named|python3 scripts/break-one.py scripts/check-linux-deps.sh 'printf \'VIOLATION: %s is missing, so the desktop app cannot start\\n\' "$soname"' 'true'|bash scripts/check-linux-deps-selftest.sh
+linux-deps-named|python3 scripts/break-one.py scripts/check-linux-deps.sh '    missing=1' '    missing=0'|bash scripts/check-linux-deps-selftest.sh
