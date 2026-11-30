@@ -291,6 +291,44 @@ fn anthropic_stream_reads_deltas() {
 }
 
 #[test]
+fn gpt_6_speaks_the_reasoning_dialect() {
+    // The family table drives the request shape: reasoning models take
+    // `max_completion_tokens` and refuse `temperature`. A model missing from the
+    // table silently sends the older dialect instead, which the provider rejects.
+    let http = FakeHttp::json(200, "{}");
+    let p = openai::OpenAi::new(http.clone(), cfg(ProviderKind::Openai), key());
+    let mut req = ChatRequest::simple("gpt-6", "s", "u");
+    req.max_tokens = 42;
+    p.complete(&req).unwrap();
+
+    let body = http.body().expect("the request body was recorded");
+    assert_eq!(
+        body["max_completion_tokens"], 42,
+        "gpt-6 must be sent the reasoning dialect"
+    );
+    assert!(
+        body.get("temperature").is_none(),
+        "reasoning models reject temperature"
+    );
+    assert!(body.get("max_tokens").is_none());
+}
+
+#[test]
+fn a_model_that_only_starts_with_the_family_is_not_reasoning() {
+    // The boundary rule: gpt-60 is not gpt-6.
+    let http = FakeHttp::json(200, "{}");
+    let p = openai::OpenAi::new(http.clone(), cfg(ProviderKind::Openai), key());
+    p.complete(&ChatRequest::simple("gpt-60", "s", "u"))
+        .unwrap();
+    let body = http.body().expect("the request body was recorded");
+    assert_eq!(
+        body["max_tokens"], 1024,
+        "the older dialect keeps max_tokens"
+    );
+    assert!(body.get("temperature").is_some());
+}
+
+#[test]
 fn a_stream_that_is_stopped_returns_cancelled_and_reads_no_further() {
     // Without this, `stop` is a parameter nobody proves anything about: the voice
     // test cannot see the transport, and the loop would keep reading to [DONE].

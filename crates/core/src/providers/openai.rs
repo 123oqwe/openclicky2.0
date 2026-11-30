@@ -14,7 +14,7 @@ use super::{classify_status, retry_after, truncate, KEY_NAME};
 // The table is the rule, so a later gpt-5.1 or o3-pro needs no edit here. The
 // boundary after the prefix keeps gpt-50 and gpt-4o on the older dialect, and the
 // last path segment covers an aggregator id such as openrouter/o3-mini.
-const REASONING_FAMILIES: [&str; 4] = ["o1", "o3", "o4", "gpt-5"];
+const REASONING_FAMILIES: [&str; 5] = ["o1", "o3", "o4", "gpt-5", "gpt-6"];
 
 fn is_reasoning_model(model: &str) -> bool {
     let name = model
