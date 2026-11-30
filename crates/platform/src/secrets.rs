@@ -441,8 +441,11 @@ mod tests {
     }
 
     fn disk_store() -> (tempfile::TempDir, PlatformSecrets) {
+        // `true` means "no system key store". A test must never reach the login
+        // keychain: `set` would write into the developer's own, and macOS asks for a
+        // password for every rebuilt test binary.
         let dir = tempfile::tempdir().unwrap();
-        let store = PlatformSecrets::open(dir.path(), false);
+        let store = PlatformSecrets::open(dir.path(), true);
         store.opt_in_file_store().unwrap();
         (dir, store)
     }
@@ -453,7 +456,7 @@ mod tests {
         store
             .set("provider/default", &SecretString::from("sk-test"))
             .unwrap();
-        let restarted = PlatformSecrets::new(dir.path());
+        let restarted = PlatformSecrets::open(dir.path(), true);
         assert!(
             restarted.is_durable(),
             "the file is the opt-in, so a new instance inherits the decision"

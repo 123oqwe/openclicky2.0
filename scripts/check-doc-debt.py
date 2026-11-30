@@ -40,7 +40,7 @@ def violations():
 def recorded():
     if not DEBT.exists():
         return []
-    return [line.rstrip("\n") for line in DEBT.read_text(encoding="utf-8").splitlines()
+    return [line.rstrip("\n") for line in DEBT.read_text().splitlines()
             if line.strip() and not line.startswith("#")]
 
 

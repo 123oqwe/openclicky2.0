@@ -171,6 +171,10 @@ if [ "$has_code" -eq 1 ]; then
   bash scripts/check-linux-deps.sh \
     || bad "the desktop app would not start: a shared object is missing"
 
+  note "== the system key store is actually compiled in =="
+  bash scripts/check-keystore-backend.sh \
+    || bad "the keyring backend is not enabled, so a saved key dies with the process"
+
   note "== platform code sits behind a platform gate =="
   # Twice now a change compiled on macOS and Linux and failed on Windows: a set of
   # types in a struct literal, then std::os::unix in a test body. `clippy --all-targets`

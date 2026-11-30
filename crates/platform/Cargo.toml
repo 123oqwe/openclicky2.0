@@ -23,7 +23,9 @@ aes-gcm = "0.10"
 rand = "0.8"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-keyring = "3"
+# The backends are features. Without them `keyring` compiles to nothing and every
+# save falls through to memory, so the key dies with the process. `#86`.
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
 
 [dev-dependencies]
 tempfile.workspace = true
