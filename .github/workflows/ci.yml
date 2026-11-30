@@ -80,6 +80,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: build dependencies
+        # The job builds the binaries on this runner; the container that installs them
+        # is a different machine and deliberately does not get these.
+        run: bash scripts/linux-deps.sh
       - name: build the assets the installer expects
         run: |
           cargo build --release -p openclicky-cli -p openclicky-desktop
