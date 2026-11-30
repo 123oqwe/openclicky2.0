@@ -103,11 +103,8 @@ jobs:
             -e NO_LAUNCH=1 \
             -e PREFIX=/tmp/prefix \
             ubuntu:24.04 \
-            bash -c '
-              apt-get update -qq >/dev/null &&
-              apt-get install -y -qq curl ca-certificates tar >/dev/null &&
-              bash scripts/install.sh
-            ' 2>&1 | tee /tmp/install.log
+            bash -c 'bash scripts/install-smoke-deps.sh && bash scripts/install.sh' \
+            2>&1 | tee /tmp/install.log
       - name: the CLI answers, and a missing library is named
         # Two assertions, because two different things can be wrong. The CLI must run;
         # the desktop must not start silently. A container has no webkit, so naming the
