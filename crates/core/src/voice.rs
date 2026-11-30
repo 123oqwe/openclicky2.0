@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use chrono::Utc;
+use chrono::{Local, Utc};
 
 use crate::annotations::{self, ParsedReply};
 use crate::deps::Deps;
@@ -526,6 +526,25 @@ impl VoiceEngine {
         self.deps.emit(AppEvent::Usage { percent });
         let _ = emitted;
 
+        let timings = Timings {
+            capture_ms,
+            stt_ms,
+            first_delta_ms: first_delta_at.map(|t| t - stream_started).unwrap_or(0),
+            total_ms: self.deps.clock.monotonic_ms().saturating_sub(started),
+        };
+        // The numbers existed and went nowhere: `bump_metric` had no caller, so the
+        // only latency figure this product had was the target in a design document.
+        let day = now.with_timezone(&Local).format("%Y-%m-%d").to_string();
+        crate::metrics::record_turn(
+            &self.deps.store,
+            &day,
+            crate::metrics::TurnSample {
+                capture_ms: timings.capture_ms,
+                first_delta_ms: timings.first_delta_ms,
+                total_ms: timings.total_ms,
+            },
+        )?;
+
         Ok(AskOutcome {
             session_id,
             transcript: transcript.text,
@@ -533,12 +552,7 @@ impl VoiceEngine {
             parsed,
             model,
             charged_units: units,
-            timings: Timings {
-                capture_ms,
-                stt_ms,
-                first_delta_ms: first_delta_at.map(|t| t - stream_started).unwrap_or(0),
-                total_ms: self.deps.clock.monotonic_ms().saturating_sub(started),
-            },
+            timings,
         })
     }
 

@@ -15,6 +15,7 @@ pub mod error;
 pub mod geom;
 pub mod hotkey;
 pub mod memory;
+pub mod metrics;
 pub mod ports;
 pub mod privacy;
 pub mod prompt;
