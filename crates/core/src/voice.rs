@@ -371,7 +371,11 @@ impl VoiceEngine {
                 });
             };
             let stop = || cancel.load(Ordering::SeqCst);
-            match self.deps.chat.complete_stream(&request, &mut on_delta, &stop) {
+            match self
+                .deps
+                .chat
+                .complete_stream(&request, &mut on_delta, &stop)
+            {
                 Ok(r) => r,
                 // A cancelled turn is what the user asked for, so it is not an
                 // error: the caller sees the same cancelled state it always did.
@@ -652,7 +656,11 @@ impl VoiceEngine {
                 });
             };
             let stop = || cancel.load(Ordering::SeqCst);
-            match self.deps.chat.complete_stream(&request, &mut on_delta, &stop) {
+            match self
+                .deps
+                .chat
+                .complete_stream(&request, &mut on_delta, &stop)
+            {
                 Ok(r) => r,
                 // A cancelled turn is what the user asked for, so it is not an
                 // error: the caller sees the same cancelled state it always did.

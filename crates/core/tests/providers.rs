@@ -141,9 +141,11 @@ fn openai_stream_accumulates_deltas() {
     let p = openai::OpenAi::new(http, cfg(ProviderKind::Openai), key());
     let mut got = String::new();
     let resp = p
-        .complete_stream(&ChatRequest::simple("m", "s", "u"), &mut |d| {
-            got.push_str(d)
-        }, &|| false)
+        .complete_stream(
+            &ChatRequest::simple("m", "s", "u"),
+            &mut |d| got.push_str(d),
+            &|| false,
+        )
         .unwrap();
     assert_eq!(got, "hello");
     assert_eq!(resp.text, "hello");
@@ -210,8 +212,12 @@ fn a_reasoning_model_gets_max_completion_tokens_and_no_temperature() {
 fn a_reasoning_model_is_streamed_with_the_same_fields() {
     let http = FakeHttp::sse(vec!["data: [DONE]"]);
     let p = openai::OpenAi::new(http.clone(), cfg(ProviderKind::Openai), key());
-    p.complete_stream(&ChatRequest::simple("o3-mini", "s", "u"), &mut |_| {}, &|| false)
-        .unwrap();
+    p.complete_stream(
+        &ChatRequest::simple("o3-mini", "s", "u"),
+        &mut |_| {},
+        &|| false,
+    )
+    .unwrap();
     let sent = http.body().unwrap();
     assert!(
         sent.get("temperature").is_none(),
@@ -275,9 +281,11 @@ fn anthropic_stream_reads_deltas() {
     ]);
     let p = anthropic::Anthropic::new(http, cfg(ProviderKind::Anthropic), key());
     let mut got = String::new();
-    p.complete_stream(&ChatRequest::simple("m", "s", "u"), &mut |d| {
-        got.push_str(d)
-    }, &|| false)
+    p.complete_stream(
+        &ChatRequest::simple("m", "s", "u"),
+        &mut |d| got.push_str(d),
+        &|| false,
+    )
     .unwrap();
     assert_eq!(got, "你好");
 }
@@ -294,7 +302,11 @@ fn a_stream_that_is_stopped_returns_cancelled_and_reads_no_further() {
     let p = openai::OpenAi::new(http, cfg(ProviderKind::Openai), key());
     let mut seen = 0usize;
     let err = p
-        .complete_stream(&ChatRequest::simple("m", "s", "u"), &mut |_| seen += 1, &|| true)
+        .complete_stream(
+            &ChatRequest::simple("m", "s", "u"),
+            &mut |_| seen += 1,
+            &|| true,
+        )
         .unwrap_err();
     assert_eq!(err.code(), "E_CANCELLED");
     assert_eq!(seen, 0, "the first line must not be delivered after a stop");
