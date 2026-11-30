@@ -109,27 +109,28 @@ jobs:
             ubuntu:24.04 \
             bash -c 'bash scripts/install-smoke-deps.sh && bash scripts/install.sh' \
             2>&1 | tee /tmp/install.log
-      - name: the CLI answers, and a missing library is named
-        # Two assertions, because two different things can be wrong. The CLI must run;
-        # the desktop must not start silently. A container has no webkit, so naming the
-        # package is the correct outcome there, not a failure.
+      - name: the installer refuses, and says what the loader said
+        # The CLI binary is not self-contained: it links libwayland-client, so it cannot
+        # run in a bare container either. Asserting `--version` answers would assert
+        # something false about the product. What is true, and what a user needs, is
+        # that the installer refuses to leave a binary that will not start and quotes
+        # the loader's own line naming the missing library. Both halves are asserted.
         run: |
-          docker run --rm --network host \
-            -v "$PWD:/w" -w /w -v /tmp/prefix:/tmp/prefix \
-            -e RELEASE_BASE=http://127.0.0.1:8099 \
-            -e NO_LAUNCH=1 \
-            -e PREFIX=/tmp/prefix \
-            ubuntu:24.04 \
-            bash -c '/tmp/prefix/openclicky --version' 
-          # The installer's own report comes first: grepping a log you have not shown
-          # hides the reason the grep failed, which is what happened on the first run.
           echo "--- installer output ---"
           cat /tmp/install.log
           echo "--- end ---"
-          grep -q "libwebkit2gtk-4.1.so.0 is missing" /tmp/install.log || {
-            echo "::error::the installer did not name the missing desktop library"
+          grep -q "does not run on this system" /tmp/install.log || {
+            echo "::error::the installer accepted a binary that cannot run"
             exit 1
           }
+          grep -q "cannot open shared object file" /tmp/install.log || {
+            echo "::error::the refusal does not quote the loader, so the user cannot see what is missing"
+            exit 1
+          }
+          if grep -q "^installed" /tmp/install.log; then
+            echo "::error::the installer reported success while refusing to install"
+            exit 1
+          fi
 
   rust:
     name: rust-${{ matrix.os }}
