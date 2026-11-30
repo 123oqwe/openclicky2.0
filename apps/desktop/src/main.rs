@@ -51,10 +51,11 @@ impl ChatProvider for ReloadableChat {
         &self,
         req: &ChatRequest,
         on_delta: &mut dyn FnMut(&str),
+        stop: &dyn Fn() -> bool,
     ) -> openclicky_core::Result<ChatResponse> {
         let cfg = self.config.read().unwrap().clone();
         providers::build(&cfg, self.http.clone(), self.secrets.clone())?
-            .complete_stream(req, on_delta)
+            .complete_stream(req, on_delta, stop)
     }
     fn list_models(&self) -> openclicky_core::Result<Vec<String>> {
         let cfg = self.config.read().unwrap().clone();

@@ -1,0 +1,1 @@
+cancel-reaches-transport|python3 scripts/break-one.py crates/core/src/providers/openai.rs '            if stop() {' '            if false {'|cargo test -q -p openclicky-core --test providers a_stream_that_is_stopped

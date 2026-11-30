@@ -33,6 +33,10 @@ pub enum Error {
     NoPermission(Permission),
     #[error("no model available")]
     NoModel,
+    /// The user stopped the turn. Not a failure: it is what they asked for, and a
+    /// cancelled round is not metered. `#90`.
+    #[error("cancelled")]
+    Cancelled,
 
     #[error("rate limited")]
     RateLimited { retry_after: Option<f64> },
@@ -74,6 +78,7 @@ impl Error {
             Error::NoApiKey => "E_NO_KEY",
             Error::AuthFailed => "E_AUTH",
             Error::RegionBlocked => "E_REGION",
+            Error::Cancelled => "E_CANCELLED",
             Error::NoPermission(_) => "E_PERM",
             Error::NoModel => "E_MODEL",
             Error::RateLimited { .. } => "E_RATE",
@@ -96,6 +101,7 @@ impl Error {
 
     pub fn user_message(&self) -> String {
         match self {
+            Error::Cancelled => "这一轮已经停了，不计费。".into(),
             Error::NoApiKey => "还没有配置 API key。打开设置 → 模型，填入你自己的密钥。".into(),
             Error::AuthFailed => "密钥被拒绝了，请在设置里更新。".into(),
             Error::RegionBlocked => {

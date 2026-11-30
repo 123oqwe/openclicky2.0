@@ -284,6 +284,7 @@ impl ChatProvider for ScriptedChat {
         &self,
         req: &ChatRequest,
         on_delta: &mut dyn FnMut(&str),
+        _stop: &dyn Fn() -> bool,
     ) -> Result<ChatResponse> {
         self.requests.lock().unwrap().push(req.clone());
         let mut r = self.responses.lock().unwrap();
