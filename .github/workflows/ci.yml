@@ -67,6 +67,65 @@ jobs:
           fi
           echo "workspace present: running code checks"
 
+  install-smoke:
+    # Nothing verified that scripts/install.sh works on a machine that is not the
+    # builder. A release can ship a binary that will not run and the first signal is
+    # a user's exit 127 (#173). This job installs from a locally served "release"
+    # inside a bare ubuntu container, where no display, no webkit and no /dev/fuse
+    # exist, and asserts what a user would actually see.
+    name: install-smoke
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: build the assets the installer expects
+        run: |
+          cargo build --release -p openclicky-cli -p openclicky-desktop
+          mkdir -p /tmp/release
+          cp target/release/openclicky /tmp/release/openclicky-linux
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/core/Cargo.toml | head -1)"
+          mkdir -p /tmp/stage
+          cp target/release/openclicky-desktop /tmp/stage/
+          tar -czf "/tmp/release/OpenClicky_${version}_amd64.tar.gz" -C /tmp/stage openclicky-desktop
+          ( cd /tmp/release && sha256sum openclicky-linux "OpenClicky_${version}_amd64.tar.gz" > SHA256SUMS )
+          ls -l /tmp/release
+      - name: install inside a bare ubuntu container
+        run: |
+          python3 -m http.server 8099 --directory /tmp/release &
+          sleep 1
+          # The prefix is mounted, so the next container can run what this one installed.
+          mkdir -p /tmp/prefix
+          docker run --rm --network host \
+            -v "$PWD:/w" -w /w -v /tmp/prefix:/tmp/prefix \
+            -e RELEASE_BASE=http://127.0.0.1:8099 \
+            -e NO_LAUNCH=1 \
+            -e PREFIX=/tmp/prefix \
+            ubuntu:24.04 \
+            bash -c '
+              apt-get update -qq >/dev/null &&
+              apt-get install -y -qq curl ca-certificates tar >/dev/null &&
+              bash scripts/install.sh
+            ' 2>&1 | tee /tmp/install.log
+      - name: the CLI answers, and a missing library is named
+        # Two assertions, because two different things can be wrong. The CLI must run;
+        # the desktop must not start silently. A container has no webkit, so naming the
+        # package is the correct outcome there, not a failure.
+        run: |
+          docker run --rm --network host \
+            -v "$PWD:/w" -w /w -v /tmp/prefix:/tmp/prefix \
+            -e RELEASE_BASE=http://127.0.0.1:8099 \
+            -e NO_LAUNCH=1 \
+            -e PREFIX=/tmp/prefix \
+            ubuntu:24.04 \
+            bash -c '/tmp/prefix/openclicky --version' 
+          grep -q "libwebkit2gtk-4.1.so.0 is missing" /tmp/install.log || {
+            echo "::error::the installer did not name the missing desktop library"
+            tail -20 /tmp/install.log
+            exit 1
+          }
+
   rust:
     name: rust-${{ matrix.os }}
     needs: prepare
