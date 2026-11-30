@@ -141,6 +141,21 @@ def self_test():
         problem.append(f"a fn in a mod should read mod, got {kinds.get('fn a_test_helper() {}')}")
     if kinds.get("pub fn free() {}") is not None:
         problem.append(f"a free fn should read None, got {kinds.get('pub fn free() {}')}")
+    # A double inside `#[cfg(test)] mod` is not contract surface. Checked through a
+    # real file because that is how the walker sees it.
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = pathlib.Path(tmp) / "probe.rs"
+        probe.write_text(
+            "fn free() {}\n\n#[cfg(test)]\nmod tests {\n    struct Fake;\n"
+            "    impl Fake {\n        fn helper(&self) {}\n    }\n}\n",
+            encoding="utf-8",
+        )
+        if not in_cfg_test(str(probe), 7):
+            problem.append("a fn inside a #[cfg(test)] mod should be recognised as test code")
+        if in_cfg_test(str(probe), 1):
+            problem.append("a free fn outside the mod should not be test code")
     if problem:
         print("VIOLATION: the block walk cannot tell a method from a free function")
         for line in problem:
@@ -148,6 +163,36 @@ def self_test():
         return 1
     print("block walk: a method reads impl, a fn in a mod reads mod, a free fn reads None")
     return 0
+
+
+def in_cfg_test(path, line):
+    """True when `line` sits inside a `#[cfg(test)] mod`.
+
+    The exclusion above only covers paths under `*/tests/*`. A double declared in a
+    `#[cfg(test)] mod` inside a normal source file was still counted as contract
+    surface, so a fake's `get` demanded a matrix row and the matrix would have had to
+    promise something that only the tests use. This is the same question the docstring
+    already asks, applied to the other place test code lives.
+    """
+    source = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    pending_test = False
+    stack = []
+    for number, raw in enumerate(source, start=1):
+        text = raw.split("//", 1)[0]
+        if text.strip().startswith("#[cfg(test)]"):
+            pending_test = True
+        if number == line:
+            return any(stack)
+        header = re.search(r"\b(mod|fn)\b[^{]*\{", text)
+        for _ in range(text.count("{")):
+            stack.append(pending_test if header else (stack[-1] if stack else False))
+            if header:
+                pending_test = False
+            header = None
+        for _ in range(text.count("}")):
+            if stack:
+                stack.pop()
+    return False
 
 
 def trait_methods(diff):
@@ -171,7 +216,8 @@ def trait_methods(diff):
             continue
         if line.startswith("+"):
             name = re.match(r"\+\s*(?:pub\s+)?(?:async\s+)?fn (\w+)", line)
-            if name and enclosing_block(path, new_line) in ("trait", "impl"):
+            if name and enclosing_block(path, new_line) in ("trait", "impl") \
+                    and not in_cfg_test(path, new_line):
                 found.add(name.group(1))
             new_line += 1
         elif not line.startswith("-"):
