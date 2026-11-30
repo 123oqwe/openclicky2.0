@@ -1173,10 +1173,17 @@ mod config_issue_tests {
     struct AnyKey;
 
     impl openclicky_core::ports::Secrets for AnyKey {
-        fn get(&self, _k: &str) -> openclicky_core::Result<Option<openclicky_core::ports::SecretString>> {
+        fn get(
+            &self,
+            _k: &str,
+        ) -> openclicky_core::Result<Option<openclicky_core::ports::SecretString>> {
             Ok(Some(openclicky_core::ports::SecretString::from("k")))
         }
-        fn set(&self, _k: &str, _v: &openclicky_core::ports::SecretString) -> openclicky_core::Result<()> {
+        fn set(
+            &self,
+            _k: &str,
+            _v: &openclicky_core::ports::SecretString,
+        ) -> openclicky_core::Result<()> {
             Ok(())
         }
         fn delete(&self, _k: &str) -> openclicky_core::Result<()> {
@@ -1207,7 +1214,11 @@ mod config_issue_tests {
         chat.complete(&req).unwrap();
 
         let urls = http.urls.lock().unwrap().clone();
-        assert_eq!(urls.len(), 2, "both calls should have reached the transport");
+        assert_eq!(
+            urls.len(),
+            2,
+            "both calls should have reached the transport"
+        );
         assert!(
             urls[0].starts_with("http://one.test"),
             "first call: {}",
