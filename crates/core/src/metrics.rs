@@ -7,10 +7,10 @@
 use crate::error::Result;
 use crate::store::Store;
 
-pub const TURN_COUNT: &str = "turn.count";
-pub const CAPTURE_MS: &str = "turn.capture_ms";
-pub const FIRST_DELTA_MS: &str = "turn.first_delta_ms";
-pub const TOTAL_MS: &str = "turn.total_ms";
+pub(crate) const TURN_COUNT: &str = "turn.count";
+pub(crate) const CAPTURE_MS: &str = "turn.capture_ms";
+pub(crate) const FIRST_DELTA_MS: &str = "turn.first_delta_ms";
+pub(crate) const TOTAL_MS: &str = "turn.total_ms";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnSample {
@@ -19,7 +19,7 @@ pub struct TurnSample {
     pub total_ms: u64,
 }
 
-pub fn record_turn(store: &Store, day: &str, sample: TurnSample) -> Result<()> {
+pub(crate) fn record_turn(store: &Store, day: &str, sample: TurnSample) -> Result<()> {
     store.bump_metric(day, TURN_COUNT, 1.0)?;
     store.bump_metric(day, CAPTURE_MS, sample.capture_ms as f64)?;
     store.bump_metric(day, FIRST_DELTA_MS, sample.first_delta_ms as f64)?;
@@ -28,7 +28,8 @@ pub fn record_turn(store: &Store, day: &str, sample: TurnSample) -> Result<()> {
 }
 
 /// Mean milliseconds for one of the sums, over the turns recorded that day.
-pub fn mean(store: &Store, day: &str, name: &str) -> Result<Option<f64>> {
+#[cfg(test)]
+pub(crate) fn mean(store: &Store, day: &str, name: &str) -> Result<Option<f64>> {
     let turns = store.metric(day, TURN_COUNT)?;
     if turns <= 0.0 {
         return Ok(None);

@@ -55,19 +55,13 @@ fn a_turn_records_its_own_latency() {
         .with_timezone(&chrono::Local)
         .format("%Y-%m-%d")
         .to_string();
-    let count = h
-        .store
-        .metric(&day, openclicky_core::metrics::TURN_COUNT)
-        .unwrap();
+    let count = h.store.metric(&day, "turn.count").unwrap();
     assert_eq!(count, 1.0, "one turn must leave exactly one sample");
 
-    let first_delta =
-        openclicky_core::metrics::mean(&h.store, &day, openclicky_core::metrics::FIRST_DELTA_MS)
-            .unwrap();
+    let sum = h.store.metric(&day, "turn.first_delta_ms").unwrap();
     assert_eq!(
-        first_delta,
-        Some(outcome.timings.first_delta_ms as f64),
-        "the recorded mean must be the number the turn reported"
+        sum, outcome.timings.first_delta_ms as f64,
+        "the recorded sum must be the number the turn reported"
     );
 }
 
