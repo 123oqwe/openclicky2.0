@@ -363,11 +363,39 @@ impl DictationEngine {
             });
         }
 
+        // tick() has already typed every suffix it announced. Typing `final_text`
+        // here put the whole utterance on screen a second time, and the only test
+        // that reached this code had no focused target, so tick() never injected
+        // and the duplicate looked correct. `#101`.
+        let (_, remaining) = merge_partial(&injected, &final_text);
+        let mut injected_text = injected.clone();
+        injected_text.push_str(&remaining);
         let payload = if target.kind == TargetKind::Terminal {
-            terminal_safe(&final_text)
+            terminal_safe(&remaining)
         } else {
-            cleanup(&final_text)
+            cleanup(&remaining)
         };
+        // Nothing left to type is a normal ending: tick() already put every suffix
+        // on screen. The dictation still happened, so it is still metered; only the
+        // injection is skipped.
+        if payload.trim().is_empty() {
+            self.deps.emit(AppEvent::State(crate::voice::State::Idle));
+            let units = self.deps.usage.meter(&crate::usage::MeterInput {
+                kind: crate::usage::UsageKind::Dictation,
+                task_id: None,
+                session_id: None,
+                started_at: Utc::now(),
+                now: Utc::now(),
+                outcome: crate::usage::UsageOutcome::Completed,
+                task_already_charged: false,
+            })?;
+            return Ok(DictationResult {
+                final_text,
+                injected_text,
+                outcome: None,
+                charged_units: units,
+            });
+        }
         // Asking to type without Accessibility is what raises the system's
         // "would like to control this computer" dialog, which offers System
         // Settings and Deny and no Allow. The dialog is not a request this app
@@ -404,8 +432,8 @@ impl DictationEngine {
         })?;
 
         Ok(DictationResult {
-            final_text: payload,
-            injected_text: injected,
+            final_text,
+            injected_text,
             outcome,
             charged_units: units,
         })
