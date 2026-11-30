@@ -352,7 +352,7 @@ impl VoiceEngine {
         let response = {
             let deps = self.deps.clone();
             let cancel = self.cancel.clone();
-            self.deps.chat.complete_stream(&request, &mut |delta| {
+            let mut on_delta = |delta: &str| {
                 // A second key press stops the stream where it is.
                 if cancel.load(Ordering::SeqCst) {
                     return;
@@ -369,7 +369,19 @@ impl VoiceEngine {
                 deps.emit(AppEvent::Delta {
                     text: delta.to_string(),
                 });
-            })?
+            };
+            let stop = || cancel.load(Ordering::SeqCst);
+            match self.deps.chat.complete_stream(&request, &mut on_delta, &stop) {
+                Ok(r) => r,
+                // A cancelled turn is what the user asked for, so it is not an
+                // error: the caller sees the same cancelled state it always did.
+                Err(Error::Cancelled) => {
+                    self.set_state(State::Idle);
+                    self.deps.overlay.clear().ok();
+                    return Err(Error::State("已取消".into()));
+                }
+                Err(e) => return Err(e),
+            }
         };
 
         if self.cancel.load(Ordering::SeqCst) {
@@ -622,7 +634,7 @@ impl VoiceEngine {
         let response = {
             let deps = self.deps.clone();
             let cancel = cancel.clone();
-            self.deps.chat.complete_stream(&request, &mut |delta| {
+            let mut on_delta = |delta: &str| {
                 if cancel.load(Ordering::SeqCst) {
                     cancelled = true;
                     return;
@@ -638,7 +650,19 @@ impl VoiceEngine {
                 deps.emit(AppEvent::Delta {
                     text: delta.to_string(),
                 });
-            })?
+            };
+            let stop = || cancel.load(Ordering::SeqCst);
+            match self.deps.chat.complete_stream(&request, &mut on_delta, &stop) {
+                Ok(r) => r,
+                // A cancelled turn is what the user asked for, so it is not an
+                // error: the caller sees the same cancelled state it always did.
+                Err(Error::Cancelled) => {
+                    self.set_state(State::Idle);
+                    self.deps.overlay.clear().ok();
+                    return Err(Error::State("已取消".into()));
+                }
+                Err(e) => return Err(e),
+            }
         };
 
         if cancelled || self.cancel.load(Ordering::SeqCst) {

@@ -132,6 +132,7 @@ impl ChatProvider for OpenAi {
         &self,
         req: &ChatRequest,
         on_delta: &mut dyn FnMut(&str),
+        stop: &dyn Fn() -> bool,
     ) -> Result<ChatResponse> {
         let mut stream = self.http.post_json_stream(
             &format!("{}/chat/completions", self.base()),
@@ -142,6 +143,9 @@ impl ChatProvider for OpenAi {
         let mut text = String::new();
         let mut usage = Spend::default();
         while let Some(line) = stream.next_line()? {
+            if stop() {
+                return Err(Error::Cancelled);
+            }
             let line = line.trim();
             if line.is_empty() || line.starts_with(':') {
                 continue;

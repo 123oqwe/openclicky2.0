@@ -390,6 +390,9 @@ pub trait ChatProvider: Send + Sync {
         &self,
         req: &ChatRequest,
         on_delta: &mut dyn FnMut(&str),
+        // Asked before every read. `true` drops the transport, so the provider stops
+        // generating instead of finishing a turn nobody will read. `#90`.
+        stop: &dyn Fn() -> bool,
     ) -> Result<ChatResponse>;
 
     fn list_models(&self) -> Result<Vec<String>>;

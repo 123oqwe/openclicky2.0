@@ -104,6 +104,7 @@ impl ChatProvider for Anthropic {
         &self,
         req: &ChatRequest,
         on_delta: &mut dyn FnMut(&str),
+        stop: &dyn Fn() -> bool,
     ) -> Result<ChatResponse> {
         let mut stream = self.http.post_json_stream(
             &format!("{}/messages", self.base()),
@@ -113,6 +114,9 @@ impl ChatProvider for Anthropic {
         )?;
         let mut text = String::new();
         while let Some(line) = stream.next_line()? {
+            if stop() {
+                return Err(Error::Cancelled);
+            }
             let line = line.trim();
             let Some(payload) = line.strip_prefix("data:") else {
                 continue;
