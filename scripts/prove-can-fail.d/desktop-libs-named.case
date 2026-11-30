@@ -1,0 +1,1 @@
+desktop-libs-named|python3 scripts/break-one.py apps/cli/src/desktop_libs.rs !listed listed|cargo test -q -p openclicky-cli a_missing_soname_is_named_with_the_package_that_provides_it

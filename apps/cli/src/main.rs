@@ -32,6 +32,8 @@ use openclicky_platform::secrets::PlatformSecrets;
 use openclicky_platform::singleton::Singleton;
 use openclicky_platform::speech::SystemSpeech;
 
+mod desktop_libs;
+
 /// A smoke report has to name the build it ran against. The commit and the
 /// build stamp come from `build.rs`, which reads git and falls back to
 /// "unknown" in a source tarball.
@@ -406,6 +408,25 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
         std::env::consts::OS,
         env!("OPENCLICKY_COMMIT")
     );
+    match desktop_libs::probe() {
+        desktop_libs::Loaded::OnlyLinux => {
+            println!("desktop libs: skipped, this check reads the Linux loader's cache")
+        }
+        desktop_libs::Loaded::Unknown => {
+            println!("desktop libs: unknown, ldconfig did not run, so this cannot be checked")
+        }
+        desktop_libs::Loaded::All => println!("desktop libs: ok"),
+        desktop_libs::Loaded::Missing(libs) => {
+            println!(
+                "desktop libs: {} of {} missing, and the binary needs them even for --version",
+                libs.len(),
+                desktop_libs::DESKTOP_LIBS.len()
+            );
+            for (soname, package) in libs {
+                println!("  {soname} is not installed: sudo apt-get install {package}");
+            }
+        }
+    }
     println!("config: {}", app.paths.config_file().display());
     println!("data:   {}", app.paths.data_dir.display());
     let issues = app.config.validate();

@@ -26,6 +26,12 @@ Where the release carries a desktop shell for your machine, the script installs 
 `OpenClicky.app` on macOS, the AppImage plus a menu entry on Linux, and the installer on
 Windows. Then it starts it.
 
+On Linux the command and the desktop shell are one build, so the `openclicky` binary links
+the webkit2gtk and wayland runtime libraries even when you only run it from a terminal, and
+a machine without them cannot start it. The installer names the apt package that is missing
+instead of leaving you with the loader's `cannot open shared object file`, and `openclicky
+doctor` reports whichever are still missing afterwards.
+
 The artifacts are ad-hoc signed, not notarized. macOS blocks the first launch and you have to
 allow it under System Settings → Privacy & Security. That is a known gap, not something you
 did wrong.
@@ -66,6 +72,7 @@ cargo run -p openclicky-desktop --release   # macOS / Linux
 
 ```text
 openclicky 2.0.0 (macos) commit 53af262aaab1
+desktop libs: skipped, this check reads the Linux loader's cache
 config: /Users/you/Library/Application Support/openclicky/config.toml
 data:   /Users/you/Library/Application Support/openclicky
 config: 还没有选择模型（Settings → 模型）
