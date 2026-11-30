@@ -70,6 +70,11 @@ jobs:
   rust:
     name: rust-${{ matrix.os }}
     needs: prepare
+    # The reporter writes a check run, which needs more than `contents: read`.
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
     strategy:
       fail-fast: false
       matrix:
@@ -92,7 +97,19 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
-        run: cargo test --workspace
+        # nextest only to produce a JUnit file: without one, a failing test is a line
+        # inside this job's log and nothing on the pull request says which one.
+        run: |
+          cargo install cargo-nextest --locked
+          cargo nextest run --workspace --profile ci --no-fail-fast
+          # nextest does not run doctests, so they keep their own step: dropping
+          # them would quietly remove checks while the suite looked green.
+          cargo test --workspace --doc
+      - name: publish test results
+        if: always()
+        uses: EnricoMi/publish-unit-test-result-action/composite@v2
+        with:
+          files: target/nextest/ci/junit.xml
       - name: coverage floor
         # Measured only on Linux, because that is the only place the number is
         # compared. Two decimals of slack under today's 70.88 is enough for toolchain
