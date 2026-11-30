@@ -34,6 +34,17 @@ jobs:
         run: bash scripts/linux-deps.sh
       - name: Build
         run: cargo build --release -p openclicky-cli
+      - name: The Linux artifact loads on the oldest supported distribution
+        # glibc is taken from the build image, not from Cargo.toml, so the only
+        # place the floor can be seen is the artifact itself. ubuntu-latest is
+        # 24.04 (glibc 2.39) and a binary linked there refuses to start on
+        # Debian 12, which is the oldest distribution this release claims.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bin=target/release/openclicky
+          echo "highest GLIBC symbol version in $bin: $(bash scripts/check-glibc-floor.sh --highest --binary "$bin")"
+          bash scripts/check-glibc-floor.sh --binary "$bin"
       - name: Package
         shell: bash
         run: |

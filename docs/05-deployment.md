@@ -18,7 +18,7 @@
 |---|---|---|---|
 | macOS 14.2+（arm64；Intel 需 universal 构建，尚未产出） | CLI 可执行文件 + `OpenClicky.app` / `.dmg` | CI `release.yml`（desktop job） | 本机已产出 `.app`（6.95MiB）；`.dmg` 与 universal 未验证 |
 | Windows 10 1809+ / 11（x64，**需 WebView2 运行时**） | CLI `.exe` + NSIS 安装器 | CI `release.yml`（desktop job） | CLI 可构建；NSIS 未运行 |
-| Linux x86_64（X11） | CLI + `.AppImage` / `.deb` | CI `release.yml`（desktop job） | CLI 可构建；AppImage/deb 未运行 |
+| Linux x86_64（X11，glibc ≥ 2.36） | CLI + `.AppImage` / `.deb` | CI `release.yml`（desktop job） | CLI 可构建；AppImage/deb 未运行 |
 
 版本号规则：`vMAJOR.MINOR.PATCH`；tag 即发布触发条件，`main` 合并不等于发布。
 
@@ -44,6 +44,7 @@
 | macOS 15+ | 系统会周期性重新询问屏幕录制授权 | 表现为"权限自己丢了"，重开开关即可 |
 | Windows | WebView2 运行时（Win11 自带；Win10 可能需单独安装） | 窗口白屏或不启动 |
 | Linux | X11 会话（Wayland 仅能问答，不能注入/指点） | 听写与"指给你看"不可用 |
+| Linux | glibc ≥ 2.36（Debian 12；Ubuntu 22.04 是 2.35，不在支持范围） | 加载器报 `version `GLIBC_2.x' not found`，进程起不来 |
 
 ## 3. macOS
 
@@ -123,6 +124,28 @@ sudo dpkg -i openclicky_2.0.0_amd64.deb || sudo apt-get -f install
 ```
 依赖（deb 会声明）：`libwebkit2gtk-4.1-0`、`libgtk-3-0`、`libasound2`、`libxkbcommon0`（enigo 注入用）、`x11-utils`；构建时需要对应的 `-dev` 包，唯一来源是 `scripts/linux-deps.sh`（CI 的 `ci.yml` 与 `release.yml` 三个 job 都调它，`check-invariants.sh` 会拦住任何在 workflow 里内联 apt 列表的写法）。
 `openclicky doctor` 应显示 `displays: N` 且 `screen recording: ok`。
+
+### 5.1.1 glibc 下限 = Debian 12 的 2.36
+
+产物能跑在哪，取决于**构建机**的 glibc，不取决于 `Cargo.toml`。`ubuntu-latest` 现在是 24.04（glibc 2.39），在那里链接出来的二进制把 `GLIBC_2.39` 写进 `.dynsym`，装到 Debian 12（2.36）或 Ubuntu 22.04（2.35）上就是加载期的 `version `GLIBC_2.39' not found`。对用户来说这读作"下载坏了"，实际是构建目标选错了 libc。
+
+于是定一个上限：**产物引用的最高符号版本不得超过 2.36**，2.36 就是 Debian 12 的 glibc，也是本文件声明支持的最老发行版。
+
+| 发行版 | glibc | 在 2.36 上限下 |
+|---|---|---|
+| Debian 12 | 2.36 | 支持（最老一档） |
+| Ubuntu 24.04（= `ubuntu-latest`） | 2.39 | 构建机能跑，产物超标 |
+| Ubuntu 22.04 | 2.35 | 不在支持范围，`GLIBC_2.36` 的符号照样拒载 |
+
+这条上限由 `scripts/check-glibc-floor.sh` 执行，`release.yml` 在 Linux 构建之后对真实产物跑一次，并把它实测到的最高版本打进日志：
+
+```bash
+bash scripts/check-glibc-floor.sh --highest --binary target/release/openclicky   # 打印实测最高版本
+bash scripts/check-glibc-floor.sh --binary target/release/openclicky            # 超过 2.36 就 VIOLATION 并退出非零
+objdump -T target/release/openclicky | bash scripts/check-glibc-floor.sh        # 也可以喂 stdin
+```
+
+上限默认 2.36，用 `GLIBC_FLOOR_MAX=<x.y>` 覆盖。没有 GNU `objdump`、或产物不是 ELF 时脚本打 `skipped:` 并以 0 退出——跳过是明说的，不是静默通过。守卫本身有一条会红的用例：`scripts/prove-can-fail.d/glibc-floor.case` 把上限改成 9.99，再跑 `bash scripts/check-glibc-floor.sh --self-test`；self-test 喂 `scripts/fixtures/objdump-T-glibc-2.39.txt` 这个已知超标的输入，要求它仍被拒绝。
 
 ### 5.2 X11 与 Wayland
 | 能力 | X11 | Wayland |

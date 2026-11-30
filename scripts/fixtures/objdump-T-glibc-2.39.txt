@@ -1,0 +1,5 @@
+0000000000000000  w   D  *UND*	0000000000000000              (GLIBC_2.2.5)	__libc_start_main
+0000000000000000  w   D  *UND*	0000000000000000              (GLIBC_2.4)	getrandom
+0000000000000000  w   D  *UND*	0000000000000000              (GLIBC_2.17)	clock_gettime
+0000000000000000  w   D  *UND*	0000000000000000              (GLIBC_2.34)	pthread_create
+0000000000000000  w   D  *UND*	0000000000000000              (GLIBC_2.39)	__isoc23_strtol
