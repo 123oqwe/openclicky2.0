@@ -146,6 +146,13 @@ platform_matches() {
 # `origin/main`, which no branch has to touch: adding a case is free, and deleting
 # one still shows up as a smaller count than main's.
 floor_count() {
+    # Empty, not zero, when the ref is absent. A clone with no `origin/main` has no
+    # baseline to compare against, and reporting 0 there would silently turn the check
+    # off while still printing a count.
+    if ! git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+        printf ''
+        return 0
+    fi
     git ls-tree --name-only origin/main scripts/prove-can-fail.d/ 2>/dev/null \
         | grep -c '\.case$' || true
 }
@@ -275,7 +282,9 @@ case "${1:-}" in
     # Counted from disk, not from what ran, because a platform-filtered case is a
     # legitimate absence and a deleted file is not.
     present="$(case_files | wc -l | tr -d ' ')"
-    if [ "$present" -lt "$floor" ]; then
+    if [ -z "$floor" ]; then
+        echo "  skipped: no origin/main here, so a deleted case cannot be noticed in this clone"
+    elif [ "$present" -lt "$floor" ]; then
         echo "prove-can-fail: FAILED — $present .case files on disk but origin/main has $floor; a case went missing"
         exit 1
     fi
