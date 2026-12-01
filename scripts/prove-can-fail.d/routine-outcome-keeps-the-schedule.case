@@ -1,0 +1,2 @@
+platform: any
+routine-outcome-keeps-the-schedule|python3 scripts/break-one.py crates/core/src/routines.rs "    store.set_routine_failures(&routine.id, 0, routine.last_result.as_deref())" "    store.upsert_routine(routine)"|cargo test -q -p openclicky-core --lib routines
