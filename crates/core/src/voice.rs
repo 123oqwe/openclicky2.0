@@ -293,7 +293,7 @@ impl VoiceEngine {
         let tier = router::route(RouteInput {
             text: &transcript.text,
             has_screen: !shots.is_empty(),
-            is_task: false,
+            is_task: router::looks_like_task(&transcript.text),
         });
         let model = config.effective_model(tier);
         if model.is_empty() {
@@ -617,7 +617,10 @@ impl VoiceEngine {
         let tier = router::route(RouteInput {
             text,
             has_screen: !shots.is_empty(),
-            is_task: false,
+            // The predicate existed and neither caller used it, so an imperative
+            // question about a screen always took the cheap tier no matter how much
+            // work it asked for.
+            is_task: router::looks_like_task(text),
         });
         let model = config.effective_model(tier);
         if model.is_empty() {
