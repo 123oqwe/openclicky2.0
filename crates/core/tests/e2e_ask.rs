@@ -343,6 +343,27 @@ fn a_typed_imperative_takes_the_deep_tier_and_a_question_does_not() {
         };
         assert_eq!(outcome.model, want, "typed {text:?} picked the wrong tier");
     }
+
+    // The spoken path is a separate call site. Leaving it on `false` while the typed
+    // one is fixed would pass the assertion above and still route a spoken to-do to
+    // the cheap tier.
+    let h = harness(HarnessOpts {
+        transcript: "帮我整理这周的会议记录".into(),
+        chat: vec![ScriptedChat::text("好。")],
+        ..Default::default()
+    });
+    {
+        let mut config = h.config.write().unwrap();
+        config.provider.deep_model = "deep-model-marker".into();
+        config.provider.fast_model = "fast-model-marker".into();
+    }
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    let spoken = engine.on_hotkey_up().unwrap();
+    assert_eq!(
+        spoken.model, "deep-model-marker",
+        "a spoken to-do must take the deep tier too"
+    );
 }
 
 #[test]
