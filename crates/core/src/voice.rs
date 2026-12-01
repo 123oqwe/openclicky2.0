@@ -293,7 +293,9 @@ impl VoiceEngine {
         let tier = router::route(RouteInput {
             text: &transcript.text,
             has_screen: !shots.is_empty(),
-            is_task: false,
+            // Same predicate as the typed path: the two entry points must not
+            // disagree about what a sentence is worth.
+            is_task: router::looks_like_task(&transcript.text),
         });
         let model = config.effective_model(tier);
         if model.is_empty() {
@@ -617,7 +619,11 @@ impl VoiceEngine {
         let tier = router::route(RouteInput {
             text,
             has_screen: !shots.is_empty(),
-            is_task: false,
+            // The predicate existed and neither caller used it. Long text and the
+            // keyword list still reached Deep on their own, but a short to-do that
+            // matched neither fell back to the cheap tier however much work it asked
+            // for.
+            is_task: router::looks_like_task(text),
         });
         let model = config.effective_model(tier);
         if model.is_empty() {
