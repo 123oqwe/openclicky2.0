@@ -175,6 +175,9 @@ pub fn mark_ran(
     let mut row = routine.clone();
     row.next_run_at = Some(next.with_timezone(&chrono::Utc));
     row.run_count += 1;
+    // Three failures in a row pause a routine, not three ever: one that failed twice
+    // and then worked must not be a single bad minute away from being disabled.
+    row.failures = 0;
     store.upsert_routine(&row)
 }
 
@@ -341,6 +344,30 @@ mod tests {
             stored[0].next_run_at,
             Some(at(2026, 12, 1, 9, 0).with_timezone(&chrono::Utc)),
             "the next slot is tomorrow's, not the one that just passed"
+        );
+    }
+
+    #[test]
+    fn a_success_clears_the_failures_that_came_before_it() {
+        let now = at(2026, 11, 30, 10, 0);
+        let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+
+        mark_failed(&store, &row, "第一次").unwrap();
+        let after_one = store.routines().unwrap();
+        mark_failed(&store, &after_one[0], "第二次").unwrap();
+        let after_two = store.routines().unwrap();
+        assert_eq!(after_two[0].failures, 2);
+
+        mark_ran(&store, &after_two[0], now).unwrap();
+        let after_success = store.routines().unwrap();
+        assert_eq!(
+            after_success[0].failures, 0,
+            "one success must clear the streak, or the pause counts failures that are not consecutive"
+        );
+        assert_eq!(
+            decide(&after_success[0], now, true, true, true),
+            RoutineDecision::Skip,
+            "and the routine must not be one bad minute from being paused"
         );
     }
 

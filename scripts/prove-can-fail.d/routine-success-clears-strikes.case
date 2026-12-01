@@ -1,0 +1,2 @@
+platform: any
+routine-success-clears-strikes|python3 scripts/break-one.py crates/core/src/routines.rs "    row.failures = 0;" ""|cargo test -q -p openclicky-core --lib routines
