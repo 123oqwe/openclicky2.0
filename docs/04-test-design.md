@@ -36,10 +36,12 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 74 条：已实现 73、部分 0、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 76 条：已实现 75、部分 0、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
+| TC-OBS-001 | 一轮问答写入四个延迟样本，均值可读 | TC-OBS-001 | **已实现** | `crates/core/src/metrics.rs::a_turn_leaves_four_samples_and_a_mean` | — |
+| TC-OBS-002 | 没有轮次的一天没有均值，而不是 0 | TC-OBS-002 | **已实现** | `crates/core/src/metrics.rs::a_day_with_no_turns_has_no_mean_rather_than_zero` | — |
 | TC-PRIV-001 | INV-1 不按键不采集 | TC-PRIV-001 | **已实现** | `crates/core/tests/security.rs::no_capture_without_a_gate` | — |
 | TC-PRIV-002 | 门禁只由用户动作开启 | TC-PRIV-002 | **已实现** | `crates/core/tests/security.rs::capture_gate_counts_only_user_actions` | — |
 | TC-CAP-001 | 一次提问只采集一次 | TC-CAP-001 | **已实现** | `crates/core/tests/e2e_ask.rs::capture_happens_exactly_once_per_question` | — |

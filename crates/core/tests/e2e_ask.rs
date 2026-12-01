@@ -3,7 +3,7 @@
 
 mod support;
 
-use openclicky_core::ports::{AudioSource, TargetInfo, TextInjector};
+use openclicky_core::ports::{AudioSource, Clock, TargetInfo, TextInjector};
 use openclicky_core::store::UsageRow;
 use openclicky_core::voice::{State, VoiceEngine};
 use openclicky_core::AppEvent;
@@ -40,6 +40,29 @@ fn asks_answers_points_and_charges_once() {
     assert_eq!(h.speech.said(), vec!["点了它会导出视频。".to_string()]);
     assert_eq!(outcome.charged_units, 1.0);
     assert_eq!(engine.state(), State::Idle);
+}
+
+#[test]
+fn a_turn_records_its_own_latency() {
+    let h = harness(HarnessOpts::default());
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    let outcome = engine.on_hotkey_up().unwrap();
+
+    let day = h
+        .clock
+        .now()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d")
+        .to_string();
+    let count = h.store.metric(&day, "turn.count").unwrap();
+    assert_eq!(count, 1.0, "one turn must leave exactly one sample");
+
+    let sum = h.store.metric(&day, "turn.first_delta_ms").unwrap();
+    assert_eq!(
+        sum, outcome.timings.first_delta_ms as f64,
+        "the recorded sum must be the number the turn reported"
+    );
 }
 
 #[test]
