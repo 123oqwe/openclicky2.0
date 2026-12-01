@@ -20,11 +20,15 @@ pub struct TurnSample {
 }
 
 pub(crate) fn record_turn(store: &Store, day: &str, sample: TurnSample) -> Result<()> {
-    store.bump_metric(day, TURN_COUNT, 1.0)?;
-    store.bump_metric(day, CAPTURE_MS, sample.capture_ms as f64)?;
-    store.bump_metric(day, FIRST_DELTA_MS, sample.first_delta_ms as f64)?;
-    store.bump_metric(day, TOTAL_MS, sample.total_ms as f64)?;
-    Ok(())
+    store.bump_metrics(
+        day,
+        &[
+            (TURN_COUNT, 1.0),
+            (CAPTURE_MS, sample.capture_ms as f64),
+            (FIRST_DELTA_MS, sample.first_delta_ms as f64),
+            (TOTAL_MS, sample.total_ms as f64),
+        ],
+    )
 }
 
 /// Mean milliseconds for one of the sums, over the turns recorded that day.

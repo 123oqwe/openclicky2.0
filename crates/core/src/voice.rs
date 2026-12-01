@@ -348,7 +348,6 @@ impl VoiceEngine {
 
         let mut first_delta_at: Option<u64> = None;
         let mut emitted = 0usize;
-        let stream_started = self.deps.clock.monotonic_ms();
         let response = {
             let deps = self.deps.clone();
             let cancel = self.cancel.clone();
@@ -529,13 +528,19 @@ impl VoiceEngine {
         let timings = Timings {
             capture_ms,
             stt_ms,
-            first_delta_ms: first_delta_at.map(|t| t - stream_started).unwrap_or(0),
+            // From the key press, not from the stream: the wait a person feels includes
+            // capture and transcription, and starting the clock at the first byte of the
+            // request would report a number nobody experiences.
+            first_delta_ms: first_delta_at.map(|t| t - started).unwrap_or(0),
             total_ms: self.deps.clock.monotonic_ms().saturating_sub(started),
         };
         // The numbers existed and went nowhere: `bump_metric` had no caller, so the
         // only latency figure this product had was the target in a design document.
         let day = now.with_timezone(&Local).format("%Y-%m-%d").to_string();
-        crate::metrics::record_turn(
+        // Best effort on purpose: the turn is already committed and charged, so a
+        // failed telemetry write must not hand the caller an error for an answer it
+        // received, or the same turn gets retried and billed twice.
+        let _ = crate::metrics::record_turn(
             &self.deps.store,
             &day,
             crate::metrics::TurnSample {
@@ -543,7 +548,7 @@ impl VoiceEngine {
                 first_delta_ms: timings.first_delta_ms,
                 total_ms: timings.total_ms,
             },
-        )?;
+        );
 
         Ok(AskOutcome {
             session_id,
@@ -647,7 +652,6 @@ impl VoiceEngine {
         self.begin_request();
         let cancel = self.cancel.clone();
         let mut first_delta_at: Option<u64> = None;
-        let stream_started = self.deps.clock.monotonic_ms();
         let mut cancelled = false;
         let response = {
             let deps = self.deps.clone();
@@ -767,7 +771,7 @@ impl VoiceEngine {
             model,
             charged_units: units,
             timings: Timings {
-                first_delta_ms: first_delta_at.map(|t| t - stream_started).unwrap_or(0),
+                first_delta_ms: first_delta_at.map(|t| t - started).unwrap_or(0),
                 total_ms: self.deps.clock.monotonic_ms().saturating_sub(started),
                 ..Default::default()
             },
