@@ -169,6 +169,36 @@ fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
 }
 
 /// Run a task on its own thread with a token the UI can reach later.
+/// Count a routine's run by how its task ended.
+///
+/// `create` only queues and `spawn_run` discards the result, so counting the enqueue as a
+/// success left `failures` at zero and made the three-strike pause unreachable. A task
+/// waiting for approval is not a failure, so only `failed` counts.
+fn watch_routine_run(
+    store: Arc<Store>,
+    task_id: String,
+    routine: openclicky_core::store::RoutineRow,
+) {
+    std::thread::spawn(move || {
+        for _ in 0..360 {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            let Ok(Some(row)) = store.task(&task_id) else {
+                continue;
+            };
+            match row.state.as_str() {
+                "failed" => {
+                    let _ = openclicky_core::routines::mark_failed(&store, &routine, "任务失败");
+                    return;
+                }
+                "done" | "cancelled" => return,
+                // `waiting` is an approval wait and `paused` is a resumable one; both
+                // keep the routine's record untouched.
+                _ => {}
+            }
+        }
+    });
+}
+
 fn spawn_run(state: &AppState, id: String) {
     let token = Arc::new(CancelToken::new());
     state
@@ -979,6 +1009,51 @@ fn main() {
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(600));
                 let _ = watchdog.expire_stale_waiting(chrono::Utc::now());
+            });
+
+            // The scheduler `routines.rs` was written for. Nothing called `decide()`
+            // before this, so a routine stored in the table never ran: "every Monday at
+            // 9" was a row, not a behaviour. Checks once a minute, which is the finest
+            // granularity the schedule syntax offers.
+            let routine_handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                let state = routine_handle.state::<AppState>();
+                let now = chrono::Local::now();
+                // The scheduler cannot know whether the network is up before asking;
+                // a run that fails counts towards the three-strike pause instead.
+                // The budget is a real gate: passing `true` created a task with no budget
+                // left, the runner paused it, and the slot was consumed all the same.
+                let budget_ok = state
+                    .engine
+                    .usage_meter()
+                    .can_start(chrono::Utc::now())
+                    .unwrap_or(false);
+                let due = openclicky_core::routines::due_now(&state.store, now, true, true, budget_ok)
+                    .unwrap_or_default();
+                for routine in due {
+                    match state.runner.create(&routine.task_template) {
+                        Ok(task) => {
+                            // Advance the slot now so the next tick does not enqueue the
+                            // same run; the outcome is counted when the task reaches a
+                            // terminal state, because `create` only queues.
+                            let _ = openclicky_core::routines::mark_ran(&state.store, &routine, now);
+                            spawn_run(&state, task.id.clone());
+                            watch_routine_run(state.store.clone(), task.id, routine);
+                        }
+                        Err(e) if e.code() == "E_QUEUE" => {
+                            // A full queue is a wait, not a failed run: three ticks with
+                            // three tasks running used to pause the routine.
+                        }
+                        Err(e) => {
+                            let _ = openclicky_core::routines::mark_failed(
+                                &state.store,
+                                &routine,
+                                &e.user_message(),
+                            );
+                        }
+                    }
+                }
             });
 
             // Dictation is registered before the tray for the same reason the
