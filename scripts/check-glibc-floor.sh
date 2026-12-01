@@ -13,7 +13,7 @@
 #   objdump -T target/release/openclicky | check-glibc-floor.sh
 #
 # The ceiling is 2.36 because Debian 12 ships glibc 2.36 and it is the oldest
-# distribution the artifact claims. GLIBC_FLOOR_MAX=<x.y.z> checks a different claim.
+# distribution the artifact claims. GLIBC_FLOOR_MAX=<x.y[.z]> checks a different claim.
 set -uo pipefail
 
 ceiling="${GLIBC_FLOOR_MAX:-2.36}"
@@ -24,9 +24,11 @@ usage() {
 usage: check-glibc-floor.sh [--binary PATH | FILE] [--highest | --self-test]
        check-glibc-floor.sh < objdump-T.txt
 
-  --binary PATH  read PATH's dynamic symbol table with objdump
+  --binary PATH  read PATH's dynamic symbol table with objdump; a missing PATH is
+                 a violation, because an artifact nobody read is not a pass
   --highest      print the highest version found instead of checking it
-  --self-test    assert that a known 2.39 fixture is refused at this ceiling
+  --self-test    assert that a known 2.39 fixture is refused at this ceiling, with
+                 exit 1 and the message that names 2.39
 USAGE
 }
 
@@ -37,13 +39,19 @@ skip() {
 
 # The one input this script can be sure about. Its own output is the assertion, so the
 # failing case can point at it without a second file of shell.
+#
+# The whole line and the exit code are both fixed, not just the `VIOLATION:` prefix.
+# A ceiling that cannot be parsed also exits non-zero with a VIOLATION, so "it failed,
+# somehow" was readable as a pass while the guard was refusing the fixture for a reason
+# that had nothing to do with 2.39.
 self_test() {
-    local fixture out rc
+    local fixture expect out rc
     fixture="$ROOT/scripts/fixtures/objdump-T-glibc-2.39.txt"
     [ -f "$fixture" ] || {
         printf 'VIOLATION: %s is missing, so nothing proves the ceiling rejects anything\n' "$fixture"
         return 1
     }
+    expect="VIOLATION: the artifact needs GLIBC_2.39, above the $ceiling ceiling; it will not load on the oldest supported distribution"
     out="$(bash "$0" "$fixture" 2>&1)"
     rc=$?
     if [ "$rc" -eq 0 ]; then
@@ -51,14 +59,12 @@ self_test() {
             "$ceiling" "$out"
         return 1
     fi
-    case "$out" in
-    VIOLATION:*) ;;
-    *)
-        printf 'VIOLATION: the guard rejected the fixture without saying why: %s\n' "$out"
+    if [ "$rc" -ne 1 ] || [ "$out" != "$expect" ]; then
+        printf 'VIOLATION: the 2.39 fixture at the %s ceiling exited %s and printed "%s"; the refusal has to be exit 1 and "%s"\n' \
+            "$ceiling" "$rc" "$out" "$expect"
         return 1
-        ;;
-    esac
-    printf 'ok: a 2.39 artifact is refused at the %s ceiling\n' "$ceiling"
+    fi
+    printf 'ok: a 2.39 artifact is refused at the %s ceiling, by the line that names 2.39\n' "$ceiling"
     return 0
 }
 
@@ -71,7 +77,10 @@ while [ $# -gt 0 ]; do
     -b | --binary)
         want_binary=1
         shift
-        [ $# -gt 0 ] || skip "--binary needs a path"
+        [ $# -gt 0 ] || {
+            printf 'VIOLATION: --binary needs a path, so no artifact was checked\n'
+            exit 2
+        }
         path="$1"
         ;;
     --highest) highest_only=1 ;;
@@ -95,8 +104,16 @@ if [ "$wants_self_test" -eq 1 ]; then
 fi
 
 if [ "$want_binary" -eq 1 ]; then
-    [ -n "$path" ] || skip "--binary needs a path"
-    [ -f "$path" ] || skip "$path is not a file"
+    [ -n "$path" ] || {
+        printf 'VIOLATION: --binary needs a path, so no artifact was checked\n'
+        exit 2
+    }
+    # A path that does not resolve is the artifact being absent, not this check being
+    # inapplicable. Skipping it here reported "success" for a binary nobody read.
+    [ -f "$path" ] || {
+        printf 'VIOLATION: %s is not a file, so no artifact was checked\n' "$path"
+        exit 1
+    }
     # A Mach-O has no glibc to pin, and reporting "ok" for it would be the kind of
     # green that only says the gate ran on the wrong operating system.
     magic="$(head -c 4 "$path" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
@@ -120,11 +137,17 @@ fi
 verdict="$(
     printf '%s\n' "$input" | awk -v ceiling="$ceiling" '
     BEGIN {
-        n = split(ceiling, c, ".")
-        if (n < 2 || c[1] !~ /^[0-9]+$/ || c[2] !~ /^[0-9]+$/) {
-            print "badceiling " ceiling
+        # The whole shape, not the first two components. `2.36.999999junk` used to pass
+        # this as the patch level 999999, which put the ceiling above any real version
+        # and let GLIBC_2.36.500 through.
+        if (ceiling !~ /^[0-9]+\.[0-9]+(\.[0-9]+)?$/) {
+            printf "badceiling %s\n", ceiling
+            # exit from BEGIN still runs END, which would print its own verdict line and
+            # turn the refusal into two lines of output.
+            ceiling_bad = 1
             exit 0
         }
+        n = split(ceiling, c, ".")
         cmaj = c[1] + 0; cmin = c[2] + 0; cpat = (n > 2 ? c[3] + 0 : 0)
         best = ""; bmaj = -1; bmin = -1; bpat = -1
     }
@@ -141,6 +164,7 @@ verdict="$(
         }
     }
     END {
+        if (ceiling_bad) exit 0
         if (best == "") { print "none"; exit 0 }
         over = (bmaj > cmaj || (bmaj == cmaj && (bmin > cmin || (bmin == cmin && bpat > cpat))))
         printf "%s %d %s\n", best, over, ceiling
@@ -153,7 +177,7 @@ none*)
     exit 0
     ;;
 badceiling*)
-    printf 'VIOLATION: GLIBC_FLOOR_MAX is "%s", which is not an x.y version\n' "${verdict#badceiling }"
+    printf 'VIOLATION: GLIBC_FLOOR_MAX is "%s", which is not an x.y or x.y.z version\n' "${verdict#badceiling }"
     exit 2
     ;;
 esac

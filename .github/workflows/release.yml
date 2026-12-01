@@ -32,18 +32,6 @@ jobs:
         run: bash scripts/linux-deps.sh
       - name: Build
         run: cargo build --release -p openclicky-cli
-      - name: The Linux artifact loads on the oldest supported distribution
-        # glibc comes from the build image, not from Cargo.toml, so the artifact
-        # is the only place the floor is visible. bookworm is Debian 12, glibc
-        # 2.36, the oldest distribution this release claims; building on a newer
-        # image produces a binary that refuses to start there. The assertion is
-        # what keeps that true if the image or the job moves.
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          bin=target/release/openclicky
-          echo "highest GLIBC symbol version in $bin: $(bash scripts/check-glibc-floor.sh --highest --binary "$bin")"
-          bash scripts/check-glibc-floor.sh --binary "$bin"
       - name: Package
         shell: bash
         run: |

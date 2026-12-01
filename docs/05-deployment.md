@@ -18,7 +18,7 @@
 |---|---|---|---|
 | macOS 14.2+（arm64；Intel 需 universal 构建，尚未产出） | CLI 可执行文件 + `OpenClicky.app` / `.dmg` | CI `release.yml`（desktop job） | 本机已产出 `.app`（6.95MiB）；`.dmg` 与 universal 未验证 |
 | Windows 10 1809+ / 11（x64，**需 WebView2 运行时**） | CLI `.exe` + NSIS 安装器 | CI `release.yml`（desktop job） | CLI 可构建；NSIS 未运行 |
-| Linux x86_64（X11，glibc ≥ 2.36） | CLI + `.AppImage` / `.deb` | CI `release.yml`（desktop job） | CLI 可构建；AppImage/deb 未运行 |
+| Linux x86_64（X11；CLI 产物的 glibc 上限 2.36，见 §5.1.1） | CLI（`build-linux` job）+ `.AppImage` / `.deb`（`desktop` job） | CI `release.yml` | CLI 带 2.36 断言；AppImage/deb 无断言覆盖、未运行 |
 
 版本号规则：`vMAJOR.MINOR.PATCH`；tag 即发布触发条件，`main` 合并不等于发布。
 
@@ -44,7 +44,7 @@
 | macOS 15+ | 系统会周期性重新询问屏幕录制授权 | 表现为"权限自己丢了"，重开开关即可 |
 | Windows | WebView2 运行时（Win11 自带；Win10 可能需单独安装） | 窗口白屏或不启动 |
 | Linux | X11 会话（Wayland 仅能问答，不能注入/指点） | 听写与"指给你看"不可用 |
-| Linux | glibc ≥ 2.36（Debian 12；Ubuntu 22.04 是 2.35，不在支持范围） | 加载器报 `version `GLIBC_2.x' not found`，进程起不来 |
+| Linux | glibc ≥ 2.36（Debian 12，断言只覆盖 CLI 二进制；Ubuntu 22.04 是 2.35，未实测，见 §5.1.1） | 加载器报 `version `GLIBC_2.x' not found`，进程起不来 |
 
 ## 3. macOS
 
@@ -127,17 +127,19 @@ sudo dpkg -i openclicky_2.0.0_amd64.deb || sudo apt-get -f install
 
 ### 5.1.1 glibc 下限 = Debian 12 的 2.36
 
-产物能跑在哪，取决于**构建机**的 glibc，不取决于 `Cargo.toml`。`ubuntu-latest` 现在是 24.04（glibc 2.39），在那里链接出来的二进制把 `GLIBC_2.39` 写进 `.dynsym`，装到 Debian 12（2.36）或 Ubuntu 22.04（2.35）上就是加载期的 `version `GLIBC_2.39' not found`。对用户来说这读作"下载坏了"，实际是构建目标选错了 libc。
+产物能跑在哪，取决于**构建机**的 glibc，不取决于 `Cargo.toml`。`ubuntu-latest` 现在是 24.04（glibc 2.39），在那里链接出来的二进制**有风险**把 `GLIBC_2.39` 写进 `.dynsym`。这里是风险，不是必然：产物最终带哪些符号版本，取决于它自己和它依赖的库实际引用到哪些符号，一次构建也可能一个 2.39 符号都不引用。一旦真引用了，装到 Debian 12（2.36）或 Ubuntu 22.04（2.35）上就是加载期的 `version `GLIBC_2.39' not found`。对用户读作"下载坏了"，实际是构建目标选错了 libc。
 
 于是定一个上限：**产物引用的最高符号版本不得超过 2.36**，2.36 就是 Debian 12 的 glibc，也是本文件声明支持的最老发行版。
 
 | 发行版 | glibc | 在 2.36 上限下 |
 |---|---|---|
-| Debian 12 | 2.36 | 支持（最老一档） |
-| Ubuntu 24.04（= `ubuntu-latest`） | 2.39 | 构建机能跑，产物超标 |
-| Ubuntu 22.04 | 2.35 | 不在支持范围，`GLIBC_2.36` 的符号照样拒载 |
+| Debian 12 | 2.36 | 支持，最老一档，也是断言覆盖到的那一档 |
+| Ubuntu 24.04（= `ubuntu-latest`） | 2.39 | 构建机能跑；产物是否引用 2.39 符号不确定，所以 CLI 不在其上构建 |
+| Ubuntu 22.04 | 2.35 | 仍在支持列表内；未实测，见下 |
 
-这条上限由 `scripts/check-glibc-floor.sh` 执行，`release.yml` 在 Linux 构建之后对真实产物跑一次，并把它实测到的最高版本打进日志：
+**Ubuntu 22.04 的 2.35 是未知，不是不支持。** 这条守卫只证明产物引用的最高符号版本不超过 2.36。它没有证明产物需要 2.36，也没有在任何 2.35 系统上跑过这个产物。把它移出支持列表需要一条 2.35 上的实测结果，目前没有，所以它在列表里，未知写在这里。
+
+这条上限由 `scripts/check-glibc-floor.sh` 执行；`release.yml` 的 `build-linux` job 在 CLI 构建之后对真实产物跑一次，并把它实测到的最高版本打进日志：
 
 ```bash
 bash scripts/check-glibc-floor.sh --highest --binary target/release/openclicky   # 打印实测最高版本
@@ -145,7 +147,9 @@ bash scripts/check-glibc-floor.sh --binary target/release/openclicky            
 objdump -T target/release/openclicky | bash scripts/check-glibc-floor.sh        # 也可以喂 stdin
 ```
 
-上限默认 2.36，用 `GLIBC_FLOOR_MAX=<x.y>` 覆盖。没有 GNU `objdump`、或产物不是 ELF 时脚本打 `skipped:` 并以 0 退出——跳过是明说的，不是静默通过。守卫本身有一条会红的用例：`scripts/prove-can-fail.d/glibc-floor.case` 把上限改成 9.99，再跑 `bash scripts/check-glibc-floor.sh --self-test`；self-test 喂 `scripts/fixtures/objdump-T-glibc-2.39.txt` 这个已知超标的输入，要求它仍被拒绝。
+**这条 2.36 保证目前只覆盖 CLI 二进制。** `.AppImage` 与 `.deb` 由 `release.yml` 的 `desktop` job 在 `ubuntu-latest`（glibc 2.39）上构建，没有任何 glibc 断言跑在它们上面，它们能否装到 Debian 12 上未经验证。边界写在这里，不留给"以后补"。
+
+上限默认 2.36，用 `GLIBC_FLOOR_MAX=<x.y>`（或 `x.y.z`）覆盖；值不合这个形状就报 VIOLATION 并以 2 退出，不取前缀凑一个上限。`--binary` 指向的文件不存在时报 VIOLATION 并以 1 退出——没人读过的产物不算通过。只有两种情况打 `skipped:` 并以 0 退出：输入不是 ELF，或本机没有 GNU `objdump`。守卫本身有一条会红的用例：`scripts/prove-can-fail.d/glibc-floor.case` 把上限改成 9.99，再跑 `bash scripts/check-glibc-floor.sh --self-test`；self-test 喂 `scripts/fixtures/objdump-T-glibc-2.39.txt` 这个已知是 2.39 的输入，要求退出码为 1、且输出正好是那条点名 `GLIBC_2.39` 的 VIOLATION。上限解析不了之类的失败方式不算自检通过。
 
 ### 5.2 X11 与 Wayland
 | 能力 | X11 | Wayland |
