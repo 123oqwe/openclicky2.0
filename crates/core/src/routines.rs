@@ -175,8 +175,19 @@ pub fn mark_ran(
     let mut row = routine.clone();
     row.next_run_at = Some(next.with_timezone(&chrono::Utc));
     row.run_count += 1;
-    // Three failures in a row pause a routine, not three ever: one that failed twice
-    // and then worked must not be a single bad minute away from being disabled.
+    store.upsert_routine(&row)
+}
+
+/// A run that finished: the streak is over.
+///
+/// Not `mark_ran`. That one runs when the task is queued, and a queued routine that is
+/// still waiting for approval has not succeeded at anything yet. Clearing the streak
+/// there let a routine that failed twice reset itself by being scheduled again.
+pub fn mark_succeeded(
+    store: &crate::store::Store,
+    routine: &crate::store::RoutineRow,
+) -> Result<()> {
+    let mut row = routine.clone();
     row.failures = 0;
     store.upsert_routine(&row)
 }
@@ -348,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_success_clears_the_failures_that_came_before_it() {
+    fn only_a_finished_run_clears_the_failures_before_it() {
         let now = at(2026, 11, 30, 10, 0);
         let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
 
@@ -358,11 +369,20 @@ mod tests {
         let after_two = store.routines().unwrap();
         assert_eq!(after_two[0].failures, 2);
 
+        // Queuing the next run must not clear the streak: a task waiting for approval
+        // has not succeeded at anything.
         mark_ran(&store, &after_two[0], now).unwrap();
+        let after_enqueue = store.routines().unwrap();
+        assert_eq!(
+            after_enqueue[0].failures, 2,
+            "being scheduled again is not a success"
+        );
+
+        mark_succeeded(&store, &after_enqueue[0]).unwrap();
         let after_success = store.routines().unwrap();
         assert_eq!(
             after_success[0].failures, 0,
-            "one success must clear the streak, or the pause counts failures that are not consecutive"
+            "one finished run must clear the streak, or the pause counts failures that are not consecutive"
         );
         assert_eq!(
             decide(&after_success[0], now, true, true, true),
