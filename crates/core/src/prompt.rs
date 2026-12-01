@@ -192,6 +192,35 @@ fn neutralise_fence(body: &str) -> String {
 
 /// Small built-in teaching cards. Content is deliberately short; the point is
 /// to nudge the model, not to encode a manual.
+#[cfg(test)]
+mod teaching_tests {
+    use super::teaching_card;
+
+    #[test]
+    fn teaching_cards_exist_for_the_apps_in_the_table() {
+        // walkthrough.rs used to say cards were never generated. They are; this keeps
+        // the claim honest in both directions.
+        // Every branch of the matcher, not a sample: a regression in the FL Studio,
+        // spreadsheet or terminal arms would otherwise leave this check green.
+        for app in [
+            "Final Cut Pro",
+            "DaVinci Resolve",
+            "Blender",
+            "Figma",
+            "FL Studio",
+            "Photoshop",
+            "Microsoft Excel",
+            "iTerm2",
+        ] {
+            assert!(teaching_card(app).is_some(), "{app} lost its teaching card");
+        }
+        assert!(
+            teaching_card("TextEdit").is_none(),
+            "an app with no card must not get a made-up one"
+        );
+    }
+}
+
 pub fn teaching_card(app: &str) -> Option<&'static str> {
     let key = app.to_lowercase();
     let card = if key.contains("final cut") {

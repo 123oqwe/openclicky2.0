@@ -1,0 +1,2 @@
+platform: any
+teaching-cards-exist|python3 scripts/break-one.py crates/core/src/prompt.rs "} else if key.contains(\"figma\") {" "} else if key.contains(\"figma-xyz\") {"|cargo test -q -p openclicky-core --lib teaching

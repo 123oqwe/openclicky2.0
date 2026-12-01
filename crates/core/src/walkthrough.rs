@@ -1,6 +1,10 @@
 //! Step-by-step guidance: advance on hit, release on miss, never exceed 15.
-
-// UNWIRED: teaching cards are never generated, so PromptContext.teaching_card stays None. See #47.
+//!
+//! UNWIRED: no caller builds a `Walkthrough`, so a reply that names several steps is
+//! still shown as one picture. Teaching cards are *not* part of that gap: `prompt::teaching_card`
+//! returns one for the apps in its table and `voice.rs` passes it into the prompt already.
+//! The old note here said cards were never generated, which stopped being true when the
+//! table landed and made this file look more missing than it is. See #47.
 
 use crate::annotations::{Point, Rect};
 use crate::error::{Error, Result};
