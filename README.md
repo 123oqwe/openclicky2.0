@@ -26,6 +26,21 @@ Where the release carries a desktop shell for your machine, the script installs 
 `OpenClicky.app` on macOS, the AppImage plus a menu entry on Linux, and the installer on
 Windows. Then it starts it.
 
+On Linux a release is two artifacts: the `openclicky` command, and the desktop shell that
+opens the window. Each needs its own set of shared libraries, and they fail in opposite
+directions.
+
+The command links the wayland client, `libxkbcommon` and ALSA, so a machine missing one of
+them cannot start it at all. The loader stops before the program does, and its message names
+a soname, never the package that provides it. Nothing inside the program can report that,
+because the program is what did not start. The installer checks those before it declares
+success, and names the apt package.
+
+The window needs more, and the command needs none of it: webkit2gtk, JavaScriptCore and
+libsoup. A machine without them still runs `openclicky doctor`, `ask` and `task` normally.
+`openclicky app` is what fails. So the installer covers them too, and `openclicky doctor`
+names whichever are still missing, in case a partial install got past it.
+
 The artifacts are ad-hoc signed, not notarized. macOS blocks the first launch and you have to
 allow it under System Settings → Privacy & Security. That is a known gap, not something you
 did wrong.
@@ -66,6 +81,7 @@ cargo run -p openclicky-desktop --release   # macOS / Linux
 
 ```text
 openclicky 2.0.0 (macos) commit 53af262aaab1
+desktop libs: skipped, this check reads the Linux loader's cache
 config: /Users/you/Library/Application Support/openclicky/config.toml
 data:   /Users/you/Library/Application Support/openclicky
 config: 还没有选择模型（Settings → 模型）
