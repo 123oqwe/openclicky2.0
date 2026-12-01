@@ -282,7 +282,10 @@ def main(argv):
     missing, ghosts = [], []
     for name in new_public_fns(compare):
         if name not in tests:
-            if any(f"{name}(" in text for text in called):
+            # `(?<!fn )` so the definition does not count as its own caller: inserting
+            # `pub fn thething()` into a cited file satisfied the first version of this.
+            call = re.compile(rf"(?<!fn )\b{re.escape(name)}\(")
+            if any(call.search(text) for text in called):
                 continue
             missing.append(name)
             continue
