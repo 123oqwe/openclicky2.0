@@ -619,4 +619,60 @@ mod tests {
         std::fs::write(&path, b"not our format").unwrap();
         assert!(store.get("k").unwrap().is_none());
     }
+
+    /// The reader here is a second process, not a second instance. An instance in
+    /// this process shares the map that just answered, so nothing else in this file
+    /// can see a key fail to reach the disk. `#209` changed how Linux decides
+    /// durability with no way to run the decision; this is the missing half.
+    const RESTART_DIR_ENV: &str = "OPENCLICKY_RESTART_DATA_DIR";
+    const RESTART_TEST: &str = "a_key_written_by_one_process_is_read_by_the_next";
+    const RESTART_KEY: &str = "provider/default";
+    const RESTART_VALUE: &str = "a-value-only-the-file-can-hand-back";
+
+    #[test]
+    fn a_key_written_by_one_process_is_read_by_the_next() {
+        // `true` forces the no-keychain state: what `new` builds on Linux, and what
+        // a locked or refused keychain leaves behind everywhere else.
+        let Some(dir) = std::env::var_os(RESTART_DIR_ENV) else {
+            let dir = tempfile::tempdir().unwrap();
+            let writer = PlatformSecrets::open(dir.path(), true);
+            writer.opt_in_file_store().unwrap();
+            writer
+                .set(RESTART_KEY, &SecretString::from(RESTART_VALUE))
+                .unwrap();
+            assert!(writer.is_durable(), "an opted-in file store is durable");
+
+            // The filter, not `--exact`: the child re-enters this test with the env
+            // var set, so it takes the read branch and never spawns again.
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg(RESTART_TEST)
+                .env(RESTART_DIR_ENV, dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "the process that read the store exited {:?}: {}{}",
+                child.status,
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        };
+
+        let path = PathBuf::from(dir);
+        let reader = PlatformSecrets::open(&path, true);
+        assert!(
+            !reader.needs_opt_in(),
+            "the file is the opt-in, and a new process has to read its existence as one"
+        );
+        let read = reader
+            .get(RESTART_KEY)
+            .unwrap()
+            .map(|s| s.expose().to_owned());
+        assert_eq!(
+            read.as_deref(),
+            Some(RESTART_VALUE),
+            "the second process found no key, so the first one's write never reached the file"
+        );
+    }
 }
