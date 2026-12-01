@@ -81,8 +81,33 @@ fn an_unscripted_turn_is_an_error_not_an_empty_answer() {
         .expect_err("an unscripted turn must fail loudly");
     assert_eq!(err.code(), "E_INTERNAL");
     assert!(
-        format!("{err:?}").contains("ran out of responses"),
+        format!("{err:?}").contains("complete_stream path"),
         "the error must name the scripted fake, not an empty answer: {err:?}"
+    );
+}
+
+#[test]
+fn an_unscripted_complete_call_is_an_error_too() {
+    // The stream path is what a turn uses; `complete` is used by the tools that ask for a
+    // single answer. One test per path, so a mutation of either is attributable.
+    let h = harness(HarnessOpts {
+        chat: Vec::new(),
+        ..Default::default()
+    });
+    let req = openclicky_core::ports::ChatRequest {
+        model: "m".into(),
+        system: String::new(),
+        messages: Vec::new(),
+        images: Vec::new(),
+        tools: Vec::new(),
+        max_tokens: 16,
+        temperature: 0.0,
+    };
+    let err = openclicky_core::ports::ChatProvider::complete(h.chat.as_ref(), &req)
+        .expect_err("an unscripted complete call must fail loudly");
+    assert!(
+        format!("{err:?}").contains("complete path"),
+        "the error must name the call path: {err:?}"
     );
 }
 

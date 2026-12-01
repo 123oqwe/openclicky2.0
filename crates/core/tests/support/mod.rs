@@ -278,8 +278,9 @@ impl ChatProvider for ScriptedChat {
         if r.is_empty() {
             // A default response made an under-scripted test pass: the provider was never
             // really asked anything, and the assertion still had something to look at.
+            // The two paths name themselves so a mutation can target one of them.
             return Err(openclicky_core::error::Error::Internal(
-                "ScriptedChat ran out of responses: this turn was not scripted".into(),
+                "ScriptedChat has no response queued for this call (complete path)".into(),
             ));
         }
         Ok(r.remove(0))
@@ -294,7 +295,7 @@ impl ChatProvider for ScriptedChat {
         let mut r = self.responses.lock().unwrap();
         if r.is_empty() {
             return Err(openclicky_core::error::Error::Internal(
-                "ScriptedChat ran out of responses: this turn was not scripted".into(),
+                "ScriptedChat has no response queued for this stream (complete_stream path)".into(),
             ));
         }
         let resp = r.remove(0);
