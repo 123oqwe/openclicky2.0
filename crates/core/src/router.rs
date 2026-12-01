@@ -11,6 +11,11 @@ pub struct RouteInput<'a> {
     pub text: &'a str,
     pub has_screen: bool,
     pub is_task: bool,
+    /// Whether a person reads the answer. Only the caller knows: apps/desktop/src/main.rs
+    /// turns a spoken transcript into a task and drops `answer_text`, while
+    /// `openclicky voice` prints it. No length rule or keyword makes a string nobody
+    /// reads worth a better model, so an unread answer leaves here before those rules.
+    pub answer_is_shown: bool,
 }
 
 const DEEP_KEYWORDS: &[&str] = &[
@@ -80,6 +85,9 @@ pub fn looks_like_task(text: &str) -> bool {
 }
 
 pub fn route(input: RouteInput<'_>) -> Tier {
+    if !input.answer_is_shown {
+        return Tier::Fast;
+    }
     if input.is_task {
         return Tier::Deep;
     }
@@ -109,7 +117,29 @@ mod tests {
             text: t,
             has_screen: screen,
             is_task: task,
+            answer_is_shown: true,
         })
+    }
+
+    fn unread(t: &str, screen: bool, task: bool) -> Tier {
+        route(RouteInput {
+            text: t,
+            has_screen: screen,
+            is_task: task,
+            answer_is_shown: false,
+        })
+    }
+
+    #[test]
+    fn an_unread_answer_leaves_at_the_cheap_tier() {
+        assert_eq!(unread("帮我分析本周数据", true, true), Tier::Fast);
+        assert_eq!(unread(&"a".repeat(130), false, false), Tier::Fast);
+    }
+
+    #[test]
+    fn a_read_answer_still_reaches_the_deep_tier() {
+        assert_eq!(r("帮我分析本周数据", true, false), Tier::Deep);
+        assert_eq!(r(&"a".repeat(130), false, false), Tier::Deep);
     }
 
     #[test]

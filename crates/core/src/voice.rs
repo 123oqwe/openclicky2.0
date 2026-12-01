@@ -168,14 +168,19 @@ impl VoiceEngine {
         self.cancel.clone()
     }
 
-    /// Finish a session without a gesture.
+    /// The hotkey path's answer is consumed by the task runner, so this shorthand
+    /// is the unread case.
     pub fn on_hotkey_up(&self) -> Result<AskOutcome> {
-        self.on_hotkey_up_with_trail(None)
+        self.on_hotkey_up_with_trail(None, false)
     }
 
     /// Finish a session: transcribe, capture, ask, point, speak.
     /// `trail` is the mouse path recorded while the key was held (SRC-PRD B4).
-    pub fn on_hotkey_up_with_trail(&self, trail: Option<crate::geom::Trail>) -> Result<AskOutcome> {
+    pub fn on_hotkey_up_with_trail(
+        &self,
+        trail: Option<crate::geom::Trail>,
+        answer_is_shown: bool,
+    ) -> Result<AskOutcome> {
         let started = self.deps.clock.monotonic_ms();
         let started_at = self.deps.clock.now();
         let clip = self.deps.audio.stop()?;
@@ -293,11 +298,9 @@ impl VoiceEngine {
         let tier = router::route(RouteInput {
             text: &transcript.text,
             has_screen: !shots.is_empty(),
-            // Deliberately not the typed path's predicate. apps/desktop/src/main.rs
-            // turns a spoken to-do into a task and drops this answer, so the tier only
-            // prices a string nobody reads; the task runner picks the model that does
-            // the work.
+            // Moot while the answer is unread: `route` returns before it reads this.
             is_task: false,
+            answer_is_shown,
         });
         let model = config.effective_model(tier);
         if model.is_empty() {
@@ -626,6 +629,8 @@ impl VoiceEngine {
             // matched neither fell back to the cheap tier however much work it asked
             // for.
             is_task: router::looks_like_task(text),
+            // `ask_typed`'s answer is returned to a caller that renders it.
+            answer_is_shown: true,
         });
         let model = config.effective_model(tier);
         if model.is_empty() {

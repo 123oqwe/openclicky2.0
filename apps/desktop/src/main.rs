@@ -1158,7 +1158,7 @@ fn main() {
                         let handle = handle.clone();
                         let sampled = trail.lock().unwrap().clone();
                         std::thread::spawn(move || {
-                            match engine.on_hotkey_up_with_trail(Some(sampled)) {
+                            match engine.on_hotkey_up_with_trail(Some(sampled), false) {
                                 // 「说一句就办」: an imperative becomes a task and the
                                 // answer bubble stays empty, because a sentence like
                                 // that has no answer to show.

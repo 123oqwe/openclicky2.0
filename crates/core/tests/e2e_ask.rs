@@ -234,7 +234,7 @@ fn a_gesture_puts_the_circled_region_into_the_prompt() {
     }
     let engine = VoiceEngine::new(h.deps.clone());
     engine.on_hotkey_down().unwrap();
-    engine.on_hotkey_up_with_trail(Some(trail)).unwrap();
+    engine.on_hotkey_up_with_trail(Some(trail), false).unwrap();
 
     let req = h.chat.last_request().expect("a request was made");
     // 2880-physical display shrinks to 1280: x0.8889 in logical space.
@@ -321,8 +321,7 @@ fn exhausted_budget_blocks_the_hotkey_path_too() {
 
 #[test]
 fn a_typed_imperative_takes_the_deep_tier_and_a_question_does_not() {
-    // `RouteInput.is_task` was hardcoded `false` at both call sites, so the tier the
-    // router was built to choose never depended on what the sentence asked for.
+    // A typed answer reaches the screen, so the tier decides what a person reads.
     for (text, want_deep) in [("帮我整理这周的会议记录", true), ("怎么打开设置", false)]
     {
         let h = harness(HarnessOpts {
@@ -343,14 +342,15 @@ fn a_typed_imperative_takes_the_deep_tier_and_a_question_does_not() {
         };
         assert_eq!(outcome.model, want, "typed {text:?} picked the wrong tier");
     }
+}
 
-    // The spoken path is a separate call site, and it must not take the deep tier
-    // for a to-do. apps/desktop/src/main.rs:1161 turns a spoken imperative into a task
-    // and drops `answer_text`, so a deep tier here buys a string nobody reads and pays
-    // the deep model's latency for it. The task runner chooses the model that does the
-    // work.
+#[test]
+fn a_spoken_answer_nobody_reads_never_buys_the_deep_tier() {
+    // "分析" is one of router::DEEP_KEYWORDS. apps/desktop/src/main.rs:1161 turns a
+    // spoken transcript into a task and never emits answer_text, so the deep model
+    // would be paid for, and waited on, to produce a string nobody reads.
     let h = harness(HarnessOpts {
-        transcript: "帮我整理这周的会议记录".into(),
+        transcript: "帮我分析本周数据".into(),
         chat: vec![ScriptedChat::text("好。")],
         ..Default::default()
     });
@@ -361,11 +361,10 @@ fn a_typed_imperative_takes_the_deep_tier_and_a_question_does_not() {
     }
     let engine = VoiceEngine::new(h.deps.clone());
     engine.on_hotkey_down().unwrap();
-    let spoken = engine.on_hotkey_up().unwrap();
+    let outcome = engine.on_hotkey_up().unwrap();
     assert_eq!(
-        spoken.model, "fast-model-marker",
-        "a spoken to-do must stay on the fast tier: its answer is dropped, so the \
-         deep model would only add cost and latency to text nobody reads"
+        outcome.model, "fast-model-marker",
+        "an unread answer must leave at the cheap tier however it is worded"
     );
 }
 
