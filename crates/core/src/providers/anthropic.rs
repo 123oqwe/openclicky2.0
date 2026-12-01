@@ -113,6 +113,7 @@ impl ChatProvider for Anthropic {
             Duration::from_secs(180),
         )?;
         let mut text = String::new();
+        let mut usage = Spend::default();
         while let Some(line) = stream.next_line()? {
             if stop() {
                 return Err(Error::Cancelled);
@@ -134,6 +135,19 @@ impl ChatProvider for Anthropic {
                     on_delta(t);
                 }
             }
+            // Anthropic reports the prompt once at the start and the completion
+            // as a running total on each delta, so both events carry a piece of
+            // the answer rather than the whole of it.
+            if v["type"] == "message_start" {
+                let u = &v["message"]["usage"];
+                usage.input_tokens = u["input_tokens"].as_u64().unwrap_or(0) as u32;
+                usage.output_tokens = u["output_tokens"].as_u64().unwrap_or(0) as u32;
+            }
+            if v["type"] == "message_delta" {
+                if let Some(o) = v["usage"]["output_tokens"].as_u64() {
+                    usage.output_tokens = o as u32;
+                }
+            }
             if v["type"] == "message_stop" {
                 break;
             }
@@ -141,7 +155,7 @@ impl ChatProvider for Anthropic {
         Ok(ChatResponse {
             text,
             tool_calls: Vec::new(),
-            usage: Spend::default(),
+            usage,
             finish: FinishReason::Stop,
         })
     }

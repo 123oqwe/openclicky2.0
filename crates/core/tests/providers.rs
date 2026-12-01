@@ -152,6 +152,50 @@ fn openai_stream_accumulates_deltas() {
 }
 
 #[test]
+fn openai_stream_asks_the_server_for_usage() {
+    let http = FakeHttp::sse(vec!["data: [DONE]"]);
+    let p = openai::OpenAi::new(http.clone(), cfg(ProviderKind::Openai), key());
+    p.complete_stream(&ChatRequest::simple("m", "s", "u"), &mut |_| {}, &|| false)
+        .unwrap();
+    let body = http.last_body.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        body["stream_options"]["include_usage"], true,
+        "a stream without include_usage comes back with no usage at all, so every spoken reply reports zero tokens"
+    );
+}
+
+#[test]
+fn openai_stream_records_the_usage_frame() {
+    let http = FakeHttp::sse(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}",
+        "data: [DONE]",
+    ]);
+    let p = openai::OpenAi::new(http, cfg(ProviderKind::Openai), key());
+    let resp = p
+        .complete_stream(&ChatRequest::simple("m", "s", "u"), &mut |_| {}, &|| false)
+        .unwrap();
+    assert_eq!(resp.usage.input_tokens, 7);
+    assert_eq!(resp.usage.output_tokens, 2);
+}
+
+#[test]
+fn anthropic_stream_records_usage_from_the_two_events_that_carry_it() {
+    let http = FakeHttp::sse(vec![
+        "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":1}}}",
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"hi\"}}",
+        "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":4}}",
+        "data: {\"type\":\"message_stop\"}",
+    ]);
+    let p = anthropic::Anthropic::new(http, cfg(ProviderKind::Anthropic), key());
+    let resp = p
+        .complete_stream(&ChatRequest::simple("m", "s", "u"), &mut |_| {}, &|| false)
+        .unwrap();
+    assert_eq!(resp.usage.input_tokens, 11);
+    assert_eq!(resp.usage.output_tokens, 4);
+}
+
+#[test]
 fn openai_request_carries_images_and_tools() {
     let http = FakeHttp::json(200, r#"{"choices":[{"message":{"content":"ok"}}]}"#);
     let p = openai::OpenAi::new(http.clone(), cfg(ProviderKind::Openai), key());

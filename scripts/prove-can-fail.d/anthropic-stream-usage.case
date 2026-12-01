@@ -1,0 +1,1 @@
+anthropic-stream-usage|python3 scripts/break-one.py crates/core/src/providers/anthropic.rs message_start message_begin|cargo test -q -p openclicky-core --test providers anthropic_stream_records_usage_from_the_two_events_that_carry_it

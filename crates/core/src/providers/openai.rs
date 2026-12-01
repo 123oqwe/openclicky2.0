@@ -92,6 +92,10 @@ impl OpenAi {
         }
         if stream {
             body["stream"] = json!(true);
+            // Without this the server sends no usage for a streamed answer, so the
+            // spend figures fall back to counting action types and report zero
+            // tokens for every spoken reply.
+            body["stream_options"] = json!({ "include_usage": true });
         }
         if !req.tools.is_empty() {
             body["tools"] = Value::Array(
