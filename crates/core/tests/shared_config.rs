@@ -13,7 +13,7 @@ use std::sync::Arc;
 use openclicky_core::ports::{ChatProvider, SecretString};
 use openclicky_core::providers::openai::OpenAi;
 use openclicky_core::voice::VoiceEngine;
-use support::{harness, HarnessOpts};
+use support::{harness, HarnessOpts, ScriptedHttp};
 
 #[test]
 fn the_engine_reads_the_lock_the_caller_handed_over() {
@@ -51,7 +51,13 @@ fn a_question_after_a_save_asks_with_the_model_that_was_saved() {
 
 #[test]
 fn after_a_save_the_address_the_engine_reads_is_the_one_on_the_wire() {
-    let h = harness(HarnessOpts::default());
+    // `list_models` needs an answer. This test used to get `{}` from a fake that
+    // answered when its script was empty, so it passed without the provider ever
+    // returning a models list.
+    let h = harness(HarnessOpts {
+        http: vec![ScriptedHttp::ok(r#"{"data":[{"id":"gpt-5"}]}"#)],
+        ..Default::default()
+    });
     {
         let mut cfg = h.config.write().unwrap();
         cfg.provider.base_url = "http://127.0.0.1:8795/v1".to_string();
@@ -68,5 +74,38 @@ fn after_a_save_the_address_the_engine_reads_is_the_one_on_the_wire() {
         h.http.requests.lock().unwrap().last().map(String::as_str),
         Some("http://127.0.0.1:8795/v1/models"),
         "the saved address is the address asked, #143"
+    );
+}
+
+#[test]
+fn an_unscripted_http_get_is_an_error_not_an_empty_object() {
+    let h = harness(HarnessOpts::default());
+    let err = openclicky_core::ports::HttpTransport::get(
+        h.http.as_ref(),
+        "http://127.0.0.1:1/v1/models",
+        &[],
+        std::time::Duration::from_secs(1),
+    )
+    .expect_err("an unscripted get must fail loudly");
+    assert!(
+        format!("{err:?}").contains("get path"),
+        "the error must name the call path: {err:?}"
+    );
+}
+
+#[test]
+fn an_unscripted_http_post_is_an_error_not_an_empty_object() {
+    let h = harness(HarnessOpts::default());
+    let err = openclicky_core::ports::HttpTransport::post_json(
+        h.http.as_ref(),
+        "http://127.0.0.1:1/v1/chat/completions",
+        &[],
+        &serde_json::json!({}),
+        std::time::Duration::from_secs(1),
+    )
+    .expect_err("an unscripted post must fail loudly");
+    assert!(
+        format!("{err:?}").contains("post path"),
+        "the error must name the call path: {err:?}"
     );
 }
