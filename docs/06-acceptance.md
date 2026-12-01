@@ -116,7 +116,7 @@
 | 证据 | 位置 |
 |---|---|
 <<<<<<< HEAD
-| 单元/集成测试 | `cargo test --workspace`；源码中带 `#[test]` 的用例共 311 条，由 `scripts/check-test-counts.py` 校验（这不是某一次运行的数字：平台门控的用例会在别的平台上被过滤） |
+| 单元/集成测试 | `cargo test --workspace`；源码中带 `#[test]` 的用例共 313 条，由 `scripts/check-test-counts.py` 校验（这不是某一次运行的数字：平台门控的用例会在别的平台上被过滤） |
 =======
 | 单元/集成测试 | `cargo test --workspace`；源码中带 `#[test]` 的用例共 310 条，由 `scripts/check-test-counts.py` 校验（这不是某一次运行的数字：平台门控的用例会在别的平台上被过滤） |
 >>>>>>> origin/main

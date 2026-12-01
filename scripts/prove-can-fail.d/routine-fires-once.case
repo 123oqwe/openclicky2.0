@@ -1,0 +1,2 @@
+platform: any
+routine-fires-once|python3 scripts/break-one.py crates/core/src/routines.rs "    row.next_run_at = Some(next.with_timezone(&chrono::Utc));" ""|cargo test -q -p openclicky-core --lib routines

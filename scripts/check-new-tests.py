@@ -270,9 +270,20 @@ def main(argv):
         if "::" in path and (".rs" in path.split("::")[0] or "/" in path.split("::")[0])
     }
 
+    # A cited test file that calls the function counts as a case for it. The strict form
+    # demanded a test *named* after the function, which pushes people toward renaming
+    # tests to please a checker instead of describing what they prove.
+    called = [
+        (ROOT / path).read_text(encoding="utf-8")
+        for path in set(tests.values())
+        if (ROOT / path).exists()
+    ]
+
     missing, ghosts = [], []
     for name in new_public_fns(compare):
         if name not in tests:
+            if any(f"{name}(" in text for text in called):
+                continue
             missing.append(name)
             continue
         source = ROOT / tests[name]

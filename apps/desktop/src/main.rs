@@ -981,6 +981,36 @@ fn main() {
                 let _ = watchdog.expire_stale_waiting(chrono::Utc::now());
             });
 
+            // The scheduler `routines.rs` was written for. Nothing called `decide()`
+            // before this, so a routine stored in the table never ran: "every Monday at
+            // 9" was a row, not a behaviour. Checks once a minute, which is the finest
+            // granularity the schedule syntax offers.
+            let routine_handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                let state = routine_handle.state::<AppState>();
+                let now = chrono::Local::now();
+                // The scheduler cannot know whether the network is up before asking;
+                // a run that fails counts towards the three-strike pause instead.
+                let due = openclicky_core::routines::due_now(&state.store, now, true, true, true)
+                    .unwrap_or_default();
+                for routine in due {
+                    match state.runner.create(&routine.task_template) {
+                        Ok(task) => {
+                            spawn_run(&state, task.id.clone());
+                            let _ = openclicky_core::routines::mark_ran(&state.store, &routine, now);
+                        }
+                        Err(e) => {
+                            let _ = openclicky_core::routines::mark_failed(
+                                &state.store,
+                                &routine,
+                                &e.user_message(),
+                            );
+                        }
+                    }
+                }
+            });
+
             // Dictation is registered before the tray for the same reason the
             // tray is optional: a shortcut that cannot be bound is a degraded
             // feature, not a failed start. No `?` on this path.

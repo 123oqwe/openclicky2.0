@@ -1,6 +1,7 @@
 //! Scheduled tasks. Time is injected; the module never sleeps.
 
-// UNWIRED: the desktop shell starts no scheduler, so decide() and catch_up_once() have no caller. See #46.
+//! The desktop shell runs `due_now` on a timer; see `apps/desktop/src/main.rs`.
+//! Before this, nothing called `decide()`, so a routine stored in the table never ran.
 
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Weekday};
 
@@ -135,6 +136,60 @@ pub fn next_run(schedule: &Schedule, after: DateTime<Local>) -> DateTime<Local> 
     }
 }
 
+/// Routines whose next run has arrived, given what the machine can do right now.
+///
+/// Read-only on purpose. Firing is two steps because a routine must not be marked as
+/// run before the task it asked for exists: `due_now` says what is due, `mark_ran`
+/// moves the clock forward once the task was created. The other order loses a run.
+pub fn due_now(
+    store: &crate::store::Store,
+    now: DateTime<Local>,
+    online: bool,
+    awake: bool,
+    budget_ok: bool,
+) -> Result<Vec<crate::store::RoutineRow>> {
+    let mut due = Vec::new();
+    for routine in store.routines()? {
+        let Ok(schedule) = parse(&routine.schedule) else {
+            // An unreadable schedule is not a reason to stop the scheduler; the row
+            // stays put and the next `routines` command reports it.
+            continue;
+        };
+        let _ = &schedule;
+        if decide(&routine, now, online, awake, budget_ok) == RoutineDecision::RunNow {
+            due.push(routine);
+        }
+    }
+    Ok(due)
+}
+
+/// Move a routine to its next slot and count the run.
+pub fn mark_ran(
+    store: &crate::store::Store,
+    routine: &crate::store::RoutineRow,
+    now: DateTime<Local>,
+) -> Result<()> {
+    let next = parse(&routine.schedule)
+        .map(|s| next_run(&s, now))
+        .unwrap_or_else(|_| now + Duration::days(1));
+    let mut row = routine.clone();
+    row.next_run_at = Some(next.with_timezone(&chrono::Utc));
+    row.run_count += 1;
+    store.upsert_routine(&row)
+}
+
+/// A run that failed counts towards the three-strike pause.
+pub fn mark_failed(
+    store: &crate::store::Store,
+    routine: &crate::store::RoutineRow,
+    why: &str,
+) -> Result<()> {
+    let mut row = routine.clone();
+    row.failures += 1;
+    row.last_result = Some(why.to_string());
+    store.upsert_routine(&row)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoutineDecision {
     RunNow,
@@ -240,6 +295,70 @@ mod tests {
         // 2026-11-23 is a Monday.
         let now = at(2026, 11, 23, 10, 0);
         assert_eq!(next_run(&s, now), at(2026, 11, 30, 9, 0));
+    }
+
+    fn store_with_due(
+        schedule: &str,
+        next: DateTime<Local>,
+    ) -> (crate::store::Store, crate::store::RoutineRow) {
+        let store = crate::store::Store::open_memory().unwrap();
+        let row = crate::store::RoutineRow {
+            id: "r1".into(),
+            name: "inbox".into(),
+            schedule: schedule.into(),
+            enabled: true,
+            next_run_at: Some(next.with_timezone(&chrono::Utc)),
+            run_count: 0,
+            failures: 0,
+            last_result: None,
+            task_template: "check inbox".into(),
+        };
+        store.upsert_routine(&row).unwrap();
+        (store, row)
+    }
+
+    #[test]
+    fn a_due_routine_fires_once_and_not_twice() {
+        let now = at(2026, 11, 30, 10, 0);
+        let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+
+        let first = due_now(&store, now, true, true, true).unwrap();
+        assert_eq!(first.len(), 1, "a routine whose slot has passed is due");
+
+        // Firing is two-phase: nothing moved yet, so a second read still sees it.
+        let again = due_now(&store, now, true, true, true).unwrap();
+        assert_eq!(again.len(), 1);
+
+        mark_ran(&store, &row, now).unwrap();
+        let after = due_now(&store, now, true, true, true).unwrap();
+        assert!(
+            after.is_empty(),
+            "a routine that just ran must not run again in the same minute"
+        );
+        let stored = store.routines().unwrap();
+        assert_eq!(stored[0].run_count, 1);
+        assert_eq!(
+            stored[0].next_run_at,
+            Some(at(2026, 12, 1, 9, 0).with_timezone(&chrono::Utc)),
+            "the next slot is tomorrow's, not the one that just passed"
+        );
+    }
+
+    #[test]
+    fn a_disabled_or_exhausted_routine_never_becomes_due() {
+        let now = at(2026, 11, 30, 10, 0);
+        let (store, mut row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+        row.enabled = false;
+        store.upsert_routine(&row).unwrap();
+        assert!(due_now(&store, now, true, true, true).unwrap().is_empty());
+
+        row.enabled = true;
+        row.failures = 3;
+        store.upsert_routine(&row).unwrap();
+        assert!(
+            due_now(&store, now, true, true, true).unwrap().is_empty(),
+            "three failures in a row pause a routine"
+        );
     }
 
     #[test]
