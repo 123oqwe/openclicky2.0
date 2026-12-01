@@ -320,6 +320,53 @@ fn exhausted_budget_blocks_the_hotkey_path_too() {
 }
 
 #[test]
+fn a_typed_imperative_takes_the_deep_tier_and_a_question_does_not() {
+    // `RouteInput.is_task` was hardcoded `false` at both call sites, so the tier the
+    // router was built to choose never depended on what the sentence asked for.
+    for (text, want_deep) in [("帮我整理这周的会议记录", true), ("怎么打开设置", false)]
+    {
+        let h = harness(HarnessOpts {
+            chat: vec![ScriptedChat::text("好。")],
+            ..Default::default()
+        });
+        {
+            let mut config = h.config.write().unwrap();
+            config.provider.deep_model = "deep-model-marker".into();
+            config.provider.fast_model = "fast-model-marker".into();
+        }
+        let engine = VoiceEngine::new(h.deps.clone());
+        let outcome = engine.ask_typed(text).unwrap();
+        let want = if want_deep {
+            "deep-model-marker"
+        } else {
+            "fast-model-marker"
+        };
+        assert_eq!(outcome.model, want, "typed {text:?} picked the wrong tier");
+    }
+
+    // The spoken path is a separate call site. Leaving it on `false` while the typed
+    // one is fixed would pass the assertion above and still route a spoken to-do to
+    // the cheap tier.
+    let h = harness(HarnessOpts {
+        transcript: "帮我整理这周的会议记录".into(),
+        chat: vec![ScriptedChat::text("好。")],
+        ..Default::default()
+    });
+    {
+        let mut config = h.config.write().unwrap();
+        config.provider.deep_model = "deep-model-marker".into();
+        config.provider.fast_model = "fast-model-marker".into();
+    }
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    let spoken = engine.on_hotkey_up().unwrap();
+    assert_eq!(
+        spoken.model, "deep-model-marker",
+        "a spoken to-do must take the deep tier too"
+    );
+}
+
+#[test]
 fn typed_answers_stream_deltas_then_the_answer() {
     let h = harness(HarnessOpts {
         chat: vec![ScriptedChat::text(
