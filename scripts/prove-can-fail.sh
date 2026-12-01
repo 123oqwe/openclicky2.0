@@ -140,14 +140,14 @@ platform_matches() {
     return 1
 }
 
-# The floor is a number in the directory, not in this script, so adding a case does
-# not require editing code and deleting one is visible as a lower count.
+# How many cases exist is a fact about history, not a number to maintain. A `floor`
+# file was committed next to the cases, so every branch edited it and two branches
+# could not both pass without resolving the same conflict. The count now comes from
+# `origin/main`, which no branch has to touch: adding a case is free, and deleting
+# one still shows up as a smaller count than main's.
 floor_count() {
-    if [ -f "$CASES_DIR/floor" ]; then
-        tr -dc '0-9' <"$CASES_DIR/floor"
-    else
-        echo 0
-    fi
+    git ls-tree --name-only origin/main scripts/prove-can-fail.d/ 2>/dev/null \
+        | grep -c '\.case$' || true
 }
 
 case_files() {
@@ -276,7 +276,7 @@ case "${1:-}" in
     # legitimate absence and a deleted file is not.
     present="$(case_files | wc -l | tr -d ' ')"
     if [ "$present" -lt "$floor" ]; then
-        echo "prove-can-fail: FAILED — $present .case files on disk but the floor is $floor; a case went missing"
+        echo "prove-can-fail: FAILED — $present .case files on disk but origin/main has $floor; a case went missing"
         exit 1
     fi
     if [ "$status" -ne 0 ]; then
