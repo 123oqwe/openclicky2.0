@@ -210,5 +210,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: System deps (Linux)
         run: bash scripts/linux-deps.sh
+      - name: Build the cli
+        run: cargo build -p openclicky-cli
       - name: A key one process writes, the next process reads
-        run: bash scripts/check-keystore-restart.sh
+        run: bash scripts/check-keystore-restart.sh target/debug/openclicky
