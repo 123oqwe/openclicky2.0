@@ -23,8 +23,6 @@ jobs:
             artifact: openclicky-macos
           - os: windows-latest
             artifact: openclicky-windows
-          - os: ubuntu-latest
-            artifact: openclicky-linux
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +53,54 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
+          path: dist/
+
+  # A container is job-level, so the Linux row leaves the matrix. The image is
+  # buildpack-deps:bookworm-scm, not debian:12, because checkout needs git and the
+  # toolchain needs curl before the repo exists, and scripts/linux-deps.sh is the only
+  # place allowed to name packages.
+  build-linux:
+    name: build-linux
+    runs-on: ubuntu-latest
+    container: buildpack-deps:bookworm-scm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System deps (Linux)
+        run: bash scripts/linux-deps.sh
+      - name: Build
+        run: cargo build --release -p openclicky-cli
+      - name: The Linux artifact loads on the oldest supported distribution
+        # glibc is taken from the build image, not from Cargo.toml, so the only
+        # place the floor can be seen is the artifact itself. ubuntu-latest is
+        # 24.04 (glibc 2.39) and a binary linked there refuses to start on
+        # Debian 12, which is the oldest distribution this release claims.
+        shell: bash
+        run: |
+          bin=target/release/openclicky
+          echo "highest GLIBC symbol version in $bin: $(bash scripts/check-glibc-floor.sh --highest --binary "$bin")"
+          bash scripts/check-glibc-floor.sh --binary "$bin"
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          # The three CLI builds all produce "openclicky", and the publish job
+          # flattens the artifacts, so the name has to carry the platform.
+          suffix=$(echo "${RUNNER_OS}" | tr '[:upper:]' '[:lower:]')
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            cp target/release/openclicky.exe "dist/openclicky-${suffix}.exe"
+          else
+            cp target/release/openclicky "dist/openclicky-${suffix}"
+          fi
+          # Provenance per platform: a flat download would otherwise have three
+          # files called COMMIT that overwrite each other.
+          {
+            git rev-parse HEAD
+            git describe --tags --always
+          } > "dist/COMMIT-openclicky-linux"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openclicky-linux
           path: dist/
 
   desktop:
@@ -256,7 +302,7 @@ jobs:
           ' _ "$BIN"
 
   publish:
-    needs: [build, desktop, smoke]
+    needs: [build, build-linux, desktop, smoke]
     # A manual dispatch has no tag to publish under, so it builds and stops. Only
     # a v* tag creates a Release; otherwise every dispatch would end red for a
     # reason that is not a defect.

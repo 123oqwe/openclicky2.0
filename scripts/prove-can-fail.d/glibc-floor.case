@@ -1,0 +1,1 @@
+glibc-floor|python3 scripts/break-one.py scripts/check-glibc-floor.sh GLIBC_FLOOR_MAX:-2.36 GLIBC_FLOOR_MAX:-9.99|bash scripts/check-glibc-floor.sh --self-test

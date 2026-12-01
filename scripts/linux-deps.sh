@@ -7,13 +7,18 @@
 #   linux-deps.sh smoke   what running the installed bundle needs
 set -euo pipefail
 
+SUDO=""
+[ "$(id -u)" -eq 0 ] || SUDO="sudo"
+
 mode="${1:-build}"
 
-sudo apt-get update
+${SUDO:+$SUDO }apt-get update
 
 case "$mode" in
   build)
-    sudo apt-get install -y \
+    # A bare Debian 12 image has no compiler and no cc for rustc to link with.
+    ${SUDO:+$SUDO }apt-get install -y \
+      build-essential \
       libasound2-dev libxcb1-dev libxrandr-dev libdbus-1-dev pkg-config \
       libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
       libsoup-3.0-dev libssl-dev libxkbcommon-dev libxkbcommon-x11-dev \
@@ -22,7 +27,7 @@ case "$mode" in
   smoke)
     # A virtual display plus a session bus, because a WebKit GTK window exits
     # immediately without one.
-    sudo apt-get install -y xvfb dbus-x11 libgl1-mesa-dri xdotool
+    ${SUDO:+$SUDO }apt-get install -y xvfb dbus-x11 libgl1-mesa-dri xdotool
     ;;
   *)
     echo "usage: $0 [build|smoke]" >&2
