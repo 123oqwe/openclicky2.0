@@ -30,7 +30,7 @@ def source_branch():
 
 # code, requirement, cases, status, evidence (path::test or "-"), note
 ROWS = [
- ("TC-I18N-001", "中文是默认语言，英文由 OPENCLICKY_LANG 打开", "TC-I18N-001", "已实现",
+ ("TC-I18N-001", "中文是默认语言，英文由 OPENCLICKY_LANG 开关打开（解析与读取都有用例）", "TC-I18N-001", "已实现",
   "crates/core/src/error.rs::chinese_is_the_default_language", ""),
  ("TC-I18N-002", "核心每条 Error 变体（含三种权限）的英文不是中文的副本", "TC-I18N-002", "已实现",
   "crates/core/src/error.rs::every_message_is_written_in_both_languages", ""),

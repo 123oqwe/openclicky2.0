@@ -101,10 +101,16 @@ impl Lang {
         }
     }
 
-    pub fn from_env() -> Lang {
-        std::env::var("OPENCLICKY_LANG")
+    /// The lookup is a parameter so a test can prove the hookup without mutating the
+    /// process environment, which is global and racy under a parallel test runner.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Lang {
+        get("OPENCLICKY_LANG")
             .map(|v| Lang::parse(&v))
             .unwrap_or_default()
+    }
+
+    pub fn from_env() -> Lang {
+        Self::from_lookup(|k| std::env::var(k).ok())
     }
 }
 
@@ -252,6 +258,24 @@ mod lang_tests {
         assert_eq!(Lang::parse("zh-CN"), Lang::Zh);
         assert_eq!(Lang::parse("EN"), Lang::En);
         assert_eq!(Lang::parse(" en-gb "), Lang::En);
+    }
+
+    #[test]
+    fn the_environment_is_read_under_the_documented_name() {
+        assert_eq!(
+            Lang::from_lookup(|k| Some("en".into()).filter(|_| k == "OPENCLICKY_LANG")),
+            Lang::En
+        );
+        assert_eq!(Lang::from_lookup(|_| None), Lang::Zh);
+        assert_eq!(
+            Lang::from_lookup(|k| Some("zh-CN".into()).filter(|_| k == "OPENCLICKY_LANG")),
+            Lang::Zh
+        );
+        assert_eq!(
+            Lang::from_lookup(|k| Some("en".into()).filter(|_| k == "LANG")),
+            Lang::Zh,
+            "only the documented variable name switches the language"
+        );
     }
 
     #[test]
