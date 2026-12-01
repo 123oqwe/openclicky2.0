@@ -29,6 +29,8 @@ if [ -z "$bin" ]; then
         exit 1
     }
     bin=target/debug/openclicky
+    # Windows appends the suffix, so the bare name is not the file cargo wrote.
+    [ -x "$bin.exe" ] && bin="$bin.exe"
 fi
 if [ ! -x "$bin" ]; then
     echo "keystore: no binary at $bin, so nothing was measured"
@@ -105,6 +107,8 @@ case "$store" in
     ;;
 *)
     echo "keystore: doctor printed no key store line ($store), so writing was not attempted"
+    # Fail closed: a store name this script does not recognise is not a pass.
+    status=1
     ;;
 esac
 

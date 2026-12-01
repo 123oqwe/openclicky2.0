@@ -301,8 +301,8 @@
 | `install_dictation_shortcut` | 按住出字、松手收尾、预算耗尽停 ticker | spec-only（需真人按键与真麦克风） |
 | `reregister_dictation` | 保存后按新配置重注册，旧键解绑 | spec-only（需真人改配置后按键） |
 | `store_arms` | 四个格子：有/无钥匙串 × 文件关/已开，各自返回什么 arm；纯函数，任何机器都能断言 | `crates/platform/src/secrets.rs::the_chain_is_the_keychain_then_the_file` |
-| `arms` | 当前链条按顺序，供诊断指名（不再从磁盘上有什么去猜） | `crates/platform/src/secrets.rs::arms` |
-| `crates/platform/src/secrets.rs::drop_keychain` | 钥匙串拒写/读失败后退链，第一个原因不被后来的覆盖 | `crates/platform/src/secrets.rs::a_refusal_keeps_the_backends_own_words` |
+| `arms` | 当前链条按顺序，供诊断指名（不再从磁盘上有什么去猜） | `crates/platform/src/secrets.rs::the_chain_is_the_keychain_then_the_file`（顺序策略在此断言；getter 只是返回它） |
+| `crates/platform/src/secrets.rs::drop_keychain` | 第一个失败原因不被后来的覆盖（**退链本身未断言**：该测试从无钥匙串 arm 起手，`drop_keychain` 摘不掉任何 arm） | `crates/platform/src/secrets.rs::a_refusal_keeps_the_backends_own_words` |
 | `apps/desktop/src/main.rs::post_json` | 测试替身：记录每次调用去的地址 | `apps/desktop/src/main.rs::a_saved_setting_reaches_the_next_call_without_a_restart` |
 | `apps/desktop/src/main.rs::next_line` | 测试替身：空流，本测试不涉及流式 | `apps/desktop/src/main.rs::a_saved_setting_reaches_the_next_call_without_a_restart` |
 | `apps/desktop/src/main.rs::get` | 测试替身：钥匙串总是答有 key | `apps/desktop/src/main.rs::a_saved_setting_reaches_the_next_call_without_a_restart` |
