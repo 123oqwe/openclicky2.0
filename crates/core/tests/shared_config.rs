@@ -109,3 +109,24 @@ fn an_unscripted_http_post_is_an_error_not_an_empty_object() {
         "the error must name the call path: {err:?}"
     );
 }
+
+#[test]
+fn an_unscripted_http_multipart_is_an_error_not_an_empty_object() {
+    let h = harness(HarnessOpts::default());
+    let form = openclicky_core::ports::MultipartForm {
+        fields: Vec::new(),
+        files: Vec::new(),
+    };
+    let err = openclicky_core::ports::HttpTransport::post_multipart(
+        h.http.as_ref(),
+        "http://127.0.0.1:1/v1/audio/transcriptions",
+        &[],
+        &form,
+        std::time::Duration::from_secs(1),
+    )
+    .expect_err("an unscripted multipart call must fail loudly");
+    assert!(
+        format!("{err:?}").contains("multipart path"),
+        "the error must name the call path: {err:?}"
+    );
+}

@@ -498,7 +498,9 @@ impl HttpTransport for ScriptedHttp {
     ) -> Result<HttpResponse> {
         let mut r = self.responses.lock().unwrap();
         if r.is_empty() {
-            return Ok(ScriptedHttp::ok("{}"));
+            return Err(openclicky_core::Error::Internal(
+                "ScriptedHttp has no response queued for this call (multipart path)".into(),
+            ));
         }
         Ok(r.remove(0))
     }
