@@ -1,0 +1,2 @@
+platform: any
+cli-voice-shows-its-answer|python3 scripts/break-one.py apps/cli/src/main.rs "on_hotkey_up_with_trail(None, true)" "on_hotkey_up_with_trail(None, false)"|cargo test -q -p openclicky-cli --test voice_command_prints_its_answer

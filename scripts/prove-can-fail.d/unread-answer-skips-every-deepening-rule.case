@@ -1,0 +1,2 @@
+platform: any
+unread-answer-skips-every-deepening-rule|python3 scripts/break-one.py crates/core/src/router.rs "    if !input.answer_is_shown {" "    if input.answer_is_shown {"|cargo test -q -p openclicky-core --test e2e_ask a_spoken_answer_nobody_reads

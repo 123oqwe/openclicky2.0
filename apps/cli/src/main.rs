@@ -247,7 +247,7 @@ fn main() -> anyhow::Result<()> {
             println!("recording {seconds}s ...");
             engine.on_hotkey_down()?;
             std::thread::sleep(std::time::Duration::from_secs(seconds));
-            let outcome = engine.on_hotkey_up()?;
+            let outcome = engine.on_hotkey_up_with_trail(None, true)?;
             println!("you: {}", outcome.transcript);
             println!("{}", outcome.answer_text);
             Ok(())
