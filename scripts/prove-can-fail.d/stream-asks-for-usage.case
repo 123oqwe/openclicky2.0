@@ -1,0 +1,1 @@
+stream-asks-for-usage|python3 scripts/break-one.py crates/core/src/providers/openai.rs include_usage include_usag|cargo test -q -p openclicky-core --test providers openai_stream_asks_the_server_for_usage
