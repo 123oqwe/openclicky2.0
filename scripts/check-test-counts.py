@@ -24,8 +24,17 @@ SECTION = re.compile(r"(?m)^## 6\. .*$")
 ROW = re.compile(r"(`cargo test --workspace`|\u5355\u5143/\u96c6\u6210\u6d4b\u8bd5)[^\n]*?(\d+)")
 
 
+MARKER = re.compile(r"(?m)^(?:<<<<<<<|=======|>>>>>>>)")
+
+
 def recorded():
     text = RECORD.read_text(encoding="utf-8")
+    # A conflicted merge leaves both counts in the file and ROW takes the first,
+    # so an unresolved file reports a number that matches whichever side was
+    # resolved first. Refusing the markers is the only reading that cannot pass
+    # by accident.
+    if MARKER.search(text):
+        return "conflicted"
     start = SECTION.search(text)
     if start is None:
         return None
@@ -53,6 +62,9 @@ def main():
         return 0
 
     claimed = recorded()
+    if claimed == "conflicted":
+        print("VIOLATION: docs/06-acceptance.md has an unresolved merge conflict, so its count is whichever side comes first")
+        return 1
     if claimed is None:
         print("VIOLATION: docs/06-acceptance.md §6 has no test count row")
         return 1
