@@ -1,0 +1,2 @@
+platform: any
+doc-record-freshness|python3 scripts/break-one.py scripts/doc-audit.py 文档验收 文档审验|python3 scripts/doc-audit.py --check-generated
