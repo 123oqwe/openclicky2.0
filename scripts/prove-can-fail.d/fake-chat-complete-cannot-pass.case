@@ -1,0 +1,2 @@
+platform: any
+fake-chat-complete-cannot-pass|python3 scripts/break-one.py crates/core/tests/support/mod.rs "                \"ScriptedChat has no response queued for this call (complete path)\".into()," "                \"stub\".into(),"|cargo test -q -p openclicky-core --test e2e_ask an_unscripted_complete_call

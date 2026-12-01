@@ -1,0 +1,2 @@
+platform: any
+fake-http-multipart-cannot-pass|python3 scripts/break-one.py crates/core/tests/support/mod.rs "                \"ScriptedHttp has no response queued for this call (multipart path)\".into()," "                \"stub\".into(),"|cargo test -q -p openclicky-core --test shared_config an_unscripted_http_multipart

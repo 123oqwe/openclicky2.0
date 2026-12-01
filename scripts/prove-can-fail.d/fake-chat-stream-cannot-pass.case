@@ -1,0 +1,2 @@
+platform: any
+fake-chat-stream-cannot-pass|python3 scripts/break-one.py crates/core/tests/support/mod.rs "                \"ScriptedChat has no response queued for this stream (complete_stream path)\".into()," "                \"stub\".into(),"|cargo test -q -p openclicky-core --test e2e_ask an_unscripted_turn
