@@ -276,7 +276,12 @@ impl ChatProvider for ScriptedChat {
         self.requests.lock().unwrap().push(req.clone());
         let mut r = self.responses.lock().unwrap();
         if r.is_empty() {
-            return Ok(ChatResponse::default());
+            // A default response made an under-scripted test pass: the provider was never
+            // really asked anything, and the assertion still had something to look at.
+            // The two paths name themselves so a mutation can target one of them.
+            return Err(openclicky_core::error::Error::Internal(
+                "ScriptedChat has no response queued for this call (complete path)".into(),
+            ));
         }
         Ok(r.remove(0))
     }
@@ -289,7 +294,9 @@ impl ChatProvider for ScriptedChat {
         self.requests.lock().unwrap().push(req.clone());
         let mut r = self.responses.lock().unwrap();
         if r.is_empty() {
-            return Ok(ChatResponse::default());
+            return Err(openclicky_core::error::Error::Internal(
+                "ScriptedChat has no response queued for this stream (complete_stream path)".into(),
+            ));
         }
         let resp = r.remove(0);
         let hook = self.on_delta.lock().unwrap().clone();

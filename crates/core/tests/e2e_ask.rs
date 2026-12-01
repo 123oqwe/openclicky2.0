@@ -66,8 +66,59 @@ fn a_turn_records_its_own_latency() {
 }
 
 #[test]
+fn an_unscripted_turn_is_an_error_not_an_empty_answer() {
+    // The fake used to answer `ChatResponse::default()`, which meant a test that forgot
+    // to script a turn still had something to assert on and passed without the provider
+    // being asked anything real.
+    let h = harness(HarnessOpts {
+        chat: Vec::new(),
+        ..Default::default()
+    });
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    let err = engine
+        .on_hotkey_up()
+        .expect_err("an unscripted turn must fail loudly");
+    assert_eq!(err.code(), "E_INTERNAL");
+    assert!(
+        format!("{err:?}").contains("complete_stream path"),
+        "the error must name the scripted fake, not an empty answer: {err:?}"
+    );
+}
+
+#[test]
+fn an_unscripted_complete_call_is_an_error_too() {
+    // The stream path is what a turn uses; `complete` is used by the tools that ask for a
+    // single answer. One test per path, so a mutation of either is attributable.
+    let h = harness(HarnessOpts {
+        chat: Vec::new(),
+        ..Default::default()
+    });
+    let req = openclicky_core::ports::ChatRequest {
+        model: "m".into(),
+        system: String::new(),
+        messages: Vec::new(),
+        images: Vec::new(),
+        tools: Vec::new(),
+        max_tokens: 16,
+        temperature: 0.0,
+    };
+    let err = openclicky_core::ports::ChatProvider::complete(h.chat.as_ref(), &req)
+        .expect_err("an unscripted complete call must fail loudly");
+    assert!(
+        format!("{err:?}").contains("complete path"),
+        "the error must name the call path: {err:?}"
+    );
+}
+
+#[test]
 fn capture_happens_exactly_once_per_question() {
-    let h = harness(HarnessOpts::default());
+    // Two turns, so two scripted answers. This test used to run the second turn against
+    // a fake that answered nothing, and the empty default made that pass.
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("好。"), ScriptedChat::text("好。")],
+        ..Default::default()
+    });
     let engine = VoiceEngine::new(h.deps.clone());
 
     // No key, no capture (INV-1).
