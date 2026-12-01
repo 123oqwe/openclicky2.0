@@ -467,7 +467,9 @@ impl HttpTransport for ScriptedHttp {
         self.requests.lock().unwrap().push(url.to_string());
         let mut r = self.responses.lock().unwrap();
         if r.is_empty() {
-            return Ok(ScriptedHttp::ok("{}"));
+            return Err(openclicky_core::Error::Internal(
+                "ScriptedHttp has no response queued for this call (get path)".into(),
+            ));
         }
         Ok(r.remove(0))
     }
@@ -481,7 +483,9 @@ impl HttpTransport for ScriptedHttp {
         self.requests.lock().unwrap().push(url.to_string());
         let mut r = self.responses.lock().unwrap();
         if r.is_empty() {
-            return Ok(ScriptedHttp::ok("{}"));
+            return Err(openclicky_core::Error::Internal(
+                "ScriptedHttp has no response queued for this call (post path)".into(),
+            ));
         }
         Ok(r.remove(0))
     }
@@ -494,7 +498,9 @@ impl HttpTransport for ScriptedHttp {
     ) -> Result<HttpResponse> {
         let mut r = self.responses.lock().unwrap();
         if r.is_empty() {
-            return Ok(ScriptedHttp::ok("{}"));
+            return Err(openclicky_core::Error::Internal(
+                "ScriptedHttp has no response queued for this call (multipart path)".into(),
+            ));
         }
         Ok(r.remove(0))
     }
