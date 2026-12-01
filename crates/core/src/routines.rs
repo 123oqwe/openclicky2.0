@@ -172,10 +172,11 @@ pub fn mark_ran(
     let next = parse(&routine.schedule)
         .map(|s| next_run(&s, now))
         .unwrap_or_else(|_| now + Duration::days(1));
-    let mut row = routine.clone();
-    row.next_run_at = Some(next.with_timezone(&chrono::Utc));
-    row.run_count += 1;
-    store.upsert_routine(&row)
+    store.advance_routine(
+        &routine.id,
+        next.with_timezone(&chrono::Utc),
+        routine.run_count + 1,
+    )
 }
 
 /// A run that finished: the streak is over.
@@ -187,9 +188,7 @@ pub fn mark_succeeded(
     store: &crate::store::Store,
     routine: &crate::store::RoutineRow,
 ) -> Result<()> {
-    let mut row = routine.clone();
-    row.failures = 0;
-    store.upsert_routine(&row)
+    store.set_routine_failures(&routine.id, 0, routine.last_result.as_deref())
 }
 
 /// A run that failed counts towards the three-strike pause.
@@ -198,10 +197,7 @@ pub fn mark_failed(
     routine: &crate::store::RoutineRow,
     why: &str,
 ) -> Result<()> {
-    let mut row = routine.clone();
-    row.failures += 1;
-    row.last_result = Some(why.to_string());
-    store.upsert_routine(&row)
+    store.set_routine_failures(&routine.id, routine.failures + 1, Some(why))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,6 +384,29 @@ mod tests {
             decide(&after_success[0], now, true, true, true),
             RoutineDecision::Skip,
             "and the routine must not be one bad minute from being paused"
+        );
+    }
+
+    #[test]
+    fn recording_an_outcome_does_not_rewind_the_schedule() {
+        // The row handed to mark_succeeded is the snapshot read before the run, so any
+        // whole-row write would restore the slot that run consumed and lose the count.
+        let now = at(2026, 11, 30, 10, 0);
+        let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+
+        mark_ran(&store, &row, now).unwrap();
+        let after_run = store.routines().unwrap();
+        mark_succeeded(&store, &row).unwrap();
+        let after_outcome = store.routines().unwrap();
+
+        assert_eq!(
+            after_outcome[0].next_run_at, after_run[0].next_run_at,
+            "reporting the outcome must not restore the slot the run consumed"
+        );
+        assert_eq!(after_outcome[0].run_count, 1, "the count survives too");
+        assert!(
+            due_now(&store, now, true, true, true).unwrap().is_empty(),
+            "and the routine is not due again on the next tick"
         );
     }
 
