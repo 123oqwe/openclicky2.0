@@ -293,9 +293,11 @@ impl VoiceEngine {
         let tier = router::route(RouteInput {
             text: &transcript.text,
             has_screen: !shots.is_empty(),
-            // Same predicate as the typed path: the two entry points must not
-            // disagree about what a sentence is worth.
-            is_task: router::looks_like_task(&transcript.text),
+            // Deliberately not the typed path's predicate. apps/desktop/src/main.rs
+            // turns a spoken to-do into a task and drops this answer, so the tier only
+            // prices a string nobody reads; the task runner picks the model that does
+            // the work.
+            is_task: false,
         });
         let model = config.effective_model(tier);
         if model.is_empty() {

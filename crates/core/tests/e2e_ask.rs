@@ -344,9 +344,11 @@ fn a_typed_imperative_takes_the_deep_tier_and_a_question_does_not() {
         assert_eq!(outcome.model, want, "typed {text:?} picked the wrong tier");
     }
 
-    // The spoken path is a separate call site. Leaving it on `false` while the typed
-    // one is fixed would pass the assertion above and still route a spoken to-do to
-    // the cheap tier.
+    // The spoken path is a separate call site, and it must not take the deep tier
+    // for a to-do. apps/desktop/src/main.rs:1161 turns a spoken imperative into a task
+    // and drops `answer_text`, so a deep tier here buys a string nobody reads and pays
+    // the deep model's latency for it. The task runner chooses the model that does the
+    // work.
     let h = harness(HarnessOpts {
         transcript: "帮我整理这周的会议记录".into(),
         chat: vec![ScriptedChat::text("好。")],
@@ -361,8 +363,9 @@ fn a_typed_imperative_takes_the_deep_tier_and_a_question_does_not() {
     engine.on_hotkey_down().unwrap();
     let spoken = engine.on_hotkey_up().unwrap();
     assert_eq!(
-        spoken.model, "deep-model-marker",
-        "a spoken to-do must take the deep tier too"
+        spoken.model, "fast-model-marker",
+        "a spoken to-do must stay on the fast tier: its answer is dropped, so the \
+         deep model would only add cost and latency to text nobody reads"
     );
 }
 
