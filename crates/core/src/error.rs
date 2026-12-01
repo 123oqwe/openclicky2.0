@@ -72,6 +72,33 @@ pub enum Error {
     Internal(String),
 }
 
+/// The language the person reading the error is in. Chinese is the default this
+/// product ships in; English is here because the strings are already written once
+/// and translating them later means touching every arm again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lang {
+    #[default]
+    Zh,
+    En,
+}
+
+impl Lang {
+    /// `OPENCLICKY_LANG=en` is the whole switch for now. There is no settings UI:
+    /// the strings are translated, the picker is not built.
+    pub fn parse(value: &str) -> Lang {
+        match value.trim().to_lowercase().as_str() {
+            "en" | "en-us" | "en-gb" | "english" => Lang::En,
+            _ => Lang::Zh,
+        }
+    }
+
+    pub fn from_env() -> Lang {
+        std::env::var("OPENCLICKY_LANG")
+            .map(|v| Lang::parse(&v))
+            .unwrap_or_default()
+    }
+}
+
 impl Error {
     pub fn code(&self) -> &'static str {
         match self {
@@ -100,35 +127,72 @@ impl Error {
     }
 
     pub fn user_message(&self) -> String {
+        self.user_message_in(Lang::from_env())
+    }
+
+    /// The same list in English. Adding a variant without adding it here is a compile
+    /// error on the `match`, which is the point of keeping both arms in one place.
+    pub fn user_message_in(&self, lang: Lang) -> String {
+        let zh = matches!(lang, Lang::Zh);
         match self {
-            Error::Cancelled => "这一轮已经停了，不计费。".into(),
-            Error::NoApiKey => "还没有配置 API key。打开设置 → 模型，填入你自己的密钥。".into(),
-            Error::AuthFailed => "密钥被拒绝了，请在设置里更新。".into(),
-            Error::RegionBlocked => {
+            Error::Cancelled if zh => "这一轮已经停了，不计费。".into(),
+            Error::Cancelled => "This turn was stopped. Nothing was charged.".into(),
+            Error::NoApiKey if zh => {
+                "还没有配置 API key。打开设置 → 模型，填入你自己的密钥。".into()
+            }
+            Error::NoApiKey => "No API key yet. Open settings, then models, then paste your own key.".into(),
+            Error::AuthFailed if zh => "密钥被拒绝了，请在设置里更新。".into(),
+            Error::AuthFailed => "The key was rejected. Update it in settings.".into(),
+            Error::RegionBlocked if zh => {
                 "上游按地区拦截了这个请求。换一个 provider，或改用本地兼容端点。".into()
             }
-            Error::NoPermission(p) => format!(
+            Error::RegionBlocked => {
+                "The upstream blocked this request by region. Try another provider, or a local compatible endpoint.".into()
+            }
+            Error::NoPermission(p) if zh => format!(
                 "缺少「{}」权限。在系统设置里打开它，然后回到 OpenClicky。",
                 p.label()
             ),
-            Error::NoModel => "没有可用的模型。打开设置 → 模型，选一个。".into(),
-            Error::RateLimited { .. } => "请求太频繁了，请过一会儿再试。".into(),
-            Error::Outage => "模型服务暂时不可用。".into(),
-            Error::Timeout => "这次超时了。".into(),
-            Error::Network(e) => format!("网络连不上：{e}"),
-            Error::TooShort => "按住的时间太短了。".into(),
-            Error::EmptyAudio => "没听到声音。检查一下麦克风。".into(),
-            Error::BadRequest(m) => format!("请求有问题：{m}"),
-            Error::BudgetExhausted => {
+            Error::NoPermission(p) => format!(
+                "The {} permission is missing. Turn it on in system settings, then come back to OpenClicky.",
+                p.label()
+            ),
+            Error::NoModel if zh => "没有可用的模型。打开设置 → 模型，选一个。".into(),
+            Error::NoModel => "No model is available. Open settings, then models, and pick one.".into(),
+            Error::RateLimited { .. } if zh => "请求太频繁了，请过一会儿再试。".into(),
+            Error::RateLimited { .. } => "Too many requests. Try again in a moment.".into(),
+            Error::Outage if zh => "模型服务暂时不可用。".into(),
+            Error::Outage => "The model service is temporarily unavailable.".into(),
+            Error::Timeout if zh => "这次超时了。".into(),
+            Error::Timeout => "This one timed out.".into(),
+            Error::Network(e) if zh => format!("网络连不上：{e}"),
+            Error::Network(e) => format!("Cannot reach the network: {e}"),
+            Error::TooShort if zh => "按住的时间太短了。".into(),
+            Error::TooShort => "That press was too short.".into(),
+            Error::EmptyAudio if zh => "没听到声音。检查一下麦克风。".into(),
+            Error::EmptyAudio => "No audio came through. Check the microphone.".into(),
+            Error::BadRequest(m) if zh => format!("请求有问题：{m}"),
+            Error::BadRequest(m) => format!("The request was rejected: {m}"),
+            Error::BudgetExhausted if zh => {
                 "今天的额度用完了。可以在设置里临时提额，或等明天恢复。".into()
             }
-            Error::QueueFull => "同时跑的任务太多了。等一件办完再交办下一件。".into(),
-            Error::PolicyDenied(m) => format!("这个操作需要你确认：{m}"),
-            Error::State(m) => format!("内部状态异常（{m}）。已经记录下来了。"),
-            Error::Store(m) => format!("本地存储出错了：{m}"),
-            Error::Protocol(m) => format!("模型返回了看不懂的内容：{m}"),
-            Error::Io(m) => format!("文件读写失败：{m}"),
-            Error::Internal(m) => format!("内部错误：{m}"),
+            Error::BudgetExhausted => {
+                "Today's budget is spent. Raise it temporarily in settings, or wait until tomorrow.".into()
+            }
+            Error::QueueFull if zh => "同时跑的任务太多了。等一件办完再交办下一件。".into(),
+            Error::QueueFull => "Too many tasks are running. Wait for one to finish before starting another.".into(),
+            Error::PolicyDenied(m) if zh => format!("这个操作需要你确认：{m}"),
+            Error::PolicyDenied(m) => format!("This needs your approval: {m}"),
+            Error::State(m) if zh => format!("内部状态异常（{m}）。已经记录下来了。"),
+            Error::State(m) => format!("Internal state error ({m}). It has been logged."),
+            Error::Store(m) if zh => format!("本地存储出错了：{m}"),
+            Error::Store(m) => format!("Local storage failed: {m}"),
+            Error::Protocol(m) if zh => format!("模型返回了看不懂的内容：{m}"),
+            Error::Protocol(m) => format!("The model returned something unreadable: {m}"),
+            Error::Io(m) if zh => format!("文件读写失败：{m}"),
+            Error::Io(m) => format!("File access failed: {m}"),
+            Error::Internal(m) if zh => format!("内部错误：{m}"),
+            Error::Internal(m) => format!("Internal error: {m}"),
         }
     }
 
@@ -137,5 +201,55 @@ impl Error {
             self,
             Error::RateLimited { .. } | Error::Outage | Error::Timeout | Error::Network(_)
         )
+    }
+}
+
+#[cfg(test)]
+mod lang_tests {
+    use super::{Error, Lang};
+
+    fn every_variant() -> Vec<Error> {
+        vec![
+            Error::Cancelled,
+            Error::NoApiKey,
+            Error::AuthFailed,
+            Error::RegionBlocked,
+            Error::NoModel,
+            Error::RateLimited { retry_after: None },
+            Error::Outage,
+            Error::Timeout,
+            Error::Network("connection refused".into()),
+            Error::TooShort,
+            Error::EmptyAudio,
+            Error::BadRequest("bad".into()),
+            Error::BudgetExhausted,
+            Error::QueueFull,
+            Error::PolicyDenied("write".into()),
+            Error::State("odd".into()),
+            Error::Store("disk".into()),
+            Error::Protocol("garbage".into()),
+            Error::Io("denied".into()),
+            Error::Internal("bug".into()),
+        ]
+    }
+
+    #[test]
+    fn chinese_is_the_default_language() {
+        assert_eq!(Lang::default(), Lang::Zh);
+        assert_eq!(Lang::parse(""), Lang::Zh);
+        assert_eq!(Lang::parse("zh-CN"), Lang::Zh);
+        assert_eq!(Lang::parse("EN"), Lang::En);
+        assert_eq!(Lang::parse(" en-gb "), Lang::En);
+    }
+
+    #[test]
+    fn every_message_is_written_in_both_languages() {
+        for e in every_variant() {
+            assert!(
+                e.user_message_in(Lang::Zh) != e.user_message_in(Lang::En),
+                "{}: the English arm is a copy of the Chinese one",
+                e.code()
+            );
+        }
     }
 }

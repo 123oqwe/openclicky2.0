@@ -1,0 +1,2 @@
+platform: any
+messages-exist-in-both-languages|python3 scripts/break-one.py crates/core/src/error.rs "            Error::Outage => \"The model service is temporarily unavailable.\".into()," "            Error::Outage => \"模型服务暂时不可用。\".into(),"|cargo test -q -p openclicky-core --lib lang_tests
