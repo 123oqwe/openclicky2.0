@@ -90,14 +90,23 @@ pub(crate) fn missing_in(cache: &str) -> Vec<DesktopLib> {
 /// i386 build of a library next to the native one. Matching the soname alone
 /// reads a library this binary cannot load as present, which turns a real failure
 /// into `doctor: ok`. Each entry carries the ABI in its tag: `(libc6)` is i386,
-/// `(libc6,x86-64)` is amd64. An entry counts only when its tag names this
-/// binary's ABI. An architecture I cannot name matches any tag, because a wrong
-/// guess here reds a healthy machine.
+/// `(libc6,x86-64)` is amd64 and `(libc6,AArch64)` is arm64, capital A, because
+/// ldconfig prints the ELF flag the linker recorded rather than a lowercase arch
+/// name. An entry counts only when its tag names this binary's ABI. An
+/// architecture I cannot name matches any tag, because a wrong guess here reds a
+/// healthy machine.
 fn native_abi() -> Option<&'static str> {
-    Some(match std::env::consts::ARCH {
+    abi_for(std::env::consts::ARCH)
+}
+
+/// Split from the environment so the table can be asserted on any machine, which
+/// is how a wrong arm64 spelling gets caught on an amd64 runner and the other way
+/// round.
+fn abi_for(arch: &str) -> Option<&'static str> {
+    Some(match arch {
         "x86_64" => "x86-64",
         "x86" => "",
-        "aarch64" => "aarch64",
+        "aarch64" => "AArch64",
         _ => return None,
     })
 }
@@ -163,6 +172,18 @@ mod tests {
             missing_in(&cache_without(&[])).is_empty(),
             "a cache that lists everything must read as complete, or every Linux user is told to install"
         );
+    }
+
+    #[test]
+    fn the_abi_tags_are_spelled_the_way_ldconfig_prints_them() {
+        assert_eq!(abi_for("x86_64"), Some("x86-64"));
+        assert_eq!(abi_for("x86"), Some(""));
+        assert_eq!(
+            abi_for("aarch64"),
+            Some("AArch64"),
+            "ldconfig prints (libc6,AArch64) with a capital A, so a lowercase tag never matches and every library reads as missing on arm64"
+        );
+        assert_eq!(abi_for("riscv64"), None, "an arch we cannot name matches any tag");
     }
 
     #[test]
