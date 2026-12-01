@@ -9,8 +9,9 @@ tick in the matrix and answers nothing, so a section shorter than MIN_BODY
 non-blank characters reports THIN and fails. `scripts/doc-audit.py` checks the
 substance markers, and docs/reviews/step*.md carry the human verdict.
 
-    criteria-coverage.py            render the matrix into docs/reviews/standards/coverage.md
-    criteria-coverage.py --check    render in memory, fail if the file on disk differs
+    criteria-coverage.py                     render the matrix into docs/reviews/standards/coverage.md
+    criteria-coverage.py --check             render in memory, fail on a stale matrix or a content gap
+    criteria-coverage.py --check-generated   render in memory, fail only on a stale matrix
 """
 import re, sys, pathlib
 
@@ -189,6 +190,24 @@ def main(argv):
     doc.append("\n".join(adr_out))
     doc.append(f"**合计：{total_ok}/{total} 项有位置且有正文；ADR 12 字段：{'全部齐全' if all_ok else '有缺失'}**")
     document = "\n".join(doc)
+
+    if "--check-generated" in argv:
+        on_disk = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else None
+        stale = None
+        if on_disk != document:
+            stale = (
+                f"VIOLATION: {OUTPUT.relative_to(ROOT).as_posix()} does not match what the "
+                "documents render to; run python3 scripts/criteria-coverage.py and commit the result"
+            )
+        # Freshness only. MISSING and THIN are recorded debt with their own ratchet in
+        # scripts/check-doc-debt.py; folding them into this exit code would leave any
+        # caller that gates on it red on every commit.
+        if stale:
+            print(stale)
+        for line in findings:
+            print(line)
+        print(f"coverage: {total_ok}/{total} items have a heading and a body; this mode's exit code is freshness only")
+        return 1 if stale else 0
 
     if "--check" in argv:
         on_disk = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else None
