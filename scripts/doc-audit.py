@@ -12,8 +12,9 @@ neighbouring section — satisfy an item whose own section said nothing about it
 which is the failure this check exists to catch. PARTIAL fails for the same
 reason: a section carrying half its markers is a section nobody finished.
 
-    doc-audit.py            render the table into docs/reviews/audit-output.md
-    doc-audit.py --check    render in memory, fail if the file on disk differs
+    doc-audit.py                     render the table into docs/reviews/audit-output.md
+    doc-audit.py --check             render in memory, fail on a stale record or a content gap
+    doc-audit.py --check-generated   render in memory, fail only on a stale record
 """
 import sys, pathlib, re
 
@@ -231,14 +232,28 @@ def main(argv):
         )
     )
     document = "\n".join(parts)
+    on_disk = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else None
+    stale = None
+    if on_disk != document:
+        stale = (
+            f"VIOLATION: {OUTPUT.relative_to(ROOT).as_posix()} does not match what the "
+            "documents render to; run python3 scripts/doc-audit.py and commit the result"
+        )
+
+    if "--check-generated" in argv:
+        # Freshness only. The gaps below are recorded debt with their own ratchet in
+        # scripts/check-doc-debt.py; folding them into this exit code would leave any
+        # caller that gates on it red on every commit.
+        if stale:
+            print(stale)
+        for line in findings:
+            print(line)
+        print(f"doc-audit: {passed}/{total} PASS; this mode's exit code is freshness only")
+        return 1 if stale else 0
 
     if "--check" in argv:
-        on_disk = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else None
-        if on_disk != document:
-            findings.append(
-                f"VIOLATION: {OUTPUT.relative_to(ROOT).as_posix()} does not match what the "
-                "documents render to; run python3 scripts/doc-audit.py and commit the result"
-            )
+        if stale:
+            findings.append(stale)
         for line in findings:
             print(line)
         print(f"doc-audit: {passed}/{total} PASS")

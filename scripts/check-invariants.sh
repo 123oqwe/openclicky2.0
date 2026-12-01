@@ -84,9 +84,14 @@ python3 scripts/check-tc-ids.py \
 python3 scripts/check-doc-debt.py \
   || bad "documentation debt changed: new debt appeared, a recorded entry went stale, or the record grew (scripts/check-doc-debt.py)"
 python3 scripts/ref-check.py >/dev/null || bad "broken cross-reference (section, ADR id or path)"
-if ! git diff --quiet -- docs/reviews/audit-output.md docs/reviews/standards/coverage.md; then
-  bad "a generated docs record has uncommitted changes; regenerate and commit it"
-fi
+# Freshness, not dirtiness. `git diff --quiet` only caught a record somebody had just
+# regenerated and not committed; a record that fell behind because a document was fixed
+# without a regenerate was clean, and it passed. Both modes below render in memory and
+# write nothing, so the gate cannot dirty the tree it is judging.
+python3 scripts/doc-audit.py --check-generated \
+  || bad "docs/reviews/audit-output.md is not what the docs render to; run python3 scripts/doc-audit.py and commit it (scripts/doc-audit.py)"
+python3 scripts/criteria-coverage.py --check-generated \
+  || bad "docs/reviews/standards/coverage.md is not what the docs render to; run python3 scripts/criteria-coverage.py and commit it (scripts/criteria-coverage.py)"
 
 note "== tds: matrix must match the real tests =="
 if ! python3 scripts/tds-evidence.py >/dev/null; then
