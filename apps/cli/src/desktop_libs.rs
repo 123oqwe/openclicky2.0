@@ -183,7 +183,11 @@ mod tests {
             Some("AArch64"),
             "ldconfig prints (libc6,AArch64) with a capital A, so a lowercase tag never matches and every library reads as missing on arm64"
         );
-        assert_eq!(abi_for("riscv64"), None, "an arch we cannot name matches any tag");
+        assert_eq!(
+            abi_for("riscv64"),
+            None,
+            "an arch we cannot name matches any tag"
+        );
     }
 
     #[test]
