@@ -1,29 +1,36 @@
-//! Whether this binary can load the desktop libraries it was built against.
+//! What the desktop window needs and the command does not, so `doctor` can name
+//! the apt package before `openclicky app` fails at the loader instead.
 //!
-//! On Linux the CLI and the window are one artifact (`README.md`), so the loader
-//! resolves libwebkit2gtk and libsoup before `openclicky --version` prints
-//! anything. #188 made the installer refuse a machine that is missing them and
-//! name the apt package. This is the half after that: a partial install gets past
-//! the installer and then fails at the loader, whose message names a soname and
-//! never the package that provides it. `openclicky doctor` says which one.
+//! One release carries two artifacts with two different dependency sets.
+//! `openclicky` (apps/cli) links the wayland client, `libxkbcommon` and ALSA
+//! through `openclicky-platform`, and it does not link WebKit at all. The desktop
+//! shell (apps/desktop) adds Tauri, and that is where webkit2gtk comes in.
+//!
+//! Only the shell's libraries are checked here. A machine missing a library the
+//! command links never reaches `main`: the loader exits first, so no code in this
+//! process can report it. What the command links is the precondition for this
+//! check running, not a thing it can find missing. That gap belongs to the
+//! installer, which runs before the binary does: `scripts/check-linux-deps.sh`.
+//!
+//! `libgtk-3` is not counted on its own. WebKitGTK 4.1 is the GTK3 build and its
+//! Debian package depends on `libgtk-3-0`, so it cannot be the one piece absent
+//! while webkit2gtk is present.
 
 use std::process::Command;
 
-/// A soname the desktop app links against, and the Debian package that provides it.
+/// A soname the desktop shell links against, and the Debian package providing it.
 pub(crate) type DesktopLib = (&'static str, &'static str);
 
-/// The pairs `scripts/check-linux-deps.sh` installs. That script stays the one
-/// list the installer and CI agree on; this is a copy, and the test below fails
-/// when the two drift apart.
+/// The shell-only half of the installer's list. The test below fails if the
+/// installer stops installing one of these, because then `doctor` would tell a
+/// user to install a package the install script leaves out.
 pub(crate) const DESKTOP_LIBS: &[DesktopLib] = &[
     ("libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0"),
     (
         "libjavascriptcoregtk-4.1.so.0",
         "libjavascriptcoregtk-4.1-0",
     ),
-    ("libgtk-3.so.0", "libgtk-3-0"),
     ("libsoup-3.0.so.0", "libsoup-3.0-0"),
-    ("libasound.so.2", "libasound2"),
 ];
 
 pub(crate) enum Loaded {
@@ -76,20 +83,70 @@ pub(crate) fn missing_in(cache: &str) -> Vec<DesktopLib> {
         .collect()
 }
 
+/// The ABI tag `ldconfig` prints for this machine, or `None` on an architecture
+/// whose tag I cannot name.
+///
+/// `ldconfig -p` lists every ABI it has a cache for, so a 64-bit host shows the
+/// i386 build of a library next to the native one. Matching the soname alone
+/// reads a library this binary cannot load as present, which turns a real failure
+/// into `doctor: ok`. Each entry carries the ABI in its tag: `(libc6)` is i386,
+/// `(libc6,x86-64)` is amd64. An entry counts only when its tag names this
+/// binary's ABI. An architecture I cannot name matches any tag, because a wrong
+/// guess here reds a healthy machine.
+fn native_abi() -> Option<&'static str> {
+    Some(match std::env::consts::ARCH {
+        "x86_64" => "x86-64",
+        "x86" => "",
+        "aarch64" => "aarch64",
+        _ => return None,
+    })
+}
+
+/// `(libc6,x86-64)` reads as `x86-64`, `(libc6)` as `""`, and anything that is
+/// not a `libc6` tag as `None`.
+fn abi_of(tag: &str) -> Option<&str> {
+    let inner = tag.strip_prefix("(libc6")?.strip_suffix(')')?;
+    Some(inner.strip_prefix(',').unwrap_or(""))
+}
+
 fn listed(cache: &str, soname: &str) -> bool {
-    cache.contains(&format!(" {soname} "))
+    let native = native_abi();
+    cache.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        if words.next() != Some(soname) {
+            return false;
+        }
+        match native {
+            Some(abi) => abi_of(words.next().unwrap_or_default()) == Some(abi),
+            None => true,
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A cache line in the shape `ldconfig -p` prints for this machine, so the
+    /// tests say what they mean on every architecture instead of on amd64 only.
+    fn native_tag() -> String {
+        match native_abi() {
+            Some("") => "(libc6)".to_string(),
+            Some(abi) => format!("(libc6,{abi})"),
+            None => "(libc6,x86-64)".to_string(),
+        }
+    }
+
     fn cache_without(skip: &[&str]) -> String {
         DESKTOP_LIBS
             .iter()
             .filter(|(soname, _)| !skip.contains(soname))
             .map(|(soname, _)| {
-                format!("    {soname} (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/{soname}\n")
+                format!(
+                    "    {soname} {} => /usr/lib/{}/{soname}\n",
+                    native_tag(),
+                    std::env::consts::ARCH
+                )
             })
             .collect()
     }
@@ -105,6 +162,24 @@ mod tests {
         assert!(
             missing_in(&cache_without(&[])).is_empty(),
             "a cache that lists everything must read as complete, or every Linux user is told to install"
+        );
+    }
+
+    #[test]
+    fn an_i386_cache_entry_does_not_count_as_installed() {
+        // On a 32-bit x86 host the i386 tag is this machine's own tag, so there is
+        // no foreign entry to build and nothing to assert.
+        if native_abi() == Some("") {
+            return;
+        }
+        let cache: String = DESKTOP_LIBS
+            .iter()
+            .map(|(soname, _)| format!("    {soname} (libc6) => /lib/i386-linux-gnu/{soname}\n"))
+            .collect();
+        assert_eq!(
+            missing_in(&cache),
+            DESKTOP_LIBS.to_vec(),
+            "the cache lists the i386 build of every soname, which a 64-bit loader cannot open"
         );
     }
 
@@ -125,9 +200,14 @@ mod tests {
             listed.len() >= 5,
             "the installer's package list was not found in check-linux-deps.sh, so this compared nothing: {listed:?}"
         );
-        assert_eq!(
-            listed, DESKTOP_LIBS,
-            "check-linux-deps.sh and DESKTOP_LIBS disagree about what the desktop app needs"
+        let omitted: Vec<DesktopLib> = DESKTOP_LIBS
+            .iter()
+            .filter(|pair| !listed.contains(pair))
+            .copied()
+            .collect();
+        assert!(
+            omitted.is_empty(),
+            "check-linux-deps.sh does not install what doctor tells the user to install: {omitted:?}"
         );
     }
 }

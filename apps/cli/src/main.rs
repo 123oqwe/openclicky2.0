@@ -415,10 +415,12 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
         desktop_libs::Loaded::Unknown => {
             println!("desktop libs: unknown, ldconfig did not run, so this cannot be checked")
         }
-        desktop_libs::Loaded::All => println!("desktop libs: ok"),
+        desktop_libs::Loaded::All => {
+            println!("desktop libs: ok, the window has every library it needs")
+        }
         desktop_libs::Loaded::Missing(libs) => {
             println!(
-                "desktop libs: {} of {} missing, and the binary needs them even for --version",
+                "desktop libs: {} of {} the desktop window needs are missing, so `openclicky app` cannot open one",
                 libs.len(),
                 desktop_libs::DESKTOP_LIBS.len()
             );
