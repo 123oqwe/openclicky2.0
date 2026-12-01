@@ -190,7 +190,11 @@ fn watch_routine_run(
                     let _ = openclicky_core::routines::mark_failed(&store, &routine, "任务失败");
                     return;
                 }
-                "done" | "cancelled" => return,
+                "done" => {
+                    let _ = openclicky_core::routines::mark_succeeded(&store, &routine);
+                    return;
+                }
+                "cancelled" => return,
                 // `waiting` is an approval wait and `paused` is a resumable one; both
                 // keep the routine's record untouched.
                 _ => {}

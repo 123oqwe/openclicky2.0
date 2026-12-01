@@ -172,10 +172,23 @@ pub fn mark_ran(
     let next = parse(&routine.schedule)
         .map(|s| next_run(&s, now))
         .unwrap_or_else(|_| now + Duration::days(1));
-    let mut row = routine.clone();
-    row.next_run_at = Some(next.with_timezone(&chrono::Utc));
-    row.run_count += 1;
-    store.upsert_routine(&row)
+    store.advance_routine(
+        &routine.id,
+        next.with_timezone(&chrono::Utc),
+        routine.run_count + 1,
+    )
+}
+
+/// A run that finished: the streak is over.
+///
+/// Not `mark_ran`. That one runs when the task is queued, and a queued routine that is
+/// still waiting for approval has not succeeded at anything yet. Clearing the streak
+/// there let a routine that failed twice reset itself by being scheduled again.
+pub fn mark_succeeded(
+    store: &crate::store::Store,
+    routine: &crate::store::RoutineRow,
+) -> Result<()> {
+    store.set_routine_failures(&routine.id, 0, routine.last_result.as_deref())
 }
 
 /// A run that failed counts towards the three-strike pause.
@@ -184,10 +197,7 @@ pub fn mark_failed(
     routine: &crate::store::RoutineRow,
     why: &str,
 ) -> Result<()> {
-    let mut row = routine.clone();
-    row.failures += 1;
-    row.last_result = Some(why.to_string());
-    store.upsert_routine(&row)
+    store.set_routine_failures(&routine.id, routine.failures + 1, Some(why))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -341,6 +351,62 @@ mod tests {
             stored[0].next_run_at,
             Some(at(2026, 12, 1, 9, 0).with_timezone(&chrono::Utc)),
             "the next slot is tomorrow's, not the one that just passed"
+        );
+    }
+
+    #[test]
+    fn only_a_finished_run_clears_the_failures_before_it() {
+        let now = at(2026, 11, 30, 10, 0);
+        let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+
+        mark_failed(&store, &row, "第一次").unwrap();
+        let after_one = store.routines().unwrap();
+        mark_failed(&store, &after_one[0], "第二次").unwrap();
+        let after_two = store.routines().unwrap();
+        assert_eq!(after_two[0].failures, 2);
+
+        // Queuing the next run must not clear the streak: a task waiting for approval
+        // has not succeeded at anything.
+        mark_ran(&store, &after_two[0], now).unwrap();
+        let after_enqueue = store.routines().unwrap();
+        assert_eq!(
+            after_enqueue[0].failures, 2,
+            "being scheduled again is not a success"
+        );
+
+        mark_succeeded(&store, &after_enqueue[0]).unwrap();
+        let after_success = store.routines().unwrap();
+        assert_eq!(
+            after_success[0].failures, 0,
+            "one finished run must clear the streak, or the pause counts failures that are not consecutive"
+        );
+        assert_eq!(
+            decide(&after_success[0], now, true, true, true),
+            RoutineDecision::Skip,
+            "and the routine must not be one bad minute from being paused"
+        );
+    }
+
+    #[test]
+    fn recording_an_outcome_does_not_rewind_the_schedule() {
+        // The row handed to mark_succeeded is the snapshot read before the run, so any
+        // whole-row write would restore the slot that run consumed and lose the count.
+        let now = at(2026, 11, 30, 10, 0);
+        let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+
+        mark_ran(&store, &row, now).unwrap();
+        let after_run = store.routines().unwrap();
+        mark_succeeded(&store, &row).unwrap();
+        let after_outcome = store.routines().unwrap();
+
+        assert_eq!(
+            after_outcome[0].next_run_at, after_run[0].next_run_at,
+            "reporting the outcome must not restore the slot the run consumed"
+        );
+        assert_eq!(after_outcome[0].run_count, 1, "the count survives too");
+        assert!(
+            due_now(&store, now, true, true, true).unwrap().is_empty(),
+            "and the routine is not due again on the next tick"
         );
     }
 
