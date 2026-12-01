@@ -307,7 +307,7 @@
 | `crates/platform/src/secrets.rs::file_problem` | 文件在但读不了时记录原因；可读的文件不记录 | `crates/platform/src/secrets.rs::a_damaged_file_says_why` |
 | `crates/platform/src/secrets.rs::note_file_problem` | 三种损坏情形各记一句，且不改 degraded | `crates/platform/src/secrets.rs::a_damaged_file_says_why` |
 | `is_durable` | 只剩内存时不得自称已保存 | `::a_store_that_cannot_persist_does_not_call_itself_durable` |
-| `allow_file_store` | 显式落盘后新进程仍读得到（文件即开关） | `::an_opted_in_store_is_still_opted_in_after_a_restart` |
+| `allow_file_store` | 显式落盘后新进程仍读得到；钥匙串本来就能存时落盘什么都不做 | `::an_opted_in_store_is_still_opted_in_after_a_restart`、`::opting_in_from_a_working_keychain_changes_nothing` |
 | `set-key` | 钥匙串拒写时报错退出，不打印 saved | 手工：`printf '"'"'k'"'"' \| openclicky --data-dir /tmp/x set-key` → exit 1 |
 | `set-key` | 错 key 报 `E_AUTH` 并带上 `provider @ base_url` | 手工：同上，`--remember-file` 指向真实端点 |
 

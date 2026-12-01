@@ -191,9 +191,11 @@ impl PlatformSecrets {
     }
 
     /// Start persisting to `secrets.enc`, carrying over anything already held in
-    /// memory so an opt-in does not lose a key the user just typed.
+    /// memory so an opt-in does not lose a key the user just typed. Only memory has
+    /// anywhere to opt in to: a keychain that keeps the key already persists it, and
+    /// switching away from it would strand every key it already holds.
     pub fn opt_in_file_store(&self) -> Result<()> {
-        if self.store().is_file() {
+        if !self.store().is_degraded() {
             return Ok(());
         }
         let pending = self.memory_snapshot();
@@ -611,6 +613,22 @@ mod tests {
         assert_eq!(
             reopened.get("provider/default").unwrap().unwrap().expose(),
             "sk-test"
+        );
+    }
+
+    #[test]
+    fn opting_in_from_a_working_keychain_changes_nothing() {
+        // Built with the private constructor, so no keychain call happens. A keychain
+        // that persists already keeps the key, and moving the read path to a file it
+        // never wrote would lose every key already in the keychain.
+        let dir = tempfile::tempdir().unwrap();
+        let store = PlatformSecrets::open(dir.path(), Store::Keychain);
+        store.opt_in_file_store().unwrap();
+        assert!(!dir.path().join("secrets.enc").exists());
+        assert_eq!(
+            store.store(),
+            Store::Keychain,
+            "a keychain that keeps the key is already durable"
         );
     }
 
