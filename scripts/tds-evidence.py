@@ -30,6 +30,10 @@ def source_branch():
 
 # code, requirement, cases, status, evidence (path::test or "-"), note
 ROWS = [
+ ("TC-OBS-001", "一轮问答写入四个延迟样本，均值可读", "TC-OBS-001", "已实现",
+  "crates/core/src/metrics.rs::a_turn_leaves_four_samples_and_a_mean", ""),
+ ("TC-OBS-002", "没有轮次的一天没有均值，而不是 0", "TC-OBS-002", "已实现",
+  "crates/core/src/metrics.rs::a_day_with_no_turns_has_no_mean_rather_than_zero", ""),
  ("TC-PRIV-001", "INV-1 不按键不采集", "TC-PRIV-001", "已实现",
   "crates/core/tests/security.rs::no_capture_without_a_gate", ""),
  ("TC-PRIV-002", "门禁只由用户动作开启", "TC-PRIV-002", "已实现",

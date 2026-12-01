@@ -1,0 +1,2 @@
+platform: any
+turn-latency-recorded|python3 scripts/break-one.py crates/core/src/voice.rs "            &day," "            &format!(\"{}-off\", day),"|cargo test -q -p openclicky-core --test e2e_ask a_turn_records
