@@ -30,6 +30,10 @@ def source_branch():
 
 # code, requirement, cases, status, evidence (path::test or "-"), note
 ROWS = [
+ ("TC-ROUTINE-001", "到点的例行任务只跑一次，跑完自动排下一次", "TC-ROUTINE-001", "已实现",
+  "crates/core/src/routines.rs::a_due_routine_fires_once_and_not_twice", ""),
+ ("TC-ROUTINE-002", "停用或连续失败三次的例行任务不会被触发", "TC-ROUTINE-002", "已实现",
+  "crates/core/src/routines.rs::a_disabled_or_exhausted_routine_never_becomes_due", ""),
  ("TC-OBS-001", "一轮问答写入四个延迟样本，均值可读", "TC-OBS-001", "已实现",
   "crates/core/src/metrics.rs::a_turn_leaves_four_samples_and_a_mean", ""),
  ("TC-OBS-002", "没有轮次的一天没有均值，而不是 0", "TC-OBS-002", "已实现",

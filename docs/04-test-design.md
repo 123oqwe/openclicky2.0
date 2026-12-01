@@ -36,10 +36,12 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 76 条：已实现 75、部分 0、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 78 条：已实现 77、部分 0、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
+| TC-ROUTINE-001 | 到点的例行任务只跑一次，跑完自动排下一次 | TC-ROUTINE-001 | **已实现** | `crates/core/src/routines.rs::a_due_routine_fires_once_and_not_twice` | — |
+| TC-ROUTINE-002 | 停用或连续失败三次的例行任务不会被触发 | TC-ROUTINE-002 | **已实现** | `crates/core/src/routines.rs::a_disabled_or_exhausted_routine_never_becomes_due` | — |
 | TC-OBS-001 | 一轮问答写入四个延迟样本，均值可读 | TC-OBS-001 | **已实现** | `crates/core/src/metrics.rs::a_turn_leaves_four_samples_and_a_mean` | — |
 | TC-OBS-002 | 没有轮次的一天没有均值，而不是 0 | TC-OBS-002 | **已实现** | `crates/core/src/metrics.rs::a_day_with_no_turns_has_no_mean_rather_than_zero` | — |
 | TC-PRIV-001 | INV-1 不按键不采集 | TC-PRIV-001 | **已实现** | `crates/core/tests/security.rs::no_capture_without_a_gate` | — |
