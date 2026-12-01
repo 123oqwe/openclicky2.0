@@ -200,12 +200,17 @@ mod teaching_tests {
     fn teaching_cards_exist_for_the_apps_in_the_table() {
         // walkthrough.rs used to say cards were never generated. They are; this keeps
         // the claim honest in both directions.
+        // Every branch of the matcher, not a sample: a regression in the FL Studio,
+        // spreadsheet or terminal arms would otherwise leave this check green.
         for app in [
             "Final Cut Pro",
             "DaVinci Resolve",
             "Blender",
             "Figma",
+            "FL Studio",
             "Photoshop",
+            "Microsoft Excel",
+            "iTerm2",
         ] {
             assert!(teaching_card(app).is_some(), "{app} lost its teaching card");
         }
