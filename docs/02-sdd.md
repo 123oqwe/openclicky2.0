@@ -297,7 +297,7 @@ pub const ANNOTATION_GRAMMAR: &str = include_str!("../assets/annotation_grammar.
 
 ```rust
 pub enum Tier { Fast, Deep }
-pub struct RouteInput<'a> { pub text: &'a str, pub has_screen: bool, pub is_task: bool, pub chars: usize }
+pub struct RouteInput<'a> { pub text: &'a str, pub has_screen: bool, pub is_task: bool, pub answer_is_shown: bool }
 pub fn route(input: RouteInput) -> Tier;   // 纯函数，表驱动
 ```
 
