@@ -94,6 +94,13 @@ fi
 if ! python3 scripts/criteria-coverage.py --check-generated; then
   bad "docs/reviews/standards/coverage.md is not what the docs render to; run python3 scripts/criteria-coverage.py and commit it (scripts/criteria-coverage.py)"
 fi
+# Freshness compares the render against the working tree, so a record that was
+# regenerated and left unstaged matches and passes. These two questions are
+# different and neither answers the other: a stale record is not dirty, and an
+# uncommitted one is not stale.
+if ! git diff --quiet -- docs/reviews/audit-output.md docs/reviews/standards/coverage.md; then
+  bad "a generated docs record has uncommitted changes; regenerate and commit it"
+fi
 
 note "== tds: matrix must match the real tests =="
 if ! python3 scripts/tds-evidence.py >/dev/null; then

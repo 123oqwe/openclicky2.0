@@ -232,9 +232,13 @@ def main(argv):
         )
     )
     document = "\n".join(parts)
-    on_disk = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else None
+    # Decoded only in the modes that compare. A plain run exists to repair whatever
+    # is on disk, so reading it first turns an unreadable record into an exception
+    # instead of an overwrite.
+    checking = "--check" in argv or "--check-generated" in argv
+    on_disk = OUTPUT.read_text(encoding="utf-8", errors="replace") if checking and OUTPUT.exists() else None
     stale = None
-    if on_disk != document:
+    if checking and on_disk != document:
         stale = (
             f"VIOLATION: {OUTPUT.relative_to(ROOT).as_posix()} does not match what the "
             "documents render to; run python3 scripts/doc-audit.py and commit the result"
