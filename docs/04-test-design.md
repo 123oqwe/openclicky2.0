@@ -40,8 +40,8 @@
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
-| TC-I18N-001 | 中文是默认语言，英文随时可用 | TC-I18N-001 | **已实现** | `crates/core/src/error.rs::chinese_is_the_default_language` | — |
-| TC-I18N-002 | 每条用户可见错误都真的被翻译过，不是中文的副本 | TC-I18N-002 | **已实现** | `crates/core/src/error.rs::every_message_is_written_in_both_languages` | — |
+| TC-I18N-001 | 中文是默认语言，英文由 OPENCLICKY_LANG 打开 | TC-I18N-001 | **已实现** | `crates/core/src/error.rs::chinese_is_the_default_language` | — |
+| TC-I18N-002 | 核心每条 Error 变体（含三种权限）的英文不是中文的副本 | TC-I18N-002 | **已实现** | `crates/core/src/error.rs::every_message_is_written_in_both_languages` | — |
 | TC-ROUTINE-001 | 到点的例行任务只跑一次，跑完自动排下一次 | TC-ROUTINE-001 | **已实现** | `crates/core/src/routines.rs::a_due_routine_fires_once_and_not_twice` | — |
 | TC-ROUTINE-002 | 停用或连续失败三次的例行任务不会被触发 | TC-ROUTINE-002 | **已实现** | `crates/core/src/routines.rs::a_disabled_or_exhausted_routine_never_becomes_due` | — |
 | TC-OBS-001 | 一轮问答写入四个延迟样本，均值可读 | TC-OBS-001 | **已实现** | `crates/core/src/metrics.rs::a_turn_leaves_four_samples_and_a_mean` | — |

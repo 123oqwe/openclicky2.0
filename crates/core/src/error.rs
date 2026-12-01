@@ -11,10 +11,19 @@ pub enum Permission {
 
 impl Permission {
     pub fn label(self) -> &'static str {
-        match self {
-            Permission::ScreenRecording => "屏幕录制",
-            Permission::Microphone => "麦克风",
-            Permission::Accessibility => "辅助功能",
+        self.label_in(Lang::Zh)
+    }
+
+    /// The name a person reads in a system-settings dialog. Reusing the Chinese label
+    /// inside an English sentence produced `The 麦克风 permission ...`.
+    pub fn label_in(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Permission::ScreenRecording, Lang::Zh) => "屏幕录制",
+            (Permission::Microphone, Lang::Zh) => "麦克风",
+            (Permission::Accessibility, Lang::Zh) => "辅助功能",
+            (Permission::ScreenRecording, Lang::En) => "screen recording",
+            (Permission::Microphone, Lang::En) => "microphone",
+            (Permission::Accessibility, Lang::En) => "accessibility",
         }
     }
 }
@@ -151,11 +160,11 @@ impl Error {
             }
             Error::NoPermission(p) if zh => format!(
                 "缺少「{}」权限。在系统设置里打开它，然后回到 OpenClicky。",
-                p.label()
+                p.label_in(lang)
             ),
             Error::NoPermission(p) => format!(
                 "The {} permission is missing. Turn it on in system settings, then come back to OpenClicky.",
-                p.label()
+                p.label_in(lang)
             ),
             Error::NoModel if zh => "没有可用的模型。打开设置 → 模型，选一个。".into(),
             Error::NoModel => "No model is available. Open settings, then models, and pick one.".into(),
@@ -206,7 +215,7 @@ impl Error {
 
 #[cfg(test)]
 mod lang_tests {
-    use super::{Error, Lang};
+    use super::{Error, Lang, Permission};
 
     fn every_variant() -> Vec<Error> {
         vec![
@@ -215,6 +224,9 @@ mod lang_tests {
             Error::AuthFailed,
             Error::RegionBlocked,
             Error::NoModel,
+            Error::NoPermission(Permission::Microphone),
+            Error::NoPermission(Permission::ScreenRecording),
+            Error::NoPermission(Permission::Accessibility),
             Error::RateLimited { retry_after: None },
             Error::Outage,
             Error::Timeout,
