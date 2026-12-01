@@ -1,0 +1,2 @@
+platform: any
+talk-binding-from-config|python3 scripts/break-one.py apps/desktop/src/main.rs "    talk_shortcut(&config.shortcuts.talk)" "    talk_shortcut(TALK_FALLBACK)"|cargo test -q -p openclicky-desktop shortcut_tests

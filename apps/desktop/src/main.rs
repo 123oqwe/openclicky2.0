@@ -766,6 +766,29 @@ fn tauri_binding(binding: &Binding) -> Option<String> {
     Some(parts.join("+"))
 }
 
+const TALK_FALLBACK: &str = "ctrl+alt+space";
+
+/// The shortcut to register for asking, and whether it is the fallback.
+///
+/// `config.shortcuts.talk` existed and was only ever validated: the registration site
+/// had `"ctrl+alt+space"` hardcoded, so editing the config changed nothing and a
+/// person switching from a product that holds Control+Option had no way to move the
+/// key closer to the mouse.
+/// What the config asks for. The registration site calls this, so a test can prove the
+/// answer follows the file rather than a constant someone typed at the call site.
+fn configured_talk_shortcut(config: &Config) -> (Option<Shortcut>, bool) {
+    talk_shortcut(&config.shortcuts.talk)
+}
+
+fn talk_shortcut(spec: &str) -> (Option<Shortcut>, bool) {
+    if let Some(text) = Binding::parse(spec).ok().as_ref().and_then(tauri_binding) {
+        if let Ok(shortcut) = text.parse::<Shortcut>() {
+            return (Some(shortcut), false);
+        }
+    }
+    (TALK_FALLBACK.parse::<Shortcut>().ok(), true)
+}
+
 const DICTATION_FALLBACK: &str = "ctrl+alt+d";
 
 /// The shortcut to register and whether it is the fallback. Never fails: an
@@ -999,7 +1022,16 @@ fn main() {
                     ShortcutState::Released => {}
                 })?;
 
-            let shortcut: Shortcut = "ctrl+alt+space".parse()?;
+            let (maybe_talk, talk_fell_back) = configured_talk_shortcut(&config.read().unwrap());
+            let talk_spec = config.read().unwrap().shortcuts.talk.clone();
+            let shortcut: Shortcut = maybe_talk
+                .ok_or_else(|| format!("no shortcut could be registered for {talk_spec}"))?;
+            if talk_fell_back {
+                let _ = app.emit(
+                    "error",
+                    format!("提问键 {talk_spec} 系统不认，已改用 {TALK_FALLBACK}。"),
+                );
+            }
             let release_engine = engine.clone();
             let handle = app.handle().clone();
             let recording = Arc::from(AtomicBool::default());
@@ -1383,6 +1415,45 @@ mod config_issue_tests {
 #[cfg(test)]
 mod shortcut_tests {
     use super::*;
+
+    #[test]
+    fn the_talk_binding_comes_from_the_config_file() {
+        let mut config = Config::default();
+        config.shortcuts.talk = "ctrl+alt+t".into();
+        let (shortcut, fell_back) = configured_talk_shortcut(&config);
+        assert!(!fell_back);
+        assert_eq!(
+            shortcut,
+            "ctrl+alt+t".parse::<Shortcut>().ok(),
+            "the registered key must be the one in the config, not a constant"
+        );
+    }
+
+    #[test]
+    fn an_expressible_talk_binding_is_registered_as_written() {
+        let (shortcut, fell_back) = talk_shortcut("ctrl+alt+t");
+        assert!(!fell_back, "a binding Tauri can express must not fall back");
+        assert!(shortcut.is_some());
+    }
+
+    #[test]
+    fn a_binding_tauri_cannot_express_falls_back_and_is_reported() {
+        // `fn` is not a modifier Tauri knows, and a keyless gesture cannot be expressed
+        // as a Shortcut at all. Both must leave the app running on the fallback and tell
+        // the person, not silently ignore the config.
+        for spec in ["fn+control", "control"] {
+            let (shortcut, fell_back) = talk_shortcut(spec);
+            assert!(fell_back, "{spec} should have fallen back");
+            assert!(shortcut.is_some(), "{spec} must still register something");
+        }
+    }
+
+    #[test]
+    fn junk_falls_back_rather_than_stopping_the_app() {
+        let (shortcut, fell_back) = talk_shortcut("not a shortcut at all");
+        assert!(fell_back);
+        assert!(shortcut.is_some());
+    }
 
     #[test]
     fn the_default_dictation_binding_falls_back_because_tauri_has_no_fn() {
