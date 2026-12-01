@@ -563,6 +563,20 @@ impl PermissionProbe for FakeProbe {
 #[derive(Default)]
 pub struct FakeCommands {
     pub calls: Mutex<Vec<String>>,
+    /// Queued results, consumed in order. Empty means "succeed with ok", which is what
+    /// most tests want; without a way to queue a failure, the shell tool's non-zero exit
+    /// path had no test at all, because the fake could not produce one.
+    pub scripted: Mutex<Vec<CommandOutput>>,
+}
+
+impl FakeCommands {
+    pub fn failing(status: i32, stderr: &str) -> CommandOutput {
+        CommandOutput {
+            status,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        }
+    }
 }
 
 impl FakeCommands {
@@ -577,6 +591,10 @@ impl CommandRunner for FakeCommands {
             .lock()
             .unwrap()
             .push(format!("{program} {}", args.join(" ")));
+        let mut queued = self.scripted.lock().unwrap();
+        if !queued.is_empty() {
+            return Ok(queued.remove(0));
+        }
         Ok(CommandOutput {
             status: 0,
             stdout: "ok".into(),
