@@ -298,7 +298,8 @@
 | `tauri_binding` | 双击手势不是全局快捷键；修饰键名翻译正确 | `::a_double_tap_gesture_is_not_a_global_shortcut`、`::modifiers_are_translated_to_the_names_tauri_parses` |
 | `install_dictation_shortcut` | 按住出字、松手收尾、预算耗尽停 ticker | spec-only（需真人按键与真麦克风） |
 | `reregister_dictation` | 保存后按新配置重注册，旧键解绑 | spec-only（需真人改配置后按键） |
-| `durable` | 文件存储持久；钥匙串拒写后不持久；两者组合的四种取值 | `crates/platform/src/secrets.rs::durability_is_decided_by_the_file_store_and_the_keychain` |
+| `plan` | 四格决策表：只有「Linux × 无钥匙串」走加密文件，且那一格不算降级 | `crates/platform/src/secrets.rs::the_plan_names_a_store_for_every_cell` |
+| `crates/platform/src/secrets.rs::store` | `Store::File` 时首次写入即建文件，重开仍读得到（Linux 不再靠文件存在与否 opt-in） | `crates/platform/src/secrets.rs::a_file_store_writes_on_the_first_set_and_a_reopen_reads_it` |
 | `apps/desktop/src/main.rs::post_json` | 测试替身：记录每次调用去的地址 | `apps/desktop/src/main.rs::a_saved_setting_reaches_the_next_call_without_a_restart` |
 | `apps/desktop/src/main.rs::next_line` | 测试替身：空流，本测试不涉及流式 | `apps/desktop/src/main.rs::a_saved_setting_reaches_the_next_call_without_a_restart` |
 | `apps/desktop/src/main.rs::get` | 测试替身：钥匙串总是答有 key | `apps/desktop/src/main.rs::a_saved_setting_reaches_the_next_call_without_a_restart` |

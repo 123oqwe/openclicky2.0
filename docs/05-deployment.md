@@ -30,7 +30,7 @@
 |---|---|---|---|
 | 配置 | `~/Library/Application Support/openclicky/config/config.toml` | `%APPDATA%\openclicky\config\config.toml` | `~/.config/openclicky/config/config.toml` |
 | 数据（DB/记忆/工作区/日志） | `~/Library/Application Support/openclicky/data/` | `%APPDATA%\openclicky\data\` | `~/.local/share/openclicky/data/` |
-| 密钥 | 系统钥匙串（service `openclicky`） | 凭据管理器 | 无钥匙串时：`data/secrets.enc`（AES-256-GCM，0600，`doctor` 会标注 degraded） |
+| 密钥 | 系统钥匙串（service `openclicky`） | 凭据管理器 | `data/secrets.enc` 即主库（AES-256-GCM，0600，混淆而非保护）；没有钥匙串也不算降级，`doctor` 写明当前用哪一个 |
 
 隔离运行（测试、多账户）：`openclicky --data-dir /tmp/oc2 doctor`。
 

@@ -29,6 +29,7 @@ use openclicky_platform::input::PlatformInjector;
 use openclicky_platform::paths::Paths;
 use openclicky_platform::permissions;
 use openclicky_platform::secrets::PlatformSecrets;
+use openclicky_platform::secrets::Store as SecretStore;
 use openclicky_platform::singleton::Singleton;
 use openclicky_platform::speech::SystemSpeech;
 
@@ -444,27 +445,32 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
         "api key: {}",
         if key.is_some() { "present" } else { "missing" }
     );
-    let fallback = app.paths.data_dir.join("secrets.enc");
-    if app.secrets.is_degraded() {
-        match app.secrets.degraded_reason() {
-            Some(why) => println!("key store: memory only — {why}"),
-            None => println!("key store: memory only — the system keychain refused it"),
+    match app.secrets.store() {
+        SecretStore::Keychain => println!("key store: system keychain"),
+        SecretStore::File => {
+            println!(
+                "key store: encrypted file (0600) — obfuscated, not protected: the file key comes from a salt stored beside it, and anything running as you can read it"
+            );
+            println!("           this keeps the key off the command line, not off the disk");
+            // A file that is there but unreadable is not "no key saved". Saying so is
+            // the difference between a user re-entering a key and a user wondering
+            // where it went.
+            if let Some(why) = app.secrets.file_problem() {
+                println!("           this file reads as empty: {why}");
+                println!("           move it aside and save the key again to start clean");
+            }
         }
-        println!("           the key is gone when the process exits, so set it again next launch");
-        println!("           to keep it on disk: openclicky set-key --remember-file");
-    } else if fallback.exists() {
-        println!(
-            "key store: encrypted file (0600) — the file key comes from a salt stored beside it"
-        );
-        println!("           this keeps the key off the command line, not off the disk");
-        // A file that is there but unreadable is not "no key saved". Saying so is the
-        // difference between a user re-entering a key and a user wondering where it went.
-        if let Some(why) = app.secrets.file_problem() {
-            println!("           this file reads as empty: {why}");
-            println!("           move it aside and save the key again to start clean");
+        SecretStore::Memory => {
+            let why = app
+                .secrets
+                .degraded_reason()
+                .unwrap_or_else(|| "no keychain backend answered".to_string());
+            println!("key store: memory only — {why}");
+            println!(
+                "           the key is gone when the process exits, so set it again next launch"
+            );
+            println!("           to keep it on disk: openclicky set-key --remember-file");
         }
-    } else {
-        println!("key store: system keychain");
     }
     let perms = permissions::probe();
     println!(

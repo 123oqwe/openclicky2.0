@@ -1,10 +1,14 @@
-//! Key storage: system keychain where available, process memory otherwise.
+//! Key storage: the system keychain where it answers, an encrypted file as the
+//! primary store on Linux, and process memory only when neither can keep a key.
 //!
-//! Linux has no keychain here and always runs degraded, so secrets stay in this
-//! process and disappear when it exits. Persisting them needs an explicit
-//! `opt_in_file_store`.
+//! Which one applies comes from a single table, `plan`, over the keychain's
+//! availability and the OS. No keyring backend is compiled in on Linux, so the
+//! encrypted file is the primary store there. `degraded` therefore means memory
+//! alone: an install whose secrets survive in a file is not degraded, and saying
+//! otherwise taught users to ignore the word. macOS and Windows use the system
+//! keychain and drop to memory when it refuses.
 //!
-//! The opt-in file is AES-256-GCM under a key derived from a random salt in its
+//! The file is AES-256-GCM under a key derived from a random salt in its
 //! own header. The salt is not a secret and it travels with the file, so the
 //! file is obfuscated, not protected: any process running as this user can read
 //! it, and a copied file decrypts on another machine. What the random salt does
@@ -13,7 +17,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -30,22 +33,98 @@ const NONCE_LEN: usize = 12;
 const HEADER_LEN: usize = 8 + SALT_LEN + NONCE_LEN;
 const KEY_LABEL: &[u8] = b"openclicky-secrets-file-v2";
 
-/// The whole durability rule, in one place and with no state to set up. A file
-/// store survives by definition. Otherwise survival depends on the keychain
-/// having accepted a write, which `degraded` records.
-fn durable(file_store: bool, degraded: bool) -> bool {
-    file_store || !degraded
+/// Whether the system keychain answered at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Availability {
+    /// The backend answered; it simply had no entry for the probe key. Only the
+    /// non-Linux probe builds it, so a Linux build never constructs it.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Usable,
+    /// The backend could not be asked, or failed to answer.
+    Unusable,
+}
+
+/// The OS the decision is made for. A value rather than `cfg!` so the table can be
+/// checked on whichever machine runs the tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Os {
+    Linux,
+    Mac,
+    Windows,
+}
+
+/// Where secrets live. Exactly one of the three at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Store {
+    Keychain,
+    File,
+    Memory,
+}
+
+impl Store {
+    /// The only store without persistence. A Linux install keeping its secrets in
+    /// the encrypted file is not degraded, and calling it that taught users to
+    /// ignore the warning that does mean something.
+    fn is_degraded(self) -> bool {
+        matches!(self, Self::Memory)
+    }
+
+    fn is_file(self) -> bool {
+        matches!(self, Self::File)
+    }
+}
+
+/// The whole rule, as four cells and no state to set up.
+fn plan(keychain: Availability, os: Os) -> Store {
+    match (os, keychain) {
+        (Os::Linux, Availability::Unusable) => Store::File,
+        (_, Availability::Usable) => Store::Keychain,
+        (_, Availability::Unusable) => Store::Memory,
+    }
+}
+
+/// A key nobody has saved, so the answer is about the backend rather than about the
+/// user's data. `NoEntry` is the success case: the backend answered. Asked once, in
+/// `new`, and the answer is kept in the store that `plan` chose.
+#[cfg(not(target_os = "linux"))]
+fn keychain_availability() -> (Availability, Option<String>) {
+    const PROBE_KEY: &str = "keystore-availability-probe";
+    match keyring::Entry::new("openclicky", PROBE_KEY).and_then(|entry| entry.get_password()) {
+        Ok(_) | Err(keyring::Error::NoEntry) => (Availability::Usable, None),
+        Err(e) => (Availability::Unusable, Some(e.to_string())),
+    }
+}
+
+/// `keyring` is scoped to the non-Linux targets in crates/platform/Cargo.toml, so
+/// there is nothing to ask here and the answer costs no probe. Enabling a Linux
+/// backend would delete this function and nothing else.
+#[cfg(target_os = "linux")]
+fn keychain_availability() -> (Availability, Option<String>) {
+    (
+        Availability::Unusable,
+        Some("the system keychain has no backend on this platform".to_string()),
+    )
+}
+
+fn os() -> Os {
+    if cfg!(target_os = "linux") {
+        Os::Linux
+    } else if cfg!(windows) {
+        Os::Windows
+    } else {
+        Os::Mac
+    }
 }
 
 pub struct PlatformSecrets {
-    /// The backend's own words for why the system keychain stopped being used.
+    /// The backend's own words for why the system keychain is not being used.
     /// Recorded so a refusal can be told apart from a locked keychain or a
     /// missing backend instead of collapsing into "will not persist".
     degraded_reason: Mutex<Option<String>>,
     fallback_path: PathBuf,
-    /// Set when the OS keychain is unavailable or failed a read-back.
-    degraded: AtomicBool,
-    file_store: AtomicBool,
+    /// Chosen once, at construction, from `plan`. Demoted to memory only when a
+    /// keychain write fails.
+    chosen: Mutex<Store>,
     /// Why the encrypted file could not be read, when it exists but is not a file
     /// this build understands. Separate from `degraded_reason`: a damaged file says
     /// nothing about the keychain, so it must not switch the keychain off.
@@ -55,34 +134,39 @@ pub struct PlatformSecrets {
 
 impl PlatformSecrets {
     pub fn new(data_dir: &Path) -> Self {
-        Self::open(data_dir, cfg!(target_os = "linux"))
+        let (availability, why) = keychain_availability();
+        let secrets = Self::open(data_dir, plan(availability, os()));
+        if let Some(why) = why {
+            secrets.note_keychain_problem(why);
+        }
+        secrets
     }
 
-    fn open(data_dir: &Path, degraded: bool) -> Self {
+    fn open(data_dir: &Path, store: Store) -> Self {
         std::fs::create_dir_all(data_dir).ok();
-        let fallback_path = data_dir.join("secrets.enc");
-        // The file's existence is the opt-in. Nothing creates it except an
-        // explicit request, and remembering the decision in a second place would
-        // let the two disagree.
-        let file_store = AtomicBool::new(fallback_path.exists());
         Self {
-            fallback_path,
-            // Off the keychain the file is only a fallback; degraded means there
-            // is no keychain at all, so nothing touches disk until opt-in.
-            degraded: AtomicBool::new(degraded),
+            fallback_path: data_dir.join("secrets.enc"),
+            chosen: Mutex::new(store),
             degraded_reason: Mutex::new(None),
-            file_store,
             file_problem: Mutex::new(None),
             memory: Mutex::new(HashMap::new()),
         }
     }
 
-    // Only the system-key-store branches above call this. Linux has no such
+    /// Kept apart from `give_up`: a probe that found no backend is not a failed
+    /// write, and the store it produces may well be the durable one.
+    fn note_keychain_problem(&self, why: String) {
+        if let Ok(mut slot) = self.degraded_reason.lock() {
+            slot.get_or_insert(why);
+        }
+    }
+
+    // Only the system-key-store branches call this. Linux has no such
     // branch, and a `#[cfg]` here is honest where an `#[allow(dead_code)]` would
     // hide the next function that really is unused.
     #[cfg(not(target_os = "linux"))]
     fn give_up(&self, why: String) {
-        self.degraded.store(true, Ordering::Relaxed);
+        self.set_store(Store::Memory);
         if let Ok(mut slot) = self.degraded_reason.lock() {
             slot.get_or_insert(why);
         }
@@ -92,26 +176,29 @@ impl PlatformSecrets {
         self.degraded_reason.lock().ok().and_then(|r| r.clone())
     }
 
-    pub fn is_degraded(&self) -> bool {
-        self.degraded.load(Ordering::Relaxed)
+    /// Which store this process actually ended up with.
+    pub fn store(&self) -> Store {
+        *self.chosen.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// True when secrets are memory-only and the caller could still opt in to
-    /// writing them to disk. The UI is expected to ask before that happens.
-    pub fn needs_opt_in(&self) -> bool {
-        self.is_degraded() && !self.file_store.load(Ordering::Relaxed)
+    fn set_store(&self, store: Store) {
+        *self.chosen.lock().unwrap_or_else(|e| e.into_inner()) = store;
+    }
+
+    /// True when there is no persistent store at all.
+    pub fn is_degraded(&self) -> bool {
+        self.store().is_degraded()
     }
 
     /// Start persisting to `secrets.enc`, carrying over anything already held in
     /// memory so an opt-in does not lose a key the user just typed.
     pub fn opt_in_file_store(&self) -> Result<()> {
-        if self.file_store.load(Ordering::Relaxed) {
+        if self.store().is_file() {
             return Ok(());
         }
         let pending = self.memory_snapshot();
-        // Write even when nothing is pending: the file's existence is what
-        // remembers the opt-in, so opting in before typing a key must still
-        // leave a marker behind.
+        // Write even when nothing is pending: the first write is what leaves the
+        // store behind, so opting in before typing a key must still touch disk.
         let mut items = self.read_store();
         for (key, value) in &pending {
             items.retain(|(k, _)| k != key);
@@ -119,7 +206,7 @@ impl PlatformSecrets {
         }
         self.write_store(&items)?;
         self.memory().clear();
-        self.file_store.store(true, Ordering::Relaxed);
+        self.set_store(Store::File);
         Ok(())
     }
 
@@ -277,7 +364,7 @@ mod keychain {
 impl Secrets for PlatformSecrets {
     fn get(&self, key: &str) -> Result<Option<SecretString>> {
         #[cfg(not(target_os = "linux"))]
-        if !self.is_degraded() {
+        if self.store() == Store::Keychain {
             match keychain::get(key) {
                 Ok(Some(v)) => return Ok(Some(SecretString::from(v))),
                 Ok(None) => {}
@@ -292,7 +379,7 @@ impl Secrets for PlatformSecrets {
                 String::from_utf8_lossy(bytes).to_string(),
             )));
         }
-        if self.file_store.load(Ordering::Relaxed) {
+        if self.store().is_file() {
             return Ok(self.file_get(key)?.map(SecretString::from));
         }
         Ok(None)
@@ -300,7 +387,7 @@ impl Secrets for PlatformSecrets {
 
     fn set(&self, key: &str, value: &SecretString) -> Result<()> {
         #[cfg(not(target_os = "linux"))]
-        if !self.is_degraded() {
+        if self.store() == Store::Keychain {
             // A successful write that cannot be read back is not a success.
             let wrote = keychain::set(key, value.expose());
             let read_back = keychain::get(key);
@@ -320,7 +407,7 @@ impl Secrets for PlatformSecrets {
             };
             self.give_up(why);
         }
-        if self.file_store.load(Ordering::Relaxed) {
+        if self.store().is_file() {
             return self.file_set(key, value.expose());
         }
         self.memory()
@@ -329,7 +416,7 @@ impl Secrets for PlatformSecrets {
     }
 
     fn is_durable(&self) -> bool {
-        durable(self.file_store.load(Ordering::Relaxed), self.is_degraded())
+        !self.store().is_degraded()
     }
 
     fn degraded_reason(&self) -> Option<String> {
@@ -342,11 +429,11 @@ impl Secrets for PlatformSecrets {
 
     fn delete(&self, key: &str) -> Result<()> {
         #[cfg(not(target_os = "linux"))]
-        if !self.is_degraded() {
+        if self.store() == Store::Keychain {
             let _ = keychain::delete(key);
         }
         self.memory().remove(key);
-        if self.file_store.load(Ordering::Relaxed) {
+        if self.store().is_file() {
             return self.file_delete(key);
         }
         Ok(())
@@ -437,7 +524,7 @@ mod tests {
 
     fn memory_only() -> (tempfile::TempDir, PlatformSecrets) {
         let dir = tempfile::tempdir().unwrap();
-        let store = PlatformSecrets::open(dir.path(), true);
+        let store = PlatformSecrets::open(dir.path(), Store::Memory);
         (dir, store)
     }
 
@@ -464,11 +551,11 @@ mod tests {
     }
 
     fn disk_store() -> (tempfile::TempDir, PlatformSecrets) {
-        // `true` means "no system key store". A test must never reach the login
-        // keychain: `set` would write into the developer's own, and macOS asks for a
-        // password for every rebuilt test binary.
+        // `Store::Memory` means "no system key store". A test must never reach the
+        // login keychain: `set` would write into the developer's own, and macOS asks
+        // for a password for every rebuilt test binary.
         let dir = tempfile::tempdir().unwrap();
-        let store = PlatformSecrets::open(dir.path(), true);
+        let store = PlatformSecrets::open(dir.path(), Store::Memory);
         store.opt_in_file_store().unwrap();
         (dir, store)
     }
@@ -479,10 +566,10 @@ mod tests {
         store
             .set("provider/default", &SecretString::from("sk-test"))
             .unwrap();
-        let restarted = PlatformSecrets::open(dir.path(), true);
+        let restarted = PlatformSecrets::open(dir.path(), Store::File);
         assert!(
             restarted.is_durable(),
-            "the file is the opt-in, so a new instance inherits the decision"
+            "a reopened store reads what the first instance wrote"
         );
         assert_eq!(
             restarted.get("provider/default").unwrap().unwrap().expose(),
@@ -491,19 +578,39 @@ mod tests {
     }
 
     #[test]
-    fn durability_is_decided_by_the_file_store_and_the_keychain() {
+    fn the_plan_names_a_store_for_every_cell() {
+        assert_eq!(plan(Availability::Usable, Os::Linux), Store::Keychain);
+        assert_eq!(plan(Availability::Unusable, Os::Linux), Store::File);
         assert!(
-            durable(true, true),
-            "a file store survives without a keychain"
+            !Store::File.is_degraded(),
+            "the encrypted file is a durable store, so a Linux install that uses it is not degraded"
         );
-        assert!(durable(true, false));
+        assert_eq!(plan(Availability::Usable, Os::Mac), Store::Keychain);
+        assert_eq!(plan(Availability::Unusable, Os::Mac), Store::Memory);
         assert!(
-            durable(false, false),
-            "an accepted keychain write survives this process"
+            Store::Memory.is_degraded(),
+            "memory dies with the process, so that is the only degraded cell"
         );
+        assert_eq!(plan(Availability::Unusable, Os::Windows), Store::Memory);
+    }
+
+    #[test]
+    fn a_file_store_writes_on_the_first_set_and_a_reopen_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PlatformSecrets::open(dir.path(), plan(Availability::Unusable, Os::Linux));
         assert!(
-            !durable(false, true),
-            "memory dies with the process, so nothing was stored"
+            !store.is_degraded(),
+            "the encrypted file is the durable store on Linux, not a degraded fallback"
+        );
+        store.set("provider/default", &"sk-test".into()).unwrap();
+        assert!(
+            dir.path().join("secrets.enc").exists(),
+            "the first write creates the store file, with no opt-in step"
+        );
+        let reopened = PlatformSecrets::open(dir.path(), plan(Availability::Unusable, Os::Linux));
+        assert_eq!(
+            reopened.get("provider/default").unwrap().unwrap().expose(),
+            "sk-test"
         );
     }
 
@@ -519,7 +626,6 @@ mod tests {
     fn a_degraded_store_keeps_secrets_in_memory_and_writes_no_file() {
         let (dir, store) = memory_only();
         assert!(store.is_degraded());
-        assert!(store.needs_opt_in());
         store.set("provider/api_key", &"sk-test".into()).unwrap();
         assert_eq!(
             store.get("provider/api_key").unwrap().unwrap().expose(),
@@ -536,7 +642,7 @@ mod tests {
         store.set("a", &"one".into()).unwrap();
         store.set("b", &"two".into()).unwrap();
         store.opt_in_file_store().unwrap();
-        assert!(!store.needs_opt_in());
+        assert!(!store.is_degraded());
 
         let path = dir.path().join("secrets.enc");
         assert!(path.exists(), "opt-in must create the store file");
@@ -547,7 +653,7 @@ mod tests {
             assert_eq!(mode, 0o600, "store file must be owner-only");
         }
 
-        let reopened = PlatformSecrets::open(dir.path(), true);
+        let reopened = PlatformSecrets::open(dir.path(), Store::Memory);
         reopened.opt_in_file_store().unwrap();
         assert_eq!(reopened.get("a").unwrap().unwrap().expose(), "one");
         assert_eq!(reopened.get("b").unwrap().unwrap().expose(), "two");

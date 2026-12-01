@@ -1,0 +1,1 @@
+the-file-store-is-where-a-write-lands|python3 scripts/break-one.py crates/platform/src/secrets.rs Self::File Self::Memory|cargo test -q -p openclicky-platform a_file_store_writes_on_the_first_set_and_a_reopen_reads_it
