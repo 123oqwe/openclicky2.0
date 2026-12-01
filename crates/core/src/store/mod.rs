@@ -676,6 +676,42 @@ impl Store {
         Ok(())
     }
 
+    /// Move a routine's slot without touching its failure streak.
+    ///
+    /// Targeted updates, not `upsert_routine` with a stale snapshot: a row read before
+    /// the run still carries the slot that run consumed, and writing it back made the
+    /// routine due again on the next tick.
+    pub fn advance_routine(
+        &self,
+        id: &str,
+        next_run_at: DateTime<Utc>,
+        run_count: i64,
+    ) -> Result<()> {
+        let conn = self.write_guard()?;
+        conn.execute(
+            "UPDATE routines SET next_run_at = ?1, run_count = ?2 WHERE id = ?3",
+            params![next_run_at.to_rfc3339(), run_count, id],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Record a run's outcome without touching its schedule.
+    pub fn set_routine_failures(
+        &self,
+        id: &str,
+        failures: i64,
+        last_result: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.write_guard()?;
+        conn.execute(
+            "UPDATE routines SET failures = ?1, last_result = ?2 WHERE id = ?3",
+            params![failures, last_result, id],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
     pub fn routines(&self) -> Result<Vec<RoutineRow>> {
         let conn = self.conn_guard()?;
         let mut stmt = conn
