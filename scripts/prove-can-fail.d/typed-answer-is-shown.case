@@ -1,0 +1,2 @@
+platform: any
+typed-answer-is-shown|python3 scripts/break-one.py crates/core/src/voice.rs "            answer_is_shown: true," "            answer_is_shown: false,"|cargo test -q -p openclicky-core --test e2e_ask a_typed_imperative_takes_the_deep_tier
