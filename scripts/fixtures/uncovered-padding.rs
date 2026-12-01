@@ -1,5 +1,10 @@
 /// Padding that nothing calls, used to prove the coverage floor notices untested code.
-pub fn uncovered_padding(input: usize) -> usize {
+///
+/// Private on purpose. A `pub fn` here also adds public surface, so
+/// scripts/check-new-tests.py refused the tree for a function that exists only to be
+/// uncovered, and the case reported a green check as already failing.
+#[allow(dead_code)]
+fn uncovered_padding(input: usize) -> usize {
     let step0 = input.wrapping_mul(1).wrapping_add(0);
     let step1 = input.wrapping_mul(2).wrapping_add(1);
     let step2 = input.wrapping_mul(3).wrapping_add(2);
