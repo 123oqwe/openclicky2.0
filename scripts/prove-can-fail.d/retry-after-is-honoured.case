@@ -1,0 +1,2 @@
+platform: any
+retry-after-is-honoured|python3 scripts/break-one.py crates/core/src/providers/mod.rs "        } if *secs > 0.0 => Some(std::time::Duration::from_secs_f64(secs.min(30.0)))," "        } if false => Some(std::time::Duration::from_secs_f64(secs.min(30.0))),"|cargo test -q -p openclicky-core --lib retry_tests
