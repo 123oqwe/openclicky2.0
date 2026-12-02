@@ -154,19 +154,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_speech_report_names_a_backend_or_a_package() {
+    fn the_speech_report_matches_what_this_platform_has() {
         let line = report();
         assert!(
             line.starts_with("speech: "),
             "doctor prints this verbatim: {line}"
         );
-        let names_something = ["say", "Speech", "spd-say", "espeak-ng"]
-            .iter()
-            .any(|n| line.contains(n));
-        assert!(
-            names_something,
-            "a line that names no backend and no package leaves the user with nothing to install: {line}"
-        );
+        // Naming *some* backend is not enough: an implementation that always said
+        // "spd-say" would pass a looser check on a Mac, where nothing of the sort is
+        // installed. The line has to agree with what the platform actually offers.
+        #[cfg(target_os = "macos")]
+        assert_eq!(line, "speech: say (built in)");
+        #[cfg(target_os = "windows")]
+        assert_eq!(line, "speech: System.Speech (built in)");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            match unix_backend(which("spd-say"), which("espeak-ng")) {
+                Some(program) => assert_eq!(line, format!("speech: {program}")),
+                None => assert!(
+                    line.contains("espeak-ng"),
+                    "with no backend installed the line has to name the package to install: {line}"
+                ),
+            }
+        }
     }
 
     #[test]

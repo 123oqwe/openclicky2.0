@@ -301,7 +301,7 @@
 | `install_dictation_shortcut` | 按住出字、松手收尾、预算耗尽停 ticker | spec-only（需真人按键与真麦克风） |
 | `reregister_dictation` | 保存后按新配置重注册，旧键解绑 | spec-only（需真人改配置后按键） |
 | `unix_backend` | 四个格子：spd-say 有/无 × espeak-ng 有/无，各自返回哪个程序；「都没有」返回 None 而不是默认挑一个 | `crates/platform/src/tts.rs::the_unix_backend_is_chosen_from_what_is_installed` |
-| `report` | `doctor` 那一行：后端名，或一个都没有时点名的 apt 包 | `crates/platform/src/tts.rs::the_speech_report_names_a_backend_or_a_package` |
+| `report` | `doctor` 那一行：后端名，或一个都没有时点名的 apt 包 | `crates/platform/src/tts.rs::the_speech_report_matches_what_this_platform_has` |
 | `store_arms` | 四个格子：有/无钥匙串 × 文件关/已开，各自返回什么 arm；纯函数，任何机器都能断言 | `crates/platform/src/secrets.rs::the_chain_is_the_keychain_then_the_file` |
 | `arms` | 当前链条按顺序，供诊断指名（不再从磁盘上有什么去猜） | `crates/platform/src/secrets.rs::the_chain_is_the_keychain_then_the_file`（顺序策略在此断言；getter 只是返回它） |
 | `crates/platform/src/secrets.rs::drop_keychain` | 第一个失败原因不被后来的覆盖（**退链本身未断言**：该测试从无钥匙串 arm 起手，`drop_keychain` 摘不掉任何 arm） | `crates/platform/src/secrets.rs::a_refusal_keeps_the_backends_own_words` |

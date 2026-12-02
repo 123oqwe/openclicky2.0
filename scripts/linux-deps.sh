@@ -12,12 +12,28 @@ SUDO=""
 
 mode="${1:-build}"
 
-${SUDO:+$SUDO }apt-get update
+# A mirror answering 404 for a package is not a transport error, so apt's own
+# Acquire::Retries does nothing for it: the install aborts and the job reddens for a
+# reason that has nothing to do with the code. Refreshing the indexes and trying the
+# whole sequence again is what a human does, and it is the only thing that clears a
+# stale index.
+apt_install() {
+    attempt=1
+    while [ "$attempt" -le 3 ]; do
+        if ${SUDO:+$SUDO }apt-get update && ${SUDO:+$SUDO }apt-get install -y "$@"; then
+            return 0
+        fi
+        echo "attempt $attempt failed; refreshing the index and trying again" >&2
+        attempt=$((attempt + 1))
+        sleep 5
+    done
+    return 1
+}
 
 case "$mode" in
   build)
     # A bare Debian 12 image has no compiler and no cc for rustc to link with.
-    ${SUDO:+$SUDO }apt-get install -y \
+    apt_install \
       build-essential \
       espeak-ng libasound2-dev libxcb1-dev libxrandr-dev libdbus-1-dev pkg-config \
       libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
@@ -27,7 +43,7 @@ case "$mode" in
   smoke)
     # A virtual display plus a session bus, because a WebKit GTK window exits
     # immediately without one.
-    ${SUDO:+$SUDO }apt-get install -y xvfb dbus-x11 libgl1-mesa-dri xdotool espeak-ng
+    apt_install xvfb dbus-x11 libgl1-mesa-dri xdotool espeak-ng
     ;;
   *)
     echo "usage: $0 [build|smoke]" >&2
