@@ -69,6 +69,9 @@ pub const KEYS: &[&str] = &[
     "you_said",
     "task_needs_tool",
     "plan_created",
+    "accessibility",
+    "screen_recording",
+    "microphone",
 ];
 
 pub fn label(key: &str, lang: Lang) -> &'static str {
@@ -200,6 +203,12 @@ pub fn label(key: &str, lang: Lang) -> &'static str {
         ("task_needs_tool", Lang::Zh) => "任务 {id} 要用 {tool}",
         ("task_needs_tool", Lang::En) => "Task {id} wants to use {tool}",
         ("plan_created", Lang::Zh) => "已生成标注计划 {plan}",
+        ("accessibility", Lang::Zh) => "辅助功能",
+        ("accessibility", Lang::En) => "accessibility",
+        ("screen_recording", Lang::Zh) => "屏幕录制",
+        ("screen_recording", Lang::En) => "screen recording",
+        ("microphone", Lang::Zh) => "麦克风",
+        ("microphone", Lang::En) => "microphone",
         ("plan_created", Lang::En) => "Pointer plan {plan} generated",
         (_, Lang::Zh) => "（缺少文案）",
         (_, Lang::En) => "(missing label)",
@@ -241,9 +250,13 @@ mod tests {
                 .collect()
         }
         for key in KEYS {
+            // Sorted, because `t()` substitutes by name: a translation may reorder them.
+            let mut zh = names(label(key, Lang::Zh));
+            let mut en = names(label(key, Lang::En));
+            zh.sort_unstable();
+            en.sort_unstable();
             assert_eq!(
-                names(label(key, Lang::Zh)),
-                names(label(key, Lang::En)),
+                zh, en,
                 "{key}: the two arms do not take the same placeholders"
             );
         }
