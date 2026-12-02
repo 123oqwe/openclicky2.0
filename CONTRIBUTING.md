@@ -63,18 +63,22 @@ Deleting one is caught, because the count falls below main's.
 
 ## Adding a public function
 
-`scripts/check-new-tests.py` compares against `docs/.surface-baseline` and demands a row in
-`docs/04-test-design.md` for two things:
+`scripts/check-new-tests.py` compares against `docs/.surface-baseline` and wants a row in
+`docs/04-test-design.md` for new public surface. Read the script rather than this page: it is
+short, and prose here has been wrong about its branches three times.
 
-- every new `pub fn`, and
-- every new method inside an `impl` or `trait`, whether or not it is `pub`.
+What bites either way: a public symbol without a row reddens three unrelated guards, because
+they use a public symbol as their break.
 
-A row satisfies it if it maps the function to a test file that exists and **calls** it, so a
-row is not literally required when an already-cited file calls the new function. That is the
-escape hatch, and it is why the check is not a matter of remembering to add a line.
+Its gaps, so you know when to add a row by hand:
 
-This is enforced, not advisory. A public symbol without coverage reddens three unrelated
-guards, because they use a public symbol as their break.
+```
+functions only a literal `pub fn` is matched, so `pub async fn` bypasses the check
+methods   inside an impl or trait the matcher sees `pub fn` and `async fn`; `unsafe`,
+          `const` and `pub(crate)` pass unnoticed
+calling   the escape hatch is a textual search for `name(`, so a comment or a string
+          mentioning it counts as a call
+```
 
 ## Generated files
 
@@ -105,7 +109,8 @@ session::classify(...)          Wayland or X11, from the variables a session exp
 ```
 
 `abi_for(arch)` in `apps/cli/src/desktop_libs.rs` is the fourth, and it is the one that covers
-arm64: it maps a target triple to the tag `ldconfig` prints, because a lowercase `aarch64`
+arm64: it maps an architecture name (`x86_64`, `x86`, `aarch64`) to the tag `ldconfig`
+prints, because a lowercase `aarch64`
 never matches the capital `AArch64` that appears in the cache.
 
 ## Commit messages
