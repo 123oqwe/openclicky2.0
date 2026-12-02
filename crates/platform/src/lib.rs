@@ -6,6 +6,7 @@ pub mod input;
 pub mod paths;
 pub mod permissions;
 pub mod secrets;
+pub mod session;
 pub mod singleton;
 pub mod speech;
 pub mod tts;
