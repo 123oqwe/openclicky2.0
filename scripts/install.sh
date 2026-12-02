@@ -282,7 +282,14 @@ DESKTOP
                 return 0
             fi
         else
-            say "  could not check the desktop libraries here; the window needs webkit2gtk, wayland and libasound"
+            # No checker to ask, so ask the binary itself: ldd names every library it
+            # cannot resolve, without starting it. Leaving the flag at 1 here meant a
+            # `curl … | sh` install ended by exec'ing something the loader refuses.
+            say "  could not check the desktop libraries from here; asking the binary instead"
+            if ldd "$PREFIX/openclicky-desktop" 2>/dev/null | grep -q 'not found'; then
+                desktop_launchable=0
+                say "  the window needs libraries this machine does not have; the CLI still works"
+            fi
         fi
         say "installed the desktop app at ${PREFIX}/openclicky-desktop"
     fi
