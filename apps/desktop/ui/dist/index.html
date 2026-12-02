@@ -49,15 +49,15 @@
   <section>
     <h1>OpenClicky</h1>
     <div class="muted"><span id="state" class="pill">…</span> <span id="meta"></span></div>
-    <div class="row"><button id="openSettings">设置</button></div>
+    <div class="row"><button id="openSettings" data-i18n="settings">设置</button></div>
 
     <!-- 配置有问题就列在这里，一条不吞。改好文件点重读即可，不用重启。 -->
     <div id="issues" class="card" hidden>
       <div class="head">
-        <strong>配置有问题</strong>
+        <strong data-i18n="config_broken">配置有问题</strong>
         <span class="row" style="gap:8px;margin:0">
-          <button id="fixPerm" hidden>打开辅助功能设置</button>
-          <button id="reloadConfig">重新读取配置</button>
+          <button id="fixPerm" hidden data-i18n="open_accessibility">打开辅助功能设置</button>
+          <button id="reloadConfig" data-i18n="reload_config">重新读取配置</button>
         </span>
       </div>
       <ul id="issueItems"></ul>
@@ -66,41 +66,41 @@
 
     <!-- 首跑向导：没有 key、没有模型、或系统权限缺失时出现 -->
     <div id="onboard" class="card" hidden>
-      <h2 style="margin-top:0">三步开始</h2>
+      <h2 style="margin-top:0" data-i18n="start_here">三步开始</h2>
       <div class="muted">1. 粘贴你自己的 API key（只存在这台电脑的系统钥匙串里）</div>
       <div class="row"><input id="key" type="password" placeholder="sk-…" autocomplete="off" /></div>
       <div class="row"><input id="baseUrl" type="text" placeholder="服务地址，留空用官方地址" autocomplete="off" /></div>
       <div class="row"><span class="muted" id="targetNow"></span></div>
       <div class="row">
-        <button id="fetch">拉取模型</button>
+        <button id="fetch" data-i18n="fetch_models">拉取模型</button>
         <span class="muted" id="fetchMsg"></span>
       </div>
-      <div class="row"><select id="models" disabled><option>先拉取模型</option></select></div>
-      <div class="row"><button id="save" disabled>保存并开始</button></div>
+      <div class="row"><select id="models" disabled><option data-i18n="fetch_first">先拉取模型</option></select></div>
+      <div class="row"><button id="save" disabled data-i18n="save_and_start">保存并开始</button></div>
 
       <div id="permStep" hidden>
         <h2>3. 打开这三项系统权限</h2>
-        <div class="muted">缺哪项就点哪项；改完回到这里会自动刷新。</div>
+        <div class="muted" data-i18n="permissions_hint">缺哪项就点哪项；改完回到这里会自动刷新。</div>
         <div id="perms"></div>
         <div id="permGuide" class="muted"></div>
-        <div class="row"><button id="recheckPerm">重新检查</button></div>
+        <div class="row"><button id="recheckPerm" data-i18n="recheck">重新检查</button></div>
       </div>
     </div>
 
     <div id="chat">
       <div class="row">
         <input id="q" placeholder="问点什么，或按住 Ctrl+Alt+Space 说话" />
-        <button id="send">发送</button>
-        <button id="stop" title="停止">停止</button>
+        <button id="send" data-i18n="send">发送</button>
+        <button id="stop" title="停止" data-i18n="stop">停止</button>
       </div>
-      <div class="card"><div class="muted">回答</div><pre id="answer">—</pre></div>
+      <div class="card"><div class="muted" data-i18n="answer">回答</div><pre id="answer">—</pre></div>
       <div class="subtitle" id="subtitle"></div>
       <div class="card" id="annotations" hidden>
-        <div class="muted">标注计划</div>
+        <div class="muted" data-i18n="plan">标注计划</div>
         <div id="planItems"></div>
       </div>
-      <div class="row"><button id="selftest">抓屏自检</button></div>
-      <div class="card"><div class="muted">用量</div><pre id="usage">—</pre></div>
+      <div class="row"><button id="selftest" data-i18n="selftest">抓屏自检</button></div>
+      <div class="card"><div class="muted" data-i18n="usage">用量</div><pre id="usage">—</pre></div>
       <div id="approvals"></div>
       <div id="notices"></div>
     </div>
@@ -108,14 +108,14 @@
   </section>
 
   <section>
-    <h1>任务</h1>
-    <div class="muted">说一件事，或在这里写下来；需要你同意时会出现按钮</div>
+    <h1 data-i18n="tasks">任务</h1>
+    <div class="muted" data-i18n="placeholder">说一件事，或在这里写下来；需要你同意时会出现按钮</div>
     <div class="row">
       <input id="goal" placeholder="例如：把桌面上的三张截图整理成一个清单" />
-      <button id="create">交办</button>
+      <button id="create" data-i18n="dispatch">交办</button>
     </div>
     <div id="tasks"></div>
-    <div class="empty" id="tasksEmpty">还没有任务</div>
+    <div class="empty" id="tasksEmpty" data-i18n="no_tasks">还没有任务</div>
   </section>
 
   <script type="module" src="app.js"></script>

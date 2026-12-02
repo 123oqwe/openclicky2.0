@@ -36,10 +36,12 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 82 条：已实现 81、部分 0、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 84 条：已实现 83、部分 0、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
+| TC-UI-101 | 界面标签两种语言都有，且英文不是中文的副本 | TC-UI-101 | **已实现** | `crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ` | — |
+| TC-UI-102 | 表里每一条 key 都在，长度与 KEYS 一致 | TC-UI-102 | **已实现** | `crates/core/src/ui.rs::the_table_is_the_keys_the_window_asks_for` | — |
 | TC-AUDIO-001 | 上限是一个按帧计的单一数字，回调与 clip 都用它 | TC-AUDIO-001 | **已实现** | `crates/core/src/ports.rs::the_ceiling_is_two_minutes_of_frames_not_samples` | — |
 | TC-AUDIO-002 | 采样率为零不算除零，也不触发上限 | TC-AUDIO-002 | **已实现** | `crates/core/src/ports.rs::a_zero_rate_has_no_frames_rather_than_dividing_by_zero` | — |
 | TC-I18N-001 | 中文是默认语言，英文由 OPENCLICKY_LANG 开关打开（解析与读取都有用例） | TC-I18N-001 | **已实现** | `crates/core/src/error.rs::chinese_is_the_default_language` | — |
