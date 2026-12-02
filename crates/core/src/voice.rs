@@ -454,18 +454,17 @@ impl VoiceEngine {
                 });
                 // A fallback answer was not dictated, so it must never be
                 // typed. Copying is the whole point of the fallback.
-                match self.deps.injector.copy(&spoken) {
-                    Ok(InjectOutcome::CopiedOnly { replaced: true }) => {
-                        // The answer has to be somewhere, and the clipboard is the only
-                        // place it can go. Replacing a screenshot or a copied file is
-                        // still a loss, and staying quiet about it is the part worth
-                        // fixing here: the person can copy it again if they know.
-                        self.deps.emit(AppEvent::Notice {
-                            code: "E_CLIPBOARD_REPLACED".into(),
-                            message: "答案已复制到剪贴板，剪贴板里原来的内容被替换了。".into(),
-                        });
-                    }
-                    _ => {}
+                if let Ok(InjectOutcome::CopiedOnly { replaced: true }) =
+                    self.deps.injector.copy(&spoken)
+                {
+                    // The answer has to be somewhere, and the clipboard is the only place
+                    // it can go. Replacing a screenshot or a copied file is still a loss,
+                    // and staying quiet about it is the part worth fixing here: the person
+                    // can copy it again if they know.
+                    self.deps.emit(AppEvent::Notice {
+                        code: "E_CLIPBOARD_REPLACED".into(),
+                        message: "答案已复制到剪贴板，剪贴板里原来的内容被替换了。".into(),
+                    });
                 }
             }
         }
