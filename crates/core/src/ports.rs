@@ -241,7 +241,7 @@ pub struct AudioClip {
 pub const MAX_RECORDING_MS: u64 = 120_000;
 
 /// True when `have` samples at `rate` channels already reach the ceiling.
-pub(crate) fn at_recording_limit(have: usize, sample_rate: u32, channels: u16) -> bool {
+pub fn at_recording_limit(have: usize, sample_rate: u32, channels: u16) -> bool {
     if sample_rate == 0 || channels == 0 {
         return false;
     }
