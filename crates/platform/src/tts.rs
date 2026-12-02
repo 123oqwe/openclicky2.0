@@ -36,10 +36,8 @@ pub fn report() -> String {
     {
         match unix_backend(which("spd-say"), which("espeak-ng")) {
             Some(program) => format!("speech: {program}"),
-            None => {
-                "speech: none, so nothing is read aloud -- sudo apt-get install espeak-ng"
-                    .to_string()
-            }
+            None => "speech: none, so nothing is read aloud -- sudo apt-get install espeak-ng"
+                .to_string(),
         }
     }
 }
@@ -158,7 +156,10 @@ mod tests {
     #[test]
     fn the_speech_report_names_a_backend_or_a_package() {
         let line = report();
-        assert!(line.starts_with("speech: "), "doctor prints this verbatim: {line}");
+        assert!(
+            line.starts_with("speech: "),
+            "doctor prints this verbatim: {line}"
+        );
         let names_something = ["say", "Speech", "spd-say", "espeak-ng"]
             .iter()
             .any(|n| line.contains(n));
@@ -170,7 +171,11 @@ mod tests {
 
     #[test]
     fn the_unix_backend_is_chosen_from_what_is_installed() {
-        assert_eq!(unix_backend(true, true), Some("spd-say"), "spd-say wins when both exist");
+        assert_eq!(
+            unix_backend(true, true),
+            Some("spd-say"),
+            "spd-say wins when both exist"
+        );
         assert_eq!(unix_backend(true, false), Some("spd-say"));
         assert_eq!(unix_backend(false, true), Some("espeak-ng"));
         assert_eq!(
