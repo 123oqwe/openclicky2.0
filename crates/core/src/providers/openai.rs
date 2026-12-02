@@ -146,6 +146,7 @@ impl ChatProvider for OpenAi {
         )?;
         let mut text = String::new();
         let mut usage = Spend::default();
+        let mut saw_event = false;
         while let Some(line) = stream.next_line()? {
             if stop() {
                 return Err(Error::Cancelled);
@@ -156,6 +157,7 @@ impl ChatProvider for OpenAi {
             }
             let payload = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
             if payload == "[DONE]" {
+                saw_event = true;
                 break;
             }
             if !payload.starts_with('{') {
@@ -163,6 +165,7 @@ impl ChatProvider for OpenAi {
             }
             let v: Value =
                 serde_json::from_str(payload).map_err(|e| Error::Protocol(e.to_string()))?;
+            saw_event = true;
             if let Some(d) = v["choices"][0]["delta"]["content"].as_str() {
                 text.push_str(d);
                 on_delta(d);
@@ -171,6 +174,15 @@ impl ChatProvider for OpenAi {
                 usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(0) as u32;
                 usage.output_tokens = u["completion_tokens"].as_u64().unwrap_or(0) as u32;
             }
+        }
+        // An SSE stream always carries at least one event. Nothing at all means the
+        // response was not a stream: a redirect page, an HTML error page, a wrong base
+        // URL. Reporting that as an empty answer is how a broken endpoint looked like a
+        // silent model.
+        if !saw_event {
+            return Err(Error::Protocol(
+                "the stream carried no events, so it was not an answer".into(),
+            ));
         }
         Ok(ChatResponse {
             text,

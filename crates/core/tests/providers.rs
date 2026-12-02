@@ -131,6 +131,29 @@ fn openai_parses_text_tools_and_usage() {
 }
 
 #[test]
+fn a_stream_that_delivers_no_events_is_not_an_answer() {
+    // A redirect or an HTML error page arrives as lines that are not SSE and not JSON.
+    // The loop skipped every one of them, so the turn ended with an empty answer and no
+    // error at all.
+    let p = openai::OpenAi::new(
+        FakeHttp::sse(vec![
+            "<html><head><title>302 Found</title></head>",
+            "<body>moved</body></html>",
+        ]),
+        cfg(ProviderKind::Openai),
+        key(),
+    );
+    let err = p
+        .complete_stream(
+            &ChatRequest::simple("gpt-5", "s", "hi"),
+            &mut |_| {},
+            &|| false,
+        )
+        .expect_err("a stream with no events is not an answer");
+    assert_eq!(err.code(), "E_PROTOCOL", "{}", err.user_message());
+}
+
+#[test]
 fn a_redirect_is_not_an_answer() {
     // A 3xx used to fall through every `if status >= 400` guard: the body is a redirect
     // page, the parse finds no text, and the person gets neither an answer nor an error.
