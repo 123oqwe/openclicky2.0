@@ -122,7 +122,9 @@ pub fn label(key: &str, lang: Lang) -> &'static str {
         ("no_tasks", Lang::Zh) => "还没有任务",
         ("no_tasks", Lang::En) => "No tasks yet",
         ("approval_hint", Lang::Zh) => "要动你的文件或对外发东西，需要你点头",
-        ("approval_hint", Lang::En) => "This touches your files or sends something out, so it needs your approval",
+        ("approval_hint", Lang::En) => {
+            "This touches your files or sends something out, so it needs your approval"
+        }
         ("tool_risk", Lang::Zh) => "工具 {tool} · 风险 {risk}",
         ("tool_risk", Lang::En) => "Tool {tool} · risk {risk}",
         ("undoable", Lang::Zh) => "这一步可以撤销",
