@@ -184,15 +184,22 @@ require_runnable() {
     printf '%s' "$out"
 }
 
+# Set to 0 when the desktop shell was unpacked but its libraries are missing, so the
+# installer does not end by exec'ing something the loader will refuse.
+desktop_launchable=1
+
 install_desktop() {
     local base pattern name
     base="$(release_base)"
 
     case "$os" in
         macos) pattern='^OpenClicky\.app\.zip$' ;;
-        # The tarball first: an AppImage needs /dev/fuse, and a machine without it
-        # gets exit 127 after a successful-looking download. `#173`.
-        linux) pattern='^OpenClicky_.*_amd64\.tar\.gz$' ;;
+        # The .deb, not an AppImage and not a tarball: an AppImage needs /dev/fuse,
+        # and a machine without it gets exit 127 after a successful-looking download
+        # (#173), while the tarball this used to look for was never in the release
+        # assets at all, so every Linux install silently got the CLI and no window
+        # (#226). The .deb is built, published and installed by CI already.
+        linux) pattern='_amd64\.deb$' ;;
         *) return 0 ;;
     esac
 
@@ -229,13 +236,26 @@ install_desktop() {
         fi
         say "installed the desktop app at ${mac_app}"
     else
-        tar -xzf "$tmp/${name}" -C "$tmp"
-        if [ ! -f "$tmp/openclicky-desktop" ]; then
+        # dpkg-deb -x needs no root and no dpkg database: it unpacks the archive into
+        # a directory, which is all this needs.
+        command -v dpkg-deb >/dev/null 2>&1 || {
+            say "  dpkg-deb is required to unpack ${name}; the CLI still works"
+            rm -rf "$tmp"
+            return 0
+        }
+        dpkg-deb -x "$tmp/${name}" "$tmp/root" || {
+            say "  could not unpack ${name}; the CLI still works"
+            rm -rf "$tmp"
+            return 0
+        }
+        local binary
+        binary="$(find "$tmp/root" -type f -name openclicky-desktop | head -1)"
+        if [ -z "$binary" ]; then
             say "  ${name} did not contain openclicky-desktop; the CLI still works"
             rm -rf "$tmp"
             return 0
         fi
-        cp "$tmp/openclicky-desktop" "$PREFIX/openclicky-desktop"
+        cp "$binary" "$PREFIX/openclicky-desktop"
         chmod +x "$PREFIX/openclicky-desktop"
         mkdir -p "$(dirname "$desktop_entry")"
         cat >"$desktop_entry" <<DESKTOP
@@ -248,6 +268,10 @@ Terminal=false
 Categories=Utility;
 DESKTOP
         bash "$(dirname "$0")/check-linux-deps.sh" || {
+            # Installed, but the loader will refuse it. Keep the CLI usable and skip
+            # the automatic start: an exec that dies on a missing library turns a
+            # successful install into a failed command.
+            desktop_launchable=0
             say "  installed ${PREFIX}/openclicky-desktop, but it will not start until the packages above are installed"
             return 0
         }
@@ -289,6 +313,10 @@ launch() {
             ;;
         linux)
             [ -x "$PREFIX/openclicky-desktop" ] || return 0
+            [ "$desktop_launchable" = "1" ] || {
+                say "not starting the window: its libraries are missing. Install them and run: $PREFIX/openclicky-desktop"
+                return 0
+            }
             say "starting OpenClicky"
             exec "$PREFIX/openclicky-desktop"
             ;;
