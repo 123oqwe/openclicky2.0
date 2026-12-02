@@ -237,7 +237,7 @@ mod tests {
     fn both_arms_carry_the_same_placeholders() {
         fn names(text: &str) -> Vec<&str> {
             text.match_indices('{')
-                .filter_map(|(i, _)| text[i + 1..].split('}').next().map(|n| n))
+                .filter_map(|(i, _)| text[i + 1..].split('}').next())
                 .collect()
         }
         for key in KEYS {
