@@ -67,11 +67,20 @@ Deleting one is caught, because the count falls below main's.
 `docs/04-test-design.md` for two things:
 
 - every new `pub fn`, and
-- every new method inside an `impl` or `trait`, whether or not it is `pub`.
+- every new method inside an `impl` or `trait`, whether or not it is `pub` — as far as the
+  matcher recognises the declaration. It reads a leading list of modifiers, so `async fn`
+  and `const fn` are seen; `unsafe fn` and `pub(crate) fn` are not, and a method declared
+  that way slips past the check.
 
-A row satisfies it if it maps the function to a test file that exists and **calls** it, so a
-row is not literally required when an already-cited file calls the new function. That is the
-escape hatch, and it is why the check is not a matter of remembering to add a line.
+A row maps the function to a test file. The check then asks two different things depending on
+the shape of that path:
+
+```
+path::test_name    the file exists and contains `fn test_name`
+                    — it does not verify that the test calls the function
+a file that calls  any file already cited by the matrix calls the function
+                    — this is the escape hatch, and it is why a row is not always needed
+```
 
 This is enforced, not advisory. A public symbol without coverage reddens three unrelated
 guards, because they use a public symbol as their break.
@@ -105,7 +114,8 @@ session::classify(...)          Wayland or X11, from the variables a session exp
 ```
 
 `abi_for(arch)` in `apps/cli/src/desktop_libs.rs` is the fourth, and it is the one that covers
-arm64: it maps a target triple to the tag `ldconfig` prints, because a lowercase `aarch64`
+arm64: it maps an architecture name (`x86_64`, `x86`, `aarch64`) to the tag `ldconfig`
+prints, because a lowercase `aarch64`
 never matches the capital `AArch64` that appears in the cache.
 
 ## Commit messages
