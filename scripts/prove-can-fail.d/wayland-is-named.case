@@ -1,2 +1,2 @@
 platform: any
-wayland-is-named|python3 scripts/break-one.py crates/platform/src/session.rs "wayland-0" "x11-0"|cargo test -q -p openclicky-platform the_session_is_read_from_what_the_session_exports
+wayland-is-named|python3 scripts/break-one.py crates/platform/src/session.rs "= true;" "= false;"|cargo test -q -p openclicky-platform the_session_is_read_from_what_the_session_exports

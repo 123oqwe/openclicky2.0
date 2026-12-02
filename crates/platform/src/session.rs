@@ -16,6 +16,11 @@ pub enum Session {
     Unknown,
 }
 
+/// An XWayland session exports both `WAYLAND_DISPLAY` and `DISPLAY` and still
+/// cannot inject, so the Wayland variable has to win. Named rather than written
+/// inline so the guard can turn it off and watch the rule break.
+const WAYLAND_DISPLAY_WINS: bool = true;
+
 /// The rule, from the variables the session exports. `XDG_SESSION_TYPE` is the
 /// direct answer when a session sets it; `WAYLAND_DISPLAY` and `DISPLAY` are what
 /// the client libraries read, so they are the fallback when it does not.
@@ -33,7 +38,7 @@ pub fn classify(
             return Session::X11;
         }
     }
-    if wayland_display.is_some_and(|v| !v.trim().is_empty()) {
+    if WAYLAND_DISPLAY_WINS && wayland_display.is_some_and(|v| !v.trim().is_empty()) {
         return Session::Wayland;
     }
     if display.is_some_and(|v| !v.trim().is_empty()) {
