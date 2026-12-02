@@ -30,7 +30,7 @@ def source_branch():
 
 # code, requirement, cases, status, evidence (path::test or "-"), note
 ROWS = [
- ("TC-AUDIO-001", "一次录音有上限，按帧而非样本计", "TC-AUDIO-001", "已实现",
+ ("TC-AUDIO-001", "上限是一个按帧计的单一数字，回调与 clip 都用它", "TC-AUDIO-001", "已实现",
   "crates/core/src/ports.rs::the_ceiling_is_two_minutes_of_frames_not_samples", ""),
  ("TC-AUDIO-002", "采样率为零不算除零，也不触发上限", "TC-AUDIO-002", "已实现",
   "crates/core/src/ports.rs::a_zero_rate_is_not_a_division_by_zero", ""),

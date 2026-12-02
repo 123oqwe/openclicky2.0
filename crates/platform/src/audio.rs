@@ -37,10 +37,10 @@ impl CpalAudio {
         // Cut at the ceiling here as well as in the engine: a request that carries an hour
         // of audio is rejected outright by every provider, and the person loses the turn
         // instead of the tail of it.
-        let truncated =
-            openclicky_core::ports::at_recording_limit(mono.len(), inner.sample_rate, 1);
-        let max_frames =
-            (openclicky_core::ports::MAX_RECORDING_MS * inner.sample_rate as u64 / 1000) as usize;
+        let max_frames = openclicky_core::ports::max_recording_frames(inner.sample_rate);
+        // Beyond the ceiling, not at it: a clip that stopped exactly on the limit holds
+        // everything it was allowed to hold.
+        let truncated = mono.len() > max_frames;
         let mono: Vec<f32> = if truncated {
             mono[..max_frames].to_vec()
         } else {
@@ -93,7 +93,9 @@ impl AudioSource for CpalAudio {
                 stream_config,
                 move |data: &[f32], _| {
                     let mut buf = write.lock().unwrap();
-                    if openclicky_core::ports::at_recording_limit(buf.len(), rate, channels) {
+                    if buf.len() / channels.max(1) as usize
+                        >= openclicky_core::ports::max_recording_frames(rate)
+                    {
                         return;
                     }
                     buf.extend_from_slice(data);
@@ -105,7 +107,9 @@ impl AudioSource for CpalAudio {
                 stream_config,
                 move |data: &[i16], _| {
                     let mut b = write.lock().unwrap();
-                    if openclicky_core::ports::at_recording_limit(b.len(), rate, channels) {
+                    if b.len() / channels.max(1) as usize
+                        >= openclicky_core::ports::max_recording_frames(rate)
+                    {
                         return;
                     }
                     b.extend(data.iter().map(|s| *s as f32 / 32768.0));
@@ -117,7 +121,9 @@ impl AudioSource for CpalAudio {
                 stream_config,
                 move |data: &[u16], _| {
                     let mut b = write.lock().unwrap();
-                    if openclicky_core::ports::at_recording_limit(b.len(), rate, channels) {
+                    if b.len() / channels.max(1) as usize
+                        >= openclicky_core::ports::max_recording_frames(rate)
+                    {
                         return;
                     }
                     b.extend(data.iter().map(|s| (*s as f32 - 32768.0) / 32768.0));

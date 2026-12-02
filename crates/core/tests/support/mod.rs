@@ -94,6 +94,8 @@ impl ScreenSource for FakeScreen {
 pub struct FakeAudio {
     recording: Mutex<bool>,
     pcm: Mutex<Vec<i16>>,
+    /// What the fixture was asked to produce, so `truncated` can reflect the ceiling.
+    ms: usize,
 }
 
 impl FakeAudio {
@@ -102,6 +104,7 @@ impl FakeAudio {
         Arc::new(Self {
             recording: Mutex::new(false),
             pcm: Mutex::new(vec![120i16; samples]),
+            ms,
         })
     }
 }
@@ -117,7 +120,7 @@ impl AudioSource for FakeAudio {
             pcm: self.pcm.lock().unwrap().clone(),
             sample_rate: 16_000,
             channels: 1,
-            truncated: false,
+            truncated: self.ms as u64 > openclicky_core::ports::MAX_RECORDING_MS,
         })
     }
     fn snapshot(&self) -> Result<AudioClip> {

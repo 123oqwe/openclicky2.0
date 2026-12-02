@@ -240,13 +240,17 @@ pub struct AudioClip {
 /// rejects outright. Two minutes is longer than anybody talks to a screen assistant.
 pub const MAX_RECORDING_MS: u64 = 120_000;
 
-/// True when `have` samples at `rate` channels already reach the ceiling.
-pub fn at_recording_limit(have: usize, sample_rate: u32, channels: u16) -> bool {
-    if sample_rate == 0 || channels == 0 {
-        return false;
+/// How many frames one utterance may hold at this rate.
+///
+/// A single number, so the callback that stops capturing and the clip that reports
+/// `truncated` cannot disagree about where the ceiling is. They do express it
+/// differently on purpose: the callback stops at the ceiling, while a clip that ends
+/// exactly on it was not truncated.
+pub fn max_recording_frames(sample_rate: u32) -> usize {
+    if sample_rate == 0 {
+        return 0;
     }
-    let frames = have / channels as usize;
-    (frames as u64) * 1000 / sample_rate as u64 >= MAX_RECORDING_MS
+    (MAX_RECORDING_MS * sample_rate as u64 / 1000) as usize
 }
 
 impl AudioClip {
@@ -557,29 +561,23 @@ mod secret_tests {
 
 #[cfg(test)]
 mod recording_limit_tests {
-    use super::{at_recording_limit, MAX_RECORDING_MS};
+    use super::{max_recording_frames, MAX_RECORDING_MS};
 
     #[test]
     fn the_ceiling_is_two_minutes_of_frames_not_samples() {
-        // 48 kHz stereo: one second is 96 000 samples. A limit counted in samples would
-        // fire at half the real duration on stereo and twice on mono.
-        let one_second_stereo = 48_000 * 2;
-        assert!(!at_recording_limit(one_second_stereo, 48_000, 2));
-        assert!(!at_recording_limit(
-            (MAX_RECORDING_MS as usize / 1000 - 1) * one_second_stereo,
-            48_000,
-            2
-        ));
-        assert!(at_recording_limit(
-            MAX_RECORDING_MS as usize / 1000 * one_second_stereo,
-            48_000,
-            2
-        ));
+        // 48 kHz: two minutes is 5 760 000 frames. Counted in samples it would fire at
+        // half the duration on stereo and twice on mono, so the number is per channel.
+        assert_eq!(max_recording_frames(48_000), 48_000 * 120);
+        assert_eq!(max_recording_frames(16_000), 16_000 * 120);
+        assert_eq!(
+            max_recording_frames(48_000) as u64 * 1000 / 48_000,
+            MAX_RECORDING_MS,
+            "the frames divide back to the duration the constant states"
+        );
     }
 
     #[test]
-    fn a_zero_rate_is_not_a_division_by_zero() {
-        assert!(!at_recording_limit(1_000, 0, 1));
-        assert!(!at_recording_limit(1_000, 48_000, 0));
+    fn a_zero_rate_has_no_frames_rather_than_dividing_by_zero() {
+        assert_eq!(max_recording_frames(0), 0);
     }
 }
