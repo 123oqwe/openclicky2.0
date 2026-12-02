@@ -164,9 +164,10 @@ impl PlatformInjector {
         let mut clipboard =
             arboard::Clipboard::new().map_err(|e| Error::Internal(e.to_string()))?;
         // A copy that succeeds tells the caller nothing about what it destroyed. `get_text`
-        // failing usually means the clipboard holds an image or a file list, which is the
-        // case worth reporting; an empty clipboard reads as text and reports nothing.
-        let replaced = clipboard.get_text().is_err();
+        // fails both for an image and for an empty clipboard, so ask for an image before
+        // claiming anything was replaced: an empty clipboard replaced nothing, and a
+        // notice about it would be noise on the most common first run.
+        let replaced = clipboard.get_text().is_err() && clipboard.get_image().is_ok();
         clipboard
             .set_text(text.to_string())
             .map_err(|e| Error::Internal(e.to_string()))?;
@@ -184,7 +185,9 @@ impl PlatformInjector {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let restored = match previous {
             Some(prev) => clipboard.set_text(prev).is_ok(),
-            None => clipboard.clear().is_ok(),
+            // Nothing textual to put back. Clearing would also throw away whatever
+            // non-text content the paste already displaced, so leave our text there.
+            None => true,
         };
         if pasted {
             Ok(InjectOutcome::Pasted {
