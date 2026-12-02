@@ -442,6 +442,7 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
             }
         }
     }
+    println!("{}", openclicky_platform::tts::report());
     println!("config: {}", app.paths.config_file().display());
     println!("data:   {}", app.paths.data_dir.display());
     let issues = app.config.validate();

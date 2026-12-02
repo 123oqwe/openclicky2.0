@@ -66,6 +66,31 @@ fn a_turn_records_its_own_latency() {
 }
 
 #[test]
+fn replacing_the_clipboard_is_said_out_loud() {
+    // The spoken answer could not be delivered, so it goes to the clipboard. If that
+    // replaced a screenshot or a copied file, the person has to be told: the fallback is
+    // silent by nature and the loss is invisible otherwise.
+    let h = harness(HarnessOpts {
+        tts_fail: true,
+        chat: vec![ScriptedChat::text("好。")],
+        ..Default::default()
+    });
+    h.injector
+        .clipboard_replaced
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    engine.on_hotkey_up().unwrap();
+    let said = h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, AppEvent::Notice { code, .. } if code == "E_CLIPBOARD_REPLACED"));
+    assert!(said, "the turn must say the clipboard content was replaced");
+}
+
+#[test]
 fn an_unscripted_turn_is_an_error_not_an_empty_answer() {
     // The fake used to answer `ChatResponse::default()`, which meant a test that forgot
     // to script a turn still had something to assert on and passed without the provider
@@ -416,6 +441,30 @@ fn a_spoken_answer_nobody_reads_never_buys_the_deep_tier() {
     assert_eq!(
         outcome.model, "fast-model-marker",
         "an unread answer must leave at the cheap tier however it is worded"
+    );
+}
+
+#[test]
+fn a_spoken_question_keeps_the_tier_its_words_earned() {
+    // The desktop drops the answer for a task and shows it for a question, and it
+    // cannot tell which before the sentence exists. Passing "nobody reads this" for
+    // every spoken turn made every question cheap, 为什么 included.
+    let h = harness(HarnessOpts {
+        transcript: "这个报错为什么会出现".into(),
+        chat: vec![ScriptedChat::text("好。")],
+        ..Default::default()
+    });
+    {
+        let mut config = h.config.write().unwrap();
+        config.provider.deep_model = "deep-model-marker".into();
+        config.provider.fast_model = "fast-model-marker".into();
+    }
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    let spoken = engine.on_hotkey_up().unwrap();
+    assert_eq!(
+        spoken.model, "deep-model-marker",
+        "a spoken question is shown, so the word that earned the deep tier still counts"
     );
 }
 

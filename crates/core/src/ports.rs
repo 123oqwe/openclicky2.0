@@ -477,8 +477,15 @@ impl TargetInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InjectOutcome {
     Typed,
-    Pasted { clipboard_restored: bool },
-    CopiedOnly,
+    Pasted {
+        clipboard_restored: bool,
+    },
+    /// The answer went to the clipboard. `replaced` says something else was there first:
+    /// silently overwriting a screenshot or a copied file is a small loss the person
+    /// cannot see, and the fallback exists precisely when things are already going wrong.
+    CopiedOnly {
+        replaced: bool,
+    },
 }
 
 pub trait TextInjector: Send + Sync {

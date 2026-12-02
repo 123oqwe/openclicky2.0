@@ -1,0 +1,2 @@
+platform: any
+tts-backend-is-named|python3 scripts/break-one.py crates/platform/src/tts.rs "} else if espeak_ng {" "} else if true {"|cargo test -q -p openclicky-platform the_unix_backend_is_chosen_from_what_is_installed

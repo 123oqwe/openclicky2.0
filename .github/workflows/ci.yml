@@ -208,6 +208,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # The same list every Linux job uses. A narrower one was tried and it cannot
+      # build the CLI: openclicky-platform pulls wayland-sys, which needs the dev
+      # headers. The flakiness that motivated narrowing was the mirror, not the list.
       - name: System deps (Linux)
         run: bash scripts/linux-deps.sh
       - name: Build the cli
