@@ -1,2 +1,2 @@
 platform: any
-recording-has-a-ceiling|python3 scripts/break-one.py crates/core/src/ports.rs "    (frames as u64) * 1000 / sample_rate as u64 >= MAX_RECORDING_MS" "    false"|cargo test -q -p openclicky-core --lib recording_limit
+recording-has-a-ceiling|python3 scripts/break-one.py crates/core/src/ports.rs "    (MAX_RECORDING_MS * sample_rate as u64 / 1000) as usize" "    0"|cargo test -q -p openclicky-core --lib recording_limit
