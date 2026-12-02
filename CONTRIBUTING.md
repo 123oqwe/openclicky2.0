@@ -26,7 +26,9 @@ cargo test --workspace
 RUN_INVARIANT_MUTATIONS=1 bash scripts/check-invariants.sh
 ```
 
-The fourth is the one worth reading. `scripts/check-invariants.sh` runs the structural checks
+The fourth is the one worth reading, and it needs a **clean tree**: `prove-can-fail.sh`
+refuses with exit 2 when anything is staged or unstaged, because it edits files to break them
+and cannot tell its own edits from yours. Commit first, then run it. `scripts/check-invariants.sh` runs the structural checks
 and then, for every case in `scripts/prove-can-fail.d/`, it breaks the fix that case exists
 for and requires the check to go red. A guard that stays green when its fix is removed is not
 a guard, and the harness says so with one of three sentences:
@@ -61,10 +63,18 @@ Deleting one is caught, because the count falls below main's.
 
 ## Adding a public function
 
-`scripts/check-new-tests.py` requires a row in `docs/04-test-design.md` for each new public
-function, and the row must cite a test file that exists and calls it. This is enforced, not
-advisory; a `pub fn` without a row reddens three unrelated guards because they use a public
-symbol as their break.
+`scripts/check-new-tests.py` compares against `docs/.surface-baseline` and demands a row in
+`docs/04-test-design.md` for two things:
+
+- every new `pub fn`, and
+- every new method inside an `impl` or `trait`, whether or not it is `pub`.
+
+A row satisfies it if it maps the function to a test file that exists and **calls** it, so a
+row is not literally required when an already-cited file calls the new function. That is the
+escape hatch, and it is why the check is not a matter of remembering to add a line.
+
+This is enforced, not advisory. A public symbol without coverage reddens three unrelated
+guards, because they use a public symbol as their break.
 
 ## Generated files
 
@@ -85,9 +95,18 @@ If a change is a fix, the test comes first and has to fail without the fix. Say 
 request how you watched it fail; "it passes now" is not the same statement.
 
 If a change is a claim about a platform you cannot run, split the decision into a pure
-function of its inputs and assert that. `store_arms`, `unix_backend` and `session::classify`
-exist for this reason: arm64 key stores, Linux speech backends, and Wayland sessions cannot
-be produced on a Mac, but their rules can be checked anywhere.
+function of its inputs and assert that. Three that exist for this reason:
+
+```
+store_arms(keychain, file)      which arms a secret store asks, in what order; the file is
+                                the whole answer on a Linux with no keychain
+unix_backend(spd_say, espeak)   which program speaks, and None when neither is installed
+session::classify(...)          Wayland or X11, from the variables a session exports
+```
+
+`abi_for(arch)` in `apps/cli/src/desktop_libs.rs` is the fourth, and it is the one that covers
+arm64: it maps a target triple to the tag `ldconfig` prints, because a lowercase `aarch64`
+never matches the capital `AArch64` that appears in the cache.
 
 ## Commit messages
 
