@@ -1,2 +1,2 @@
 platform: any
-padding-adds-no-public-surface|python3 scripts/break-one.py scripts/fixtures/uncovered-padding.rs "fn uncovered_padding" "pub fn uncovered_padding"|bash scripts/append-uncovered-padding.sh && python3 scripts/check-new-tests.py
+padding-adds-no-public-surface|python3 scripts/break-one.py scripts/fixtures/uncovered-padding.rs "fn uncovered_padding(" "pub fn uncovered_padding("|bash scripts/append-uncovered-padding.sh && python3 scripts/check-new-tests.py
