@@ -745,6 +745,11 @@ impl TaskRunner {
             let Ok(meta) = std::fs::metadata(&path) else {
                 continue;
             };
+            // A directory is not a produced file, and "." is the whole workspace. Counting
+            // it made `finish` report a verified task with a sha256 of a directory.
+            if !meta.is_file() {
+                continue;
+            }
             verified += 1;
             let sha256 = crate::security::sha256_file(&path).unwrap_or_default();
             self.deps.store.record_artifact(&ArtifactRow {
