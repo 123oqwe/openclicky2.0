@@ -163,10 +163,14 @@ impl PlatformInjector {
     fn copy_only(&self, text: &str) -> Result<InjectOutcome> {
         let mut clipboard =
             arboard::Clipboard::new().map_err(|e| Error::Internal(e.to_string()))?;
+        // A copy that succeeds tells the caller nothing about what it destroyed. `get_text`
+        // failing usually means the clipboard holds an image or a file list, which is the
+        // case worth reporting; an empty clipboard reads as text and reports nothing.
+        let replaced = clipboard.get_text().is_err();
         clipboard
             .set_text(text.to_string())
             .map_err(|e| Error::Internal(e.to_string()))?;
-        Ok(InjectOutcome::CopiedOnly)
+        Ok(InjectOutcome::CopiedOnly { replaced })
     }
 
     fn paste_text(&self, text: &str) -> Result<InjectOutcome> {
@@ -187,7 +191,8 @@ impl PlatformInjector {
                 clipboard_restored: restored,
             })
         } else {
-            Ok(InjectOutcome::CopiedOnly)
+            // The paste path restores what it took, so nothing was left replaced.
+            Ok(InjectOutcome::CopiedOnly { replaced: false })
         }
     }
 }
