@@ -28,7 +28,7 @@ use openclicky_platform::http::UreqTransport;
 use openclicky_platform::input::PlatformInjector;
 use openclicky_platform::paths::Paths;
 use openclicky_platform::permissions;
-use openclicky_platform::secrets::PlatformSecrets;
+use openclicky_platform::secrets::{PlatformSecrets, SecretArm};
 use openclicky_platform::singleton::Singleton;
 use openclicky_platform::speech::SystemSpeech;
 
@@ -401,6 +401,19 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+/// The chain in the order it is asked. Naming one arm was wrong whenever the other
+/// answered: a keychain-first install with a file on disk read as "encrypted file"
+/// while the keychain held the key.
+fn store_line(arms: &[SecretArm]) -> String {
+    arms.iter()
+        .map(|arm| match arm {
+            SecretArm::Keychain => "system keychain",
+            SecretArm::File => "encrypted file",
+        })
+        .collect::<Vec<_>>()
+        .join(", then ")
+}
+
 fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
     println!(
         "openclicky {} ({}) commit {}",
@@ -444,27 +457,33 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
         "api key: {}",
         if key.is_some() { "present" } else { "missing" }
     );
-    let fallback = app.paths.data_dir.join("secrets.enc");
-    if app.secrets.is_degraded() {
+    let arms = app.secrets.arms();
+    if arms.is_empty() {
         match app.secrets.degraded_reason() {
             Some(why) => println!("key store: memory only — {why}"),
-            None => println!("key store: memory only — the system keychain refused it"),
+            None => println!("key store: memory only — nothing this build can ask"),
         }
         println!("           the key is gone when the process exits, so set it again next launch");
         println!("           to keep it on disk: openclicky set-key --remember-file");
-    } else if fallback.exists() {
-        println!(
-            "key store: encrypted file (0600) — the file key comes from a salt stored beside it"
-        );
-        println!("           this keeps the key off the command line, not off the disk");
-        // A file that is there but unreadable is not "no key saved". Saying so is the
-        // difference between a user re-entering a key and a user wondering where it went.
-        if let Some(why) = app.secrets.file_problem() {
-            println!("           this file reads as empty: {why}");
-            println!("           move it aside and save the key again to start clean");
-        }
     } else {
-        println!("key store: system keychain");
+        println!("key store: {}", store_line(&arms));
+        if arms.contains(&SecretArm::File) {
+            // The mode is claimed only where it is set. write_private restates 0600 on
+            // unix and writes the file plainly on Windows, so a Windows run that said
+            // 0600 would be reporting a permission nothing ever applied.
+            let mode = if cfg!(unix) { " (0600)" } else { "" };
+            println!(
+                "           the encrypted file{mode} — the file key comes from a salt stored beside it"
+            );
+            println!("           this keeps the key off the command line, not off the disk");
+            // A file that is there but unreadable is not "no key saved". Saying so is
+            // the difference between a user re-entering a key and a user wondering
+            // where it went.
+            if let Some(why) = app.secrets.file_problem() {
+                println!("           this file reads as empty: {why}");
+                println!("           move it aside and save the key again to start clean");
+            }
+        }
     }
     let perms = permissions::probe();
     println!(
