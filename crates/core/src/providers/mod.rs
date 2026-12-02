@@ -163,6 +163,12 @@ pub(crate) fn with_retries<T>(mut op: impl FnMut() -> Result<T>) -> Result<T> {
 /// so a provider asking for thirty seconds got two quick retries that failed the same
 /// way and cost the person a third request.
 pub(crate) fn delay_for(error: &Error, attempt: usize) -> Option<std::time::Duration> {
+    // The attempt count is the budget for every retryable error, the stated-delay arm
+    // included. Honouring `Retry-After` without it turned a provider that keeps asking
+    // for thirty seconds into an endless loop of thirty-second waits.
+    if attempt >= retry_delays().len() {
+        return None;
+    }
     match error {
         Error::RateLimited {
             retry_after: Some(secs),
@@ -222,9 +228,14 @@ mod retry_tests {
         };
         assert_eq!(delay_for(&err, 0), Some(Duration::from_secs(7)));
         assert_eq!(
-            delay_for(&err, 5),
+            delay_for(&err, 1),
             Some(Duration::from_secs(7)),
             "a stated delay does not shrink with attempts"
+        );
+        assert_eq!(
+            delay_for(&err, 2),
+            None,
+            "the attempt budget applies to a stated delay too, or a provider that keeps saying 30s loops forever"
         );
     }
 
