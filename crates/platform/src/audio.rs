@@ -34,10 +34,22 @@ impl CpalAudio {
     fn clip(&self, inner: &Inner) -> AudioClip {
         let raw = inner.samples.lock().unwrap().clone();
         let mono = to_mono(&raw, inner.channels);
+        // Cut at the ceiling here as well as in the engine: a request that carries an hour
+        // of audio is rejected outright by every provider, and the person loses the turn
+        // instead of the tail of it.
+        let max_frames =
+            (openclicky_core::ports::MAX_RECORDING_MS * inner.sample_rate as u64 / 1000) as usize;
+        let truncated = mono.len() > max_frames;
+        let mono: Vec<f32> = if truncated {
+            mono[..max_frames].to_vec()
+        } else {
+            mono
+        };
         AudioClip {
             pcm: resample(&mono, inner.sample_rate, 16_000),
             sample_rate: 16_000,
             channels: 1,
+            truncated,
         }
     }
 }
