@@ -208,11 +208,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # Only what this job builds. The desktop dependency list belongs to the job
-      # that builds the window; asking for it here made this check red on packages
-      # it never uses, which is a broken gate rather than a broken key store.
+      # The same list every Linux job uses. A narrower one was tried and it cannot
+      # build the CLI: openclicky-platform pulls wayland-sys, which needs the dev
+      # headers. The flakiness that motivated narrowing was the mirror, not the list.
       - name: System deps (Linux)
-        run: bash scripts/linux-deps.sh cli
+        run: bash scripts/linux-deps.sh
       - name: Build the cli
         run: cargo build -p openclicky-cli
       - name: A key one process writes, the next process reads
