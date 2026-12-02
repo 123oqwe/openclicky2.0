@@ -1,0 +1,2 @@
+platform: any
+spoken-question-keeps-its-tier|python3 scripts/break-one.py crates/core/src/voice.rs "!router::looks_like_task" "router::looks_like_task"|cargo test -q -p openclicky-core --test e2e_ask a_spoken_question_keeps_the_tier_its_words_earned

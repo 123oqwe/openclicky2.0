@@ -12,7 +12,7 @@ use chrono::{Local, Utc};
 use crate::annotations::{self, ParsedReply};
 use crate::deps::Deps;
 use crate::error::{Error, Result};
-use crate::ports::{ChatMessage, ChatRequest, Role, SpeechOptions};
+use crate::ports::{ChatMessage, ChatRequest, InjectOutcome, Role, SpeechOptions};
 use crate::privacy::CaptureReason;
 use crate::prompt::{self, PromptContext};
 use crate::router::{self, RouteInput};
@@ -179,7 +179,12 @@ impl VoiceEngine {
     pub fn on_hotkey_up_with_trail(
         &self,
         trail: Option<crate::geom::Trail>,
-        answer_is_shown: bool,
+        // Whether this caller shows the answer for an utterance it turned into a
+        // task. The desktop does not — main.rs creates a task and drops the text —
+        // while `openclicky voice` prints whatever came back. An ordinary question
+        // is shown by both, so the fact alone cannot decide the tier; the sentence
+        // has to be read first, which happens inside.
+        shows_task_answers: bool,
     ) -> Result<AskOutcome> {
         let started = self.deps.clock.monotonic_ms();
         let started_at = self.deps.clock.now();
@@ -298,9 +303,10 @@ impl VoiceEngine {
         let tier = router::route(RouteInput {
             text: &transcript.text,
             has_screen: !shots.is_empty(),
-            // Moot while the answer is unread: `route` returns before it reads this.
+            // The typed path decides `is_task` from the sentence; here the caller has
+            // already said whether it wants the task path at all.
             is_task: false,
-            answer_is_shown,
+            answer_is_shown: shows_task_answers || !router::looks_like_task(&transcript.text),
         });
         let model = config.effective_model(tier);
         if model.is_empty() {
@@ -454,7 +460,18 @@ impl VoiceEngine {
                 });
                 // A fallback answer was not dictated, so it must never be
                 // typed. Copying is the whole point of the fallback.
-                let _ = self.deps.injector.copy(&spoken);
+                if let Ok(InjectOutcome::CopiedOnly { replaced: true }) =
+                    self.deps.injector.copy(&spoken)
+                {
+                    // The answer has to be somewhere, and the clipboard is the only place
+                    // it can go. Replacing a screenshot or a copied file is still a loss,
+                    // and staying quiet about it is the part worth fixing here: the person
+                    // can copy it again if they know.
+                    self.deps.emit(AppEvent::Notice {
+                        code: "E_CLIPBOARD_REPLACED".into(),
+                        message: "答案已复制到剪贴板，剪贴板里原来的内容被替换了。".into(),
+                    });
+                }
             }
         }
 

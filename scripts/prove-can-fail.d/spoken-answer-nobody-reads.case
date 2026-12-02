@@ -1,2 +1,2 @@
 platform: any
-spoken-answer-nobody-reads|python3 scripts/break-one.py crates/core/src/voice.rs "            answer_is_shown," "            answer_is_shown: true,"|cargo test -q -p openclicky-core --test e2e_ask a_spoken_answer_nobody_reads
+spoken-answer-nobody-reads|python3 scripts/break-one.py crates/core/src/voice.rs "shows_task_answers || !router::looks_like_task(&transcript.text)" "true"|cargo test -q -p openclicky-core --test e2e_ask a_spoken_answer_nobody_reads
