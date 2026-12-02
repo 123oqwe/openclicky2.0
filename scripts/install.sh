@@ -267,14 +267,23 @@ Exec=${PREFIX}/openclicky-desktop
 Terminal=false
 Categories=Utility;
 DESKTOP
-        bash "$(dirname "$0")/check-linux-deps.sh" || {
-            # Installed, but the loader will refuse it. Keep the CLI usable and skip
-            # the automatic start: an exec that dies on a missing library turns a
-            # successful install into a failed command.
-            desktop_launchable=0
-            say "  installed ${PREFIX}/openclicky-desktop, but it will not start until the packages above are installed"
-            return 0
-        }
+        # `curl … | sh` runs with $0=sh, so dirname gives "." and the checker is not
+        # there. Not finding it is not the same as it reporting missing libraries:
+        # the first would disable the window on a machine that can run it.
+        local checker
+        checker="$(dirname "$0")/check-linux-deps.sh"
+        if [ -f "$checker" ]; then
+            if ! bash "$checker"; then
+                # Installed, but the loader will refuse it. Keep the CLI usable and
+                # skip the automatic start: an exec that dies on a missing library
+                # turns a successful install into a failed command.
+                desktop_launchable=0
+                say "  installed ${PREFIX}/openclicky-desktop, but it will not start until the packages above are installed"
+                return 0
+            fi
+        else
+            say "  could not check the desktop libraries here; the window needs webkit2gtk, wayland and libasound"
+        fi
         say "installed the desktop app at ${PREFIX}/openclicky-desktop"
     fi
     rm -rf "$tmp"
