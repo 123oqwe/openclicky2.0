@@ -64,7 +64,7 @@ impl Paths {
 /// `create_dir_all` respects the umask, which is 022 nearly everywhere, so the data
 /// directory arrived as 0755: the transcript log and the chat database were readable by
 /// every other account on the machine. The contents are the user's screen, their voice
-/// and their conversations, so the directory is 0700 and the database file 0600.
+/// and their conversations, so every directory this app owns is 0700.
 #[cfg(unix)]
 fn harden(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -97,6 +97,7 @@ mod privacy_tests {
             paths.data_dir.clone(),
             paths.data_dir.join("logs"),
             paths.data_dir.join("workspace"),
+            paths.data_dir.join("memory"),
         ] {
             let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
             assert_eq!(

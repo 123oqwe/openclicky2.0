@@ -131,7 +131,11 @@ CASES_DIR="$ROOT/scripts/prove-can-fail.d"
 platform_matches() {
     case "$1" in
     any | "") return 0 ;;
-    linux) case "$(uname -s)" in Linux) return 0 ;; esac ;; 
+    linux) case "$(uname -s)" in Linux) return 0 ;; esac ;;
+    unix)
+        # Both, so one case covers the two platforms that share a permission model.
+        case "$(uname -s)" in Linux | Darwin) return 0 ;; esac
+        ;;
     darwin) case "$(uname -s)" in Darwin) return 0 ;; esac ;;
     windows)
         case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) return 0 ;; esac

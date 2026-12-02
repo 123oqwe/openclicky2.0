@@ -1,2 +1,2 @@
-platform: any
+platform: unix
 data-dir-is-private|python3 scripts/break-one.py crates/platform/src/paths.rs "            harden(&dir)?;" ""|cargo test -q -p openclicky-platform --lib privacy_tests
