@@ -267,14 +267,30 @@ Exec=${PREFIX}/openclicky-desktop
 Terminal=false
 Categories=Utility;
 DESKTOP
-        bash "$(dirname "$0")/check-linux-deps.sh" || {
-            # Installed, but the loader will refuse it. Keep the CLI usable and skip
-            # the automatic start: an exec that dies on a missing library turns a
-            # successful install into a failed command.
-            desktop_launchable=0
-            say "  installed ${PREFIX}/openclicky-desktop, but it will not start until the packages above are installed"
-            return 0
-        }
+        # `curl … | sh` runs with $0=sh, so dirname gives "." and the checker is not
+        # there. Not finding it is not the same as it reporting missing libraries:
+        # the first would disable the window on a machine that can run it.
+        local checker
+        checker="$(dirname "$0")/check-linux-deps.sh"
+        if [ -f "$checker" ]; then
+            if ! bash "$checker"; then
+                # Installed, but the loader will refuse it. Keep the CLI usable and
+                # skip the automatic start: an exec that dies on a missing library
+                # turns a successful install into a failed command.
+                desktop_launchable=0
+                say "  installed ${PREFIX}/openclicky-desktop, but it will not start until the packages above are installed"
+                return 0
+            fi
+        else
+            # No checker to ask, so ask the binary itself: ldd names every library it
+            # cannot resolve, without starting it. Leaving the flag at 1 here meant a
+            # `curl … | sh` install ended by exec'ing something the loader refuses.
+            say "  could not check the desktop libraries from here; asking the binary instead"
+            if ldd "$PREFIX/openclicky-desktop" 2>/dev/null | grep -q 'not found'; then
+                desktop_launchable=0
+                say "  the window needs libraries this machine does not have; the CLI still works"
+            fi
+        fi
         say "installed the desktop app at ${PREFIX}/openclicky-desktop"
     fi
     rm -rf "$tmp"
