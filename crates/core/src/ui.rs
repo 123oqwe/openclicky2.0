@@ -101,7 +101,9 @@ mod tests {
         for key in KEYS {
             let zh = label(key, Lang::Zh);
             let en = label(key, Lang::En);
-            assert_ne!(zh, "(missing label)", "{key} has no Chinese label");
+            // The sentinels differ per language, so both are named: checking only the
+            // English one let a missing Chinese arm through.
+            assert_ne!(zh, "（缺少文案）", "{key} has no Chinese label");
             assert_ne!(en, "(missing label)", "{key} has no English label");
             assert_ne!(
                 zh, en,

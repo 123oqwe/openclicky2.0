@@ -32,7 +32,7 @@ def source_branch():
 ROWS = [
  ("TC-UI-101", "界面标签两种语言都有，且英文不是中文的副本", "TC-UI-101", "已实现",
   "crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ", ""),
- ("TC-UI-102", "界面拿到的表就是这些 key", "TC-UI-102", "已实现",
+ ("TC-UI-102", "表里每一条 key 都在，长度与 KEYS 一致", "TC-UI-102", "已实现",
   "crates/core/src/ui.rs::the_table_is_the_keys_the_window_asks_for", ""),
  ("TC-AUDIO-001", "上限是一个按帧计的单一数字，回调与 clip 都用它", "TC-AUDIO-001", "已实现",
   "crates/core/src/ports.rs::the_ceiling_is_two_minutes_of_frames_not_samples", ""),
