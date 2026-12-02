@@ -1,2 +1,4 @@
 platform: unix
-database-is-private|python3 scripts/break-one.py crates/core/src/store/mod.rs "            private_file(path)?;" ""|cargo test -q -p openclicky-core --lib store_privacy
+database-is-private|python3 scripts/break-one.py crates/core/src/store/mod.rs "            if file.exists() {
+                private_file(&file)?;
+            }" ""|cargo test -q -p openclicky-core --lib store_privacy

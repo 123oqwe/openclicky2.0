@@ -237,7 +237,6 @@ impl Store {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| Error::Io(e.to_string()))?;
         }
-        let created_here = !path.exists();
         let current = match path.exists() {
             true => Self::read_version(path)?,
             false => 0,
@@ -252,6 +251,9 @@ impl Store {
             let backup = path.with_extension("db.bak");
             std::fs::copy(path, &backup)
                 .map_err(|e| Error::Io(format!("{}: {e}", backup.display())))?;
+            // Before the migration runs, because a failed migration returns early and this
+            // copy is a full copy of the conversations either way.
+            private_file(&backup)?;
         }
         let conn = Connection::open(path).map_err(map_err)?;
         let store = Self {
@@ -260,19 +262,25 @@ impl Store {
             read_only: false,
         };
         store.configure()?;
-        store.migrate()?;
-        // The database holds every conversation, and rusqlite creates it with the umask,
-        // which is 0644 on a normal machine. The directory around it is 0700, so this is
-        // the second lock rather than the only one: it keeps the file private when the
-        // directory is copied, archived, or moved somewhere looser.
-        if created_here {
-            private_file(path)?;
-        }
-        if let Some(backup) = path.with_extension("db.bak").into() {
-            if std::path::Path::new(&backup).exists() {
-                private_file(std::path::Path::new(&backup))?;
+        // The database holds every conversation, and sqlite creates it with the umask,
+        // which is 0644 on a normal machine. `-wal` and `-shm` inherit that mode and hold
+        // committed writes, so they are narrowed with it. Done before the migration, so a
+        // failing migration cannot leave a readable copy behind.
+        for suffix in ["", "-wal", "-shm"] {
+            let file = if suffix.is_empty() {
+                path.to_path_buf()
+            } else {
+                path.with_file_name(format!(
+                    "{}{}",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    suffix
+                ))
+            };
+            if file.exists() {
+                private_file(&file)?;
             }
         }
+        store.migrate()?;
         Ok(store)
     }
 
@@ -1108,6 +1116,51 @@ impl Store {
     }
 }
 
+/// Only this user may read the file. No-op off unix, where the mode is not a thing.
+#[cfg(unix)]
+fn private_file(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(path)
+        .map_err(|e| Error::Io(format!("{}: {e}", path.display())))?
+        .permissions();
+    if perms.mode() & 0o077 != 0 {
+        perms.set_mode(0o600);
+        std::fs::set_permissions(path, perms)
+            .map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn private_file(_path: &std::path::Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod store_privacy_tests {
+    use super::Store;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_database_is_readable_only_by_this_user() {
+        // The file is created first and made 0644 by hand, so the check does not depend on
+        // the machine's umask: with umask 077 sqlite creates 0600 on its own and an absent
+        // chmod would still look green.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data").join("app.db");
+        drop(Store::open(&path).unwrap());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let store = Store::open(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "app.db is {mode:o}: every conversation in it is readable by other accounts"
+        );
+        drop(store);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1377,44 +1430,5 @@ mod tests {
         assert_eq!(s.pause_reason("t1").unwrap().as_deref(), Some("缺少权限"));
         s.set_pause_reason("t1", None).unwrap();
         assert_eq!(s.pause_reason("t1").unwrap(), None);
-    }
-}
-
-/// Only this user may read the file. No-op off unix, where the mode is not a thing.
-#[cfg(unix)]
-fn private_file(path: &std::path::Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut perms = std::fs::metadata(path)
-        .map_err(|e| Error::Io(format!("{}: {e}", path.display())))?
-        .permissions();
-    if perms.mode() & 0o077 != 0 {
-        perms.set_mode(0o600);
-        std::fs::set_permissions(path, perms)
-            .map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn private_file(_path: &std::path::Path) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(all(test, unix))]
-mod store_privacy_tests {
-    use super::Store;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn the_database_is_readable_only_by_this_user() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("data").join("app.db");
-        let store = Store::open(&path).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(
-            mode, 0o600,
-            "app.db is {mode:o}: every conversation in it is readable by other accounts"
-        );
-        drop(store);
     }
 }
