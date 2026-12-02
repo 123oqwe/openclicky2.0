@@ -63,27 +63,21 @@ Deleting one is caught, because the count falls below main's.
 
 ## Adding a public function
 
-`scripts/check-new-tests.py` compares against `docs/.surface-baseline` and demands a row in
-`docs/04-test-design.md` for two things:
+`scripts/check-new-tests.py` compares against `docs/.surface-baseline` and wants a row in
+`docs/04-test-design.md` for new public surface. Read the script rather than this page: it is
+short, and prose here has been wrong about its branches three times.
 
-- every new `pub fn`, and
-- every new method inside an `impl` or `trait`, whether or not it is `pub` — as far as the
-  matcher recognises the declaration. It reads a leading list of modifiers, so `async fn`
-  and `const fn` are seen; `unsafe fn` and `pub(crate) fn` are not, and a method declared
-  that way slips past the check.
+What bites either way: a public symbol without a row reddens three unrelated guards, because
+they use a public symbol as their break.
 
-A row maps the function to a test file. The check then asks two different things depending on
-the shape of that path:
+Its gaps, so you know when to add a row by hand:
 
 ```
-path::test_name    the file exists and contains `fn test_name`
-                    — it does not verify that the test calls the function
-a file that calls  any file already cited by the matrix calls the function
-                    — this is the escape hatch, and it is why a row is not always needed
+methods   the declaration matcher sees `pub fn` and `async fn`; `unsafe`, `const` and
+          `pub(crate)` methods pass unnoticed
+calling   the escape hatch is a textual search for `name(`, so a comment or a string
+          mentioning it counts as a call
 ```
-
-This is enforced, not advisory. A public symbol without coverage reddens three unrelated
-guards, because they use a public symbol as their break.
 
 ## Generated files
 
