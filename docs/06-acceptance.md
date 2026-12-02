@@ -187,10 +187,15 @@
 ### 8.1 每次提交都跑（本地与 CI 同一组）
 
 ```
-cargo test --workspace                          349 passed, 0 failed
-bash scripts/check-invariants.sh                rules: 16, invariants: OK
-scripts/prove-can-fail.d/                       60 条，每条在破态都红
+cargo test --workspace          macOS 上这一轮 349 passed, 0 failed
+                                349 是源码里 #[test] 的标注数；某个平台实跑的
+                                数字会更小，因为平台门控的用例在别处被过滤
+bash scripts/check-invariants.sh  rules: 16, invariants: OK
 ```
+
+60 条守卫**只在 CI 上跑**。`check-invariants.sh` 只有在 `RUN_INVARIANT_MUTATIONS=1`
+时才调用 `prove-can-fail.sh`，而那个变量只在 CI 里设。所以「每条在破态都红」这句话
+是 CI 的结论，不是本地每次提交的结论。
 
 **60 条守卫的口径**：每一条都是「把它的修复去掉，检查必须变红」。脚本能区分三种失败并在输出里说明——`still green after the break`、`the break command itself failed`、`the mutation broke the build instead of the test`。第二种与第三种在 2.2.0 期间各出现过一次，都被当成「这条守卫没有在测任何东西」处理并重写。
 
@@ -198,9 +203,10 @@ scripts/prove-can-fail.d/                       60 条，每条在破态都红
 
 | 主张 | 由谁证明 | 结论 |
 |---|---|---|
-| 一条命令能装好，且缺库时拒绝并说明缺哪个包 | `install-smoke`（`ubuntu:24.04` 容器，本地起 http 服务） | 通过；断言的是「安装器拒绝并转述 loader 报错」，裸容器没有桌面库是预期 |
+| 缺库时安装器拒绝，并说出缺哪个包 | `install-smoke`（`ubuntu:24.04` 容器，本地起 http 服务） | 通过；断言的是「拒绝 + 转述 loader 报错」。裸容器没有桌面库是刻意的 |
+| 库都在时能一次装成功 | 无 | **未被 CI 证明**。同一个 job 里的容器刻意让安装失败，它不覆盖成功那一支 |
 | key 在 Linux 上跨进程存活 | `keystore-restart`（两个进程，同一个数据目录） | 通过；单测做不到这件事——同进程内内存里的 map 还热着 |
-| Linux 产物能在 Debian 12 上起来 | 构建在 `buildpack-deps:bookworm-scm` 里做，构建时断言最高 GLIBC 符号 ≤ 2.36 | 通过；`.deb` 与 `.AppImage` 不在这个断言的覆盖范围内，见 8.3 |
+| Linux 产物不要求高于 2.36 的 GLIBC | 构建在 `buildpack-deps:bookworm-scm` 里做，构建时断言最高 GLIBC 符号 ≤ 2.36 | 通过。**它断言的是符号版本上限，不是「在 Debian 12 上启动过」**；`.deb` 与 `.AppImage` 不在覆盖范围内，见 8.3 |
 | 三个平台的 clippy / test | `rust-{macos,ubuntu,windows}-latest` | 通过 |
 
 ### 8.3 仍然是未验证的（不得当作通过）
