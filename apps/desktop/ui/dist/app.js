@@ -20,7 +20,15 @@ const T = window.__TAURI__;
         if (L[key]) node.setAttribute('placeholder', L[key]);
       }
     }
-    const t = (key, fallback) => L[key] || fallback;
+    // `t('found_models', { n: 3 })` fills {n}. Placeholders are part of the table, so the
+    // two languages are checked against each other in Rust rather than by eye here.
+    const t = (key, values, fallback) => {
+      const text = L[key];
+      if (!text) return fallback === undefined ? key : fallback;
+      if (!values) return text;
+      return text.replace(/\{([a-z_]+)\}/gi, (m, name) =>
+        Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : m);
+    };
     const listen = T.event.listen;
     const $ = (id) => document.getElementById(id);
 
@@ -109,24 +117,24 @@ const T = window.__TAURI__;
       const p = t.pending;
       const box = el('div', { class: 'pending' });
       if (p.kind === 'approval') {
-        box.append(el('div', { class: 'muted', text: '要动你的文件或对外发东西，需要你点头' }));
-        box.append(el('div', { text: `工具 ${p.tool || '未知'} · 风险 ${p.risk || '未知'}` }));
+        box.append(el('div', { class: 'muted', text: t('approval_hint') }));
+        box.append(el('div', { text: t('tool_risk', { tool: p.tool || '?', risk: p.risk || '?' }) }));
         if (p.summary) box.append(el('pre', { class: 'args', text: p.summary }));
         box.append(el('div', {
           class: 'muted',
-          text: p.undoable ? '这一步可以撤销' : '这一步不可撤销，请确认目标没错',
+          text: p.undoable ? t('undoable') : t('not_undoable'),
         }));
         const row = el('div', { class: 'row' });
-        row.append(act('同意', () => invoke('approve_task', { id: t.id })));
-        row.append(act('拒绝', () => invoke('deny_task', { id: t.id })));
+        row.append(act(t('approve'), () => invoke('approve_task', { id: t.id })));
+        row.append(act(t('deny'), () => invoke('deny_task', { id: t.id })));
         box.append(row);
       } else {
-        box.append(el('div', { class: 'muted', text: '它在等你回答' }));
+        box.append(el('div', { class: 'muted', text: t('waiting_answer') }));
         box.append(el('div', { text: p.question || '' }));
-        const input = el('input', { attrs: { placeholder: '在这里回答' } });
+        const input = el('input', { attrs: { placeholder: t('answer_here') } });
         const row = el('div', { class: 'row' });
         row.append(input);
-        row.append(act('回答', () => invoke('answer_question', { id: t.id, answer: input.value })));
+        row.append(act(t('answer'), () => invoke('answer_question', { id: t.id, answer: input.value })));
         box.append(row);
       }
       return box;
@@ -139,15 +147,15 @@ const T = window.__TAURI__;
       host.textContent = '';
       host.append(el('div', {
         class: 'muted',
-        text: full.waiting_since ? `等待自 ${full.waiting_since}` : `状态 ${full.state}`,
+        text: full.waiting_since ? t('waiting_since', { since: full.waiting_since }) : t('state', { state: full.state }),
       }));
       const p = full.pending;
       if (p) {
         host.append(el('pre', {
           class: 'args',
           text: p.kind === 'approval'
-            ? `工具 ${p.tool || '?'} · 风险 ${p.risk || '?'}\n${p.summary || ''}`
-            : `在等你回答：${p.question || ''}`,
+            ? `${t('tool_risk', { tool: p.tool || '?', risk: p.risk || '?' })}\n${p.summary || ''}`
+            : t('task_waiting', { question: p.question || '' }),
         }));
       }
     }
@@ -192,7 +200,7 @@ const T = window.__TAURI__;
       p.code.hidden = !code;
       if (code) {
         p.code.append(el('code', { text: code }));
-        p.code.append(document.createTextNode(' 这轮没跑完'));
+        p.code.append(document.createTextNode(' ' + t('not_finished')));
       }
 
       const pendingSig = t.pending ? JSON.stringify(t.pending) : '';
@@ -207,8 +215,8 @@ const T = window.__TAURI__;
         card.actionsSig = actionsSig;
         p.actions.textContent = '';
         if (actionsSig) {
-          p.actions.append(act('详情', () => loadDetail(t.id, p.detail)));
-          p.actions.append(act('取消', () => invoke('cancel_task', { id: t.id })));
+          p.actions.append(act(t('details'), () => loadDetail(t.id, p.detail)));
+          p.actions.append(act(t('cancel'), () => invoke('cancel_task', { id: t.id })));
         }
       }
       p.detail.hidden = !expanded.has(t.id);
@@ -250,26 +258,26 @@ const T = window.__TAURI__;
       const card = el('div', { class: 'card', attrs: { id: 'approval-' + id } });
       card.dataset.born = String(Date.now());
       const head = el('div');
-      head.append(el('span', { class: 'pill warn', text: '要你点头' }));
+      head.append(el('span', { class: 'pill warn', text: t('needs_you') }));
       head.append(document.createTextNode(' '));
-      head.append(el('b', { text: `工具 ${(d && d.tool) || '未知'}` }));
+      head.append(el('b', { text: t('tool_risk', { tool: (d && d.tool) || '?', risk: (d && d.risk) || '?' }) }));
       card.append(head);
-      card.append(el('div', { text: `风险 ${(d && d.risk) || '未知'}` }));
-      const from = el('div', { class: 'muted', text: '来历：读取中…' });
+      card.append(el('div', { text: t('needs_you') }));
+      const from = el('div', { class: 'muted', text: t('origin_loading') });
       card.append(from);
       const row = el('div', { class: 'row' });
-      row.append(act('同意', () => invoke('approve_task', { id })));
-      row.append(act('拒绝', () => invoke('deny_task', { id })));
+      row.append(act(t('approve'), () => invoke('approve_task', { id })));
+      row.append(act(t('deny'), () => invoke('deny_task', { id })));
       card.append(row);
       host.prepend(card);
       try {
         const full = await invoke('task_detail', { id });
-        const bits = [`任务「${full.name || id.slice(0, 8)}」`, `状态 ${full.state}`];
+        const bits = [full.name || id.slice(0, 8), t('state', { state: full.state })];
         if (full.pending && full.pending.summary) bits.push(full.pending.summary);
-        from.textContent = '来历：' + bits.join(' · ');
+        from.textContent = t('origin', { origin: '' }) + bits.join(' · ');
         lastMsg.set(id, lastMsg.get(id) || full.name || '');
       } catch (e) {
-        from.textContent = `来历：任务 ${id.slice(0, 8)}（${String(e)}）`;
+        from.textContent = t('origin_task', { id: id.slice(0, 8), why: String(e) });
       }
     }
 
@@ -291,14 +299,14 @@ const T = window.__TAURI__;
       host.textContent = '';
       for (const item of items) {
         const row = el('div');
-        const title = item.label || item.text || `屏幕 ${item.screen}`;
+        const title = item.label || item.text || t('screen', { screen: item.screen });
         row.append(el('b', { text: title }));
         if (item.target) {
           row.append(document.createTextNode(` · (${Math.round(item.target.x)}, ${Math.round(item.target.y)})`));
         }
         if (item.text && item.text !== title) row.append(el('div', { class: 'muted', text: item.text }));
         if (item.strokes && item.strokes.length) {
-          row.append(el('div', { class: 'muted', text: `${item.strokes.length} 笔标记` }));
+          row.append(el('div', { class: 'muted', text: t('strokes', { n: item.strokes.length }) }));
         }
         host.append(row);
       }
@@ -314,12 +322,12 @@ const T = window.__TAURI__;
       try {
         const s = await invoke('app_state');
         setState(s.state);
-        $('meta').textContent = `${s.model || '未选择模型'} · ${s.data_dir}`;
+        $('meta').textContent = `${s.model || t('no_model')} · ${s.data_dir}`;
         $('configPath').textContent = s.config_path;
         // Which endpoint answers is the thing #143 was missing: a stale address in
         // the file kept answering while the model name changed, and nothing on
         // screen said where the request went.
-        $('targetNow').textContent = `请求发给 ${s.kind} @ ${s.base_url}`;
+        $('targetNow').textContent = t('request_to', { kind: s.kind, base: s.base_url });
         // The poll below runs every two seconds; rewriting the field while someone
         // is typing an address would eat it.
         if (document.activeElement !== $('baseUrl')) $('baseUrl').value = s.base_url;
@@ -327,14 +335,14 @@ const T = window.__TAURI__;
         // Accessibility is the one problem the app cannot fix by reading a file:
         // the switch lives in System Settings, and asking to type without it is
         // what raises a dialog with no Allow button (#144).
-        $('fixPerm').hidden = !(s.issues || []).some((i) => i.includes('辅助功能'));
+        $('fixPerm').hidden = !(s.issues || []).some((i) => i.includes(t('accessibility')));
         $('onboard').hidden = !settingsOpen && !!s.ready && !hasMissingPerms;
         $('chat').style.opacity = s.ready ? '1' : '.5';
 
         const u = await invoke('usage');
         $('usage').textContent =
-          `今日 ${u.daily_used.toFixed(1)}/${u.daily_limit}（${u.percent.toFixed(0)}%）` +
-          ` · 约可问 ${u.about_questions} 次` + (u.blocked ? ' · 已阻断' : '');
+          t('today_usage', { used: u.daily_used.toFixed(1), limit: u.daily_limit, percent: u.percent.toFixed(0) }) +
+          t('about_questions', { n: u.about_questions }) + (u.blocked ? ' ' + t('blocked') : '');
 
         renderTasks(await invoke('tasks'));
       } catch (e) { showError(e); }
@@ -363,9 +371,9 @@ const T = window.__TAURI__;
         permissionProbeInFlight = false;
       }
       const items = [
-        ['screen_recording', '屏幕录制'],
-        ['accessibility', '辅助功能'],
-        ['microphone', '麦克风'],
+        ['screen_recording', t('screen_recording')],
+        ['accessibility', t('accessibility')],
+        ['microphone', t('microphone')],
       ];
       // The microphone is not a boolean any more: "granted" is the only value
       // that means present, and "not_determined" needs a prompt, not settings.
@@ -382,9 +390,9 @@ const T = window.__TAURI__;
       host.textContent = '';
       for (const [k, label] of missing) {
         const row = el('div', { class: 'row' });
-        row.append(el('span', { class: 'pill rec', text: `缺 ${label}` }));
+        row.append(el('span', { class: 'pill rec', text: t('missing_permission', { name: label }) }));
         const askNow = k === 'microphone' && p[k] === 'not_determined';
-        row.append(permissionButton(askNow ? '请求麦克风授权' : '打开系统设置', k));
+        row.append(permissionButton(askNow ? t('ask_mic') : t('open_settings'), k));
         host.append(row);
       }
       const guide = $('permGuide');
@@ -414,13 +422,13 @@ const T = window.__TAURI__;
       const label = btn ? btn.textContent : '';
       if (btn) {
         btn.disabled = true;
-        btn.textContent = '已向系统请求…';
+        btn.textContent = t('requested');
       }
       try {
         const r = await invoke('request_permission', { kind });
         const outcome = (r && r.outcome) || 'unknown';
         if (btn && outcome === 'prompted') {
-          btn.textContent = '已向系统请求，请在弹框里允许';
+          btn.textContent = t('requested_allow');
         } else if (btn) {
           btn.disabled = false;
           btn.textContent = label;
@@ -439,11 +447,11 @@ const T = window.__TAURI__;
     $('openSettings').onclick = () => {
       settingsOpen = !settingsOpen;
       $('onboard').hidden = !settingsOpen;
-      $('openSettings').textContent = settingsOpen ? '收起设置' : '设置';
+      $('openSettings').textContent = settingsOpen ? t('collapse') : t('settings');
     };
 
     $('fetch').onclick = async () => {
-      $('fetchMsg').textContent = '正在连接…';
+      $('fetchMsg').textContent = t('connecting');
       try {
         const models = await invoke('list_models', {
           key: $('key').value,
@@ -454,7 +462,7 @@ const T = window.__TAURI__;
         for (const m of models) sel.add(new Option(m, m));
         sel.disabled = models.length === 0;
         $('save').disabled = models.length === 0;
-        $('fetchMsg').textContent = `找到 ${models.length} 个模型`;
+        $('fetchMsg').textContent = t('found_models', { n: models.length });
       } catch (e) {
         $('fetchMsg').textContent = String(e);
       }
@@ -469,7 +477,7 @@ const T = window.__TAURI__;
       });
       $('key').value = '';
       // The card disappearing is the only other signal, and it is easy to miss.
-      $('fetchMsg').textContent = `已验证 ${model}，可以直接提问`;
+      $('fetchMsg').textContent = t('verified_model', { model });
       await refresh();
     }
 
@@ -484,7 +492,7 @@ const T = window.__TAURI__;
       // there vanishes at the next answer, hotkey press, or streamed delta.
       const host = $('keyOffer');
       host.textContent = '';
-      host.append(act('改为存到加密文件', async () => {
+      host.append(act(t('to_encrypted'), async () => {
         await invoke('allow_file_store');
         await saveProvider();
       }));
@@ -555,10 +563,10 @@ const T = window.__TAURI__;
           break;
         case 'Subtitle': appendSubtitle(d && d.text ? d.text : ''); break;
         case 'Dictation':
-          $('subtitle').textContent = `听写：${(d && d.text) || ''}`;
+          $('subtitle').textContent = t('dictation', { text: (d && d.text) || '' });
           break;
         case 'Transcript':
-          if (d && d.text) $('subtitle').textContent = `你说：${d.text}`;
+          if (d && d.text) $('subtitle').textContent = t('you_said', { text: d.text });
           break;
         case 'Notice':
           notice({ code: d && d.code, message: d && d.message });
@@ -566,7 +574,7 @@ const T = window.__TAURI__;
         case 'ApprovalRequest':
           notice({
             code: 'E_APPROVAL',
-            message: `任务 ${String((d && d.id) || '').slice(0, 8)} 要用 ${(d && d.tool) || '工具'}（${(d && d.risk) || '?'}），等你点头`,
+            message: t('task_needs_tool', { id: String((d && d.id) || '').slice(0, 8), tool: (d && d.tool) || '?' }),
           });
           approvalCard(d);
           refresh();
@@ -575,7 +583,7 @@ const T = window.__TAURI__;
           // The overlay draws the strokes from `pointer-plan`; here the main
           // window only keeps a readable list and marks the answer.
           $('answer').className = 'planned';
-          notice({ code: 'plan', message: `已生成标注计划 ${(d && d.plan_id) || ''}` });
+          notice({ code: 'plan', message: t('plan_created', { plan: (d && d.plan_id) || '' }) });
           break;
         case 'TaskUpdated':
           if (d && d.id) {
