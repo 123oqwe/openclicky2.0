@@ -164,6 +164,12 @@ pub(crate) fn region_blocked(status: u16, body: &str) -> bool {
         && (b.contains("region") || b.contains("country") || b.contains("unsupported_location"))
 }
 
+/// A 2xx is the only success. `status >= 400` let 3xx through, and a redirect that
+/// carries a JSON body parsed as a real answer.
+pub(crate) fn is_success(status: u16) -> bool {
+    (200..300).contains(&status)
+}
+
 pub(crate) fn classify_status(status: u16, body: &str, retry_after: Option<f64>) -> Error {
     match status {
         403 if region_blocked(status, body) => Error::RegionBlocked,

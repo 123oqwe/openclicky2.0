@@ -131,6 +131,32 @@ fn openai_parses_text_tools_and_usage() {
 }
 
 #[test]
+#[test]
+fn a_redirect_is_not_an_answer() {
+    // A 3xx used to fall through every `if status >= 400` guard: the body is a redirect
+    // page, the parse finds no text, and the person gets neither an answer nor an error.
+    let p = openai::OpenAi::new(
+        // A valid-looking body behind a redirect status: parsing it would "succeed" and
+        // the person would read whatever the redirect target put there.
+        FakeHttp::json(
+            302,
+            r#"{"choices":[{"message":{"content":"from the redirect target"},"finish_reason":"stop"}]}"#,
+        ),
+        cfg(ProviderKind::Openai),
+        key(),
+    );
+    let err = p
+        .complete(&ChatRequest::simple("gpt-5", "s", "hi"))
+        .expect_err("a redirect must not be treated as a successful answer");
+    assert_eq!(
+        err.code(),
+        "E_PROTOCOL",
+        "a redirect is a protocol surprise: {} {}",
+        err.code(),
+        err.user_message()
+    );
+}
+
 fn openai_stream_accumulates_deltas() {
     let http = FakeHttp::sse(vec![
         "data: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}",

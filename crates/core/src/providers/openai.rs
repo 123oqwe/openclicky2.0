@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::ports::*;
 
-use super::{classify_status, retry_after, truncate, KEY_NAME};
+use super::{classify_status, is_success, retry_after, truncate, KEY_NAME};
 
 // The table is the rule, so a later gpt-5.1 or o3-pro needs no edit here. The
 // boundary after the prefix keeps gpt-50 and gpt-4o on the older dialect, and the
@@ -121,7 +121,7 @@ impl ChatProvider for OpenAi {
                 &self.body(req, false),
                 Duration::from_secs(180),
             )?;
-            if resp.status >= 400 {
+            if !is_success(resp.status) {
                 return Err(classify_status(
                     resp.status,
                     &resp.text(),
@@ -186,7 +186,7 @@ impl ChatProvider for OpenAi {
             &self.headers(),
             Duration::from_secs(20),
         )?;
-        if resp.status >= 400 {
+        if !is_success(resp.status) {
             return Err(classify_status(resp.status, &resp.text(), None));
         }
         let v: Value =
@@ -290,7 +290,7 @@ impl Transcriber for OpenAiStt {
             &form,
             Duration::from_secs(60),
         )?;
-        if resp.status >= 400 {
+        if !is_success(resp.status) {
             return Err(classify_status(resp.status, &resp.text(), None));
         }
         let v: Value =
