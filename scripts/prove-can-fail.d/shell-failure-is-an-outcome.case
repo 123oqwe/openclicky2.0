@@ -1,0 +1,2 @@
+platform: any
+shell-failure-is-an-outcome|python3 scripts/break-one.py crates/core/src/tools/mod.rs "    if out.status == 0 {" "    if true {"|cargo test -q -p openclicky-core --lib a_command_that_exits_non_zero
