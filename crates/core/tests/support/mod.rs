@@ -395,6 +395,8 @@ pub struct FakeInjector {
     pub injected: Mutex<Vec<(String, String)>>,
     pub copied: Mutex<Vec<String>>,
     pub target: Mutex<Option<TargetInfo>>,
+    /// What `copy` reports about the clipboard it overwrote.
+    pub clipboard_replaced: std::sync::atomic::AtomicBool,
 }
 
 impl FakeInjector {
@@ -409,6 +411,7 @@ impl FakeInjector {
             injected: Mutex::new(Vec::new()),
             copied: Mutex::new(Vec::new()),
             target: Mutex::new(Some(target)),
+            clipboard_replaced: std::sync::atomic::AtomicBool::new(false),
         })
     }
     pub fn texts(&self) -> Vec<String> {
@@ -434,7 +437,11 @@ impl TextInjector for FakeInjector {
     }
     fn copy(&self, text: &str) -> Result<InjectOutcome> {
         self.copied.lock().unwrap().push(text.to_string());
-        Ok(InjectOutcome::CopiedOnly)
+        Ok(InjectOutcome::CopiedOnly {
+            replaced: self
+                .clipboard_replaced
+                .load(std::sync::atomic::Ordering::SeqCst),
+        })
     }
 }
 
