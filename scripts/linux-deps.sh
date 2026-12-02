@@ -19,7 +19,7 @@ case "$mode" in
     # A bare Debian 12 image has no compiler and no cc for rustc to link with.
     ${SUDO:+$SUDO }apt-get install -y \
       build-essential \
-      libasound2-dev libxcb1-dev libxrandr-dev libdbus-1-dev pkg-config \
+      espeak-ng libasound2-dev libxcb1-dev libxrandr-dev libdbus-1-dev pkg-config \
       libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
       libsoup-3.0-dev libssl-dev libxkbcommon-dev libxkbcommon-x11-dev \
       libpipewire-0.3-dev libgbm-dev libdrm-dev libegl1-mesa-dev libwayland-dev
@@ -27,7 +27,7 @@ case "$mode" in
   smoke)
     # A virtual display plus a session bus, because a WebKit GTK window exits
     # immediately without one.
-    ${SUDO:+$SUDO }apt-get install -y xvfb dbus-x11 libgl1-mesa-dri xdotool
+    ${SUDO:+$SUDO }apt-get install -y xvfb dbus-x11 libgl1-mesa-dri xdotool espeak-ng
     ;;
   *)
     echo "usage: $0 [build|smoke]" >&2

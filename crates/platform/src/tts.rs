@@ -6,6 +6,44 @@ use std::sync::Mutex;
 use openclicky_core::error::{Error, Result};
 use openclicky_core::ports::SpeechHandle;
 
+/// Which program speaks on a platform that has no built-in voice. Linux has no
+/// standard one, so the answer is "whichever of these two is installed", and
+/// "neither" is a real answer the caller reports rather than discovers as an io
+/// error at the first sentence.
+///
+/// Split from the environment so the table can be asserted on any machine.
+pub fn unix_backend(spd_say: bool, espeak_ng: bool) -> Option<&'static str> {
+    if spd_say {
+        Some("spd-say")
+    } else if espeak_ng {
+        Some("espeak-ng")
+    } else {
+        None
+    }
+}
+
+/// One line for `doctor`, naming the backend or the package that would provide one.
+pub fn report() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        "speech: say (built in)".to_string()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "speech: System.Speech (built in)".to_string()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        match unix_backend(which("spd-say"), which("espeak-ng")) {
+            Some(program) => format!("speech: {program}"),
+            None => {
+                "speech: none, so nothing is read aloud -- sudo apt-get install espeak-ng"
+                    .to_string()
+            }
+        }
+    }
+}
+
 pub struct OsSpeech {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     speed: f32,
@@ -54,10 +92,11 @@ impl OsSpeech {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let program = if which("spd-say") {
-                "spd-say"
-            } else {
-                "espeak-ng"
+            let Some(program) = unix_backend(which("spd-say"), which("espeak-ng")) else {
+                return Err(Error::Internal(
+                    "nothing is installed to read this aloud: sudo apt-get install espeak-ng"
+                        .to_string(),
+                ));
             };
             Command::new(program)
                 .arg(text)
@@ -109,5 +148,22 @@ impl SpeechHandle for ChildHandle {
         if let Some(mut child) = taken {
             let _ = child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_unix_backend_is_chosen_from_what_is_installed() {
+        assert_eq!(unix_backend(true, true), Some("spd-say"), "spd-say wins when both exist");
+        assert_eq!(unix_backend(true, false), Some("spd-say"));
+        assert_eq!(unix_backend(false, true), Some("espeak-ng"));
+        assert_eq!(
+            unix_backend(false, false),
+            None,
+            "neither installed means no backend, and the caller has to say so rather than spawn a missing program"
+        );
     }
 }
