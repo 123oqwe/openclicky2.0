@@ -117,6 +117,7 @@ impl AudioSource for FakeAudio {
             pcm: self.pcm.lock().unwrap().clone(),
             sample_rate: 16_000,
             channels: 1,
+            truncated: false,
         })
     }
     fn snapshot(&self) -> Result<AudioClip> {
@@ -124,6 +125,7 @@ impl AudioSource for FakeAudio {
             pcm: self.pcm.lock().unwrap().clone(),
             sample_rate: 16_000,
             channels: 1,
+            truncated: false,
         })
     }
     fn is_recording(&self) -> bool {

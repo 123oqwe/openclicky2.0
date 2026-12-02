@@ -230,6 +230,23 @@ pub struct AudioClip {
     pub pcm: Vec<i16>,
     pub sample_rate: u32,
     pub channels: u16,
+    /// True when capture hit the ceiling and later audio was dropped. The clip is still
+    /// usable; saying so is the difference between a truncated answer and a silent one.
+    pub truncated: bool,
+}
+
+/// How much audio one utterance may hold. The buffer used to grow for as long as the key
+/// was held, so a stuck key filled memory and then produced a request the provider
+/// rejects outright. Two minutes is longer than anybody talks to a screen assistant.
+pub const MAX_RECORDING_MS: u64 = 120_000;
+
+/// True when `have` samples at `rate` channels already reach the ceiling.
+pub fn at_recording_limit(have: usize, sample_rate: u32, channels: u16) -> bool {
+    if sample_rate == 0 || channels == 0 {
+        return false;
+    }
+    let frames = have / channels as usize;
+    (frames as u64) * 1000 / sample_rate as u64 >= MAX_RECORDING_MS
 }
 
 impl AudioClip {
@@ -535,5 +552,34 @@ mod secret_tests {
     fn secret_string_debug_is_masked() {
         let s: SecretString = "super-secret".into();
         assert_eq!(format!("{s:?}"), "SecretString(***)");
+    }
+}
+
+#[cfg(test)]
+mod recording_limit_tests {
+    use super::{at_recording_limit, MAX_RECORDING_MS};
+
+    #[test]
+    fn the_ceiling_is_two_minutes_of_frames_not_samples() {
+        // 48 kHz stereo: one second is 96 000 samples. A limit counted in samples would
+        // fire at half the real duration on stereo and twice on mono.
+        let one_second_stereo = 48_000 * 2;
+        assert!(!at_recording_limit(one_second_stereo, 48_000, 2));
+        assert!(!at_recording_limit(
+            (MAX_RECORDING_MS as usize / 1000 - 1) * one_second_stereo,
+            48_000,
+            2
+        ));
+        assert!(at_recording_limit(
+            MAX_RECORDING_MS as usize / 1000 * one_second_stereo,
+            48_000,
+            2
+        ));
+    }
+
+    #[test]
+    fn a_zero_rate_is_not_a_division_by_zero() {
+        assert!(!at_recording_limit(1_000, 0, 1));
+        assert!(!at_recording_limit(1_000, 48_000, 0));
     }
 }
