@@ -73,8 +73,9 @@ they use a public symbol as their break.
 Its gaps, so you know when to add a row by hand:
 
 ```
-methods   the declaration matcher sees `pub fn` and `async fn`; `unsafe`, `const` and
-          `pub(crate)` methods pass unnoticed
+functions only a literal `pub fn` is matched, so `pub async fn` bypasses the check
+methods   inside an impl or trait the matcher sees `pub fn` and `async fn`; `unsafe`,
+          `const` and `pub(crate)` pass unnoticed
 calling   the escape hatch is a textual search for `name(`, so a comment or a string
           mentioning it counts as a call
 ```
