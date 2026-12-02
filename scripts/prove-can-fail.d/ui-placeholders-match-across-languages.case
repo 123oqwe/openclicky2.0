@@ -1,0 +1,2 @@
+platform: any
+ui-placeholders-match-across-languages|python3 scripts/break-one.py crates/core/src/ui.rs "        (\"strokes\", Lang::En) => \"{n} marks\"," "        (\"strokes\", Lang::En) => \"{m} marks\","|cargo test -q -p openclicky-core --lib ui::
