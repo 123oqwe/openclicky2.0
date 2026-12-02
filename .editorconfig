@@ -1,0 +1,23 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{js,json,yaml,yml,html,css}]
+indent_size = 2
+
+[*.md]
+# Two spaces at the end of a line are a hard break in Markdown; trimming them changes
+# rendered output, so the rule that trims everywhere else stops here.
+trim_trailing_whitespace = false
+
+[*.{sh,ps1}]
+indent_size = 4
+
+[Makefile]
+indent_style = tab
