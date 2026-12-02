@@ -382,6 +382,25 @@ impl Tool for FsDelete {
     }
 }
 
+/// What the model is told about a finished command. Split out so the non-zero branch has
+/// a test: the shared fake only ever answered `status: 0`, so nothing exercised it.
+fn shell_outcome(out: crate::ports::CommandOutput) -> ToolOutcome {
+    let mut text = out.stdout;
+    text.push_str(&out.stderr);
+    let text: String = text.chars().take(8000).collect();
+    if out.status == 0 {
+        ToolOutcome::Ok {
+            summary: "command ok".into(),
+            data: serde_json::json!({ "output": text }),
+        }
+    } else {
+        ToolOutcome::Failed {
+            code: "exit".into(),
+            message: text,
+        }
+    }
+}
+
 pub struct Shell;
 impl Tool for Shell {
     fn name(&self) -> &'static str {
@@ -412,20 +431,7 @@ impl Tool for Shell {
             &[flag.to_string(), command.to_string()],
             &ctx.workspace,
         )?;
-        let mut text = out.stdout;
-        text.push_str(&out.stderr);
-        let text: String = text.chars().take(8000).collect();
-        if out.status == 0 {
-            Ok(ToolOutcome::Ok {
-                summary: "command ok".into(),
-                data: serde_json::json!({ "output": text }),
-            })
-        } else {
-            Ok(ToolOutcome::Failed {
-                code: "exit".into(),
-                message: text,
-            })
-        }
+        Ok(shell_outcome(out))
     }
 }
 
@@ -483,7 +489,37 @@ impl Tool for Finish {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::shell_outcome;
+    use super::ToolOutcome;
+
+    #[test]
+    fn a_command_that_exits_non_zero_fails_the_step_and_quotes_its_stderr() {
+        let out = shell_outcome(crate::ports::CommandOutput {
+            status: 2,
+            stdout: String::new(),
+            stderr: "cat: nope: No such file or directory".into(),
+        });
+        match out {
+            ToolOutcome::Failed { code, message } => {
+                assert_eq!(code, "exit");
+                assert!(
+                    message.contains("No such file or directory"),
+                    "the model must see why it failed: {message}"
+                );
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_command_that_exits_zero_is_ok() {
+        let out = shell_outcome(crate::ports::CommandOutput {
+            status: 0,
+            stdout: "ran fine".into(),
+            stderr: String::new(),
+        });
+        assert!(matches!(out, ToolOutcome::Ok { .. }));
+    }
 
     #[test]
     fn a_tool_payload_is_what_the_model_reads() {
