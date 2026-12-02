@@ -203,6 +203,17 @@ fn watch_routine_run(
     });
 }
 
+/// The labels the window shows, in the language this process is running in.
+///
+/// The window used to carry its own Chinese text, so `OPENCLICKY_LANG` changed the error
+/// messages and nothing else. One command, one table, and the view asks for it at boot.
+#[tauri::command]
+fn ui_strings() -> std::collections::BTreeMap<&'static str, &'static str> {
+    openclicky_core::ui::table(openclicky_core::error::Lang::from_env())
+        .into_iter()
+        .collect()
+}
+
 fn spawn_run(state: &AppState, id: String) {
     let token = Arc::new(CancelToken::new());
     state
@@ -972,6 +983,7 @@ fn main() {
             allow_file_store,
             create_task,
             approve_task,
+            ui_strings,
             deny_task,
             cancel_task,
             cancel_voice,

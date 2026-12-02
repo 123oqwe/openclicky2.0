@@ -1,5 +1,26 @@
 const T = window.__TAURI__;
     const invoke = T.core.invoke;
+
+    // Labels live in Rust so one switch covers the window and the error messages. The
+    // HTML ships with its Chinese text as the first paint; this replaces every tagged
+    // node once the table arrives.
+    let L = {};
+    async function loadStrings() {
+      try {
+        L = await invoke('ui_strings');
+      } catch (e) {
+        L = {};
+      }
+      for (const node of document.querySelectorAll('[data-i18n]')) {
+        const key = node.getAttribute('data-i18n');
+        if (L[key]) node.textContent = L[key];
+      }
+      for (const node of document.querySelectorAll('[data-i18n-placeholder]')) {
+        const key = node.getAttribute('data-i18n-placeholder');
+        if (L[key]) node.setAttribute('placeholder', L[key]);
+      }
+    }
+    const t = (key, fallback) => L[key] || fallback;
     const listen = T.event.listen;
     const $ = (id) => document.getElementById(id);
 
@@ -509,6 +530,8 @@ const T = window.__TAURI__;
       catch (e) { showError(e); }
       refresh();
     };
+
+    await loadStrings();
 
     await listen('answer', (e) => {
       $('answer').textContent = e.payload;

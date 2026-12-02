@@ -27,6 +27,7 @@ pub mod store;
 pub mod suggest;
 pub mod text;
 pub mod tools;
+pub mod ui;
 pub mod usage;
 pub mod voice;
 pub mod walkthrough;
