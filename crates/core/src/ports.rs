@@ -170,8 +170,10 @@ pub trait Secrets: Send + Sync {
     fn degraded_reason(&self) -> Option<String> {
         None
     }
-    /// Ask the store to keep secrets in a local encrypted file instead of the
-    /// system keychain. Only a store that has such a fallback accepts.
+    /// Ask the store to add a local encrypted file to the places it can keep a
+    /// secret. It is a fallback, not a replacement: where the system keychain still
+    /// takes a write it is asked first, and the file answers when it does not. Only
+    /// a store that has such a fallback accepts.
     fn allow_file_store(&self) -> Result<()> {
         Err(crate::error::Error::BadRequest(
             "this key store has no file fallback".into(),

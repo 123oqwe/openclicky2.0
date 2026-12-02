@@ -1,8 +1,19 @@
-//! Key storage: system keychain where available, process memory otherwise.
+//! Key storage: a chain of places a secret can live, asked in order.
 //!
-//! Linux has no keychain here and always runs degraded, so secrets stay in this
-//! process and disappear when it exits. Persisting them needs an explicit
-//! `opt_in_file_store`.
+//! `store_arms` is the whole policy, as a pure function, so the table below is a
+//! fact about that function rather than about the machine the test happens to run
+//! on:
+//!
+//! ```text
+//! macOS / Windows    [keychain, file]  the file once it exists or the user opts in
+//! Linux, no keychain [file]            the file is the only way to persist
+//! neither            []                writes stay in memory and die with the process
+//! ```
+//!
+//! The first arm that answers wins. A keychain that refuses a write or fails a read
+//! leaves the chain, so the file arm answers next instead of the secret landing in
+//! memory behind a store that claimed to keep it. An empty chain is what
+//! `is_degraded` reports.
 //!
 //! The opt-in file is AES-256-GCM under a key derived from a random salt in its
 //! own header. The salt is not a secret and it travels with the file, so the
@@ -13,7 +24,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -30,11 +40,49 @@ const NONCE_LEN: usize = 12;
 const HEADER_LEN: usize = 8 + SALT_LEN + NONCE_LEN;
 const KEY_LABEL: &[u8] = b"openclicky-secrets-file-v2";
 
-/// The whole durability rule, in one place and with no state to set up. A file
-/// store survives by definition. Otherwise survival depends on the keychain
-/// having accepted a write, which `degraded` records.
-fn durable(file_store: bool, degraded: bool) -> bool {
-    file_store || !degraded
+/// One place a secret can live. The store asks these in order, so the list is the
+/// policy and nothing else decides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretArm {
+    Keychain,
+    File,
+}
+
+/// Whether this build has a system key store to ask at all. Linux compiles no
+/// backend, so it has none: the file is the only way to persist there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keychain {
+    System,
+    Absent,
+}
+
+/// What the encrypted file is allowed to be. Its existence is the opt-in: nothing
+/// here creates one, so an install that never asked keeps asking instead of
+/// writing a secret to disk on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileArm {
+    /// An earlier run left `secrets.enc` behind, so the decision was made then.
+    Present,
+    /// The user asked for it in this run and the file is being written now.
+    OptedIn,
+    /// Neither: no arm touches the disk yet.
+    Off,
+}
+
+/// The arms a store asks, in order. Pure, so the table in the module doc can be
+/// asserted on any machine. #209 changed how Linux decides durability and had no
+/// way to check the decision where it differed; this is the shape that can be
+/// checked anywhere, and the restart test is the shape that needs a real second
+/// process.
+pub fn store_arms(keychain: Keychain, file: FileArm) -> Vec<SecretArm> {
+    let mut arms = Vec::new();
+    if keychain == Keychain::System {
+        arms.push(SecretArm::Keychain);
+    }
+    if matches!(file, FileArm::Present | FileArm::OptedIn) {
+        arms.push(SecretArm::File);
+    }
+    arms
 }
 
 pub struct PlatformSecrets {
@@ -43,9 +91,10 @@ pub struct PlatformSecrets {
     /// missing backend instead of collapsing into "will not persist".
     degraded_reason: Mutex<Option<String>>,
     fallback_path: PathBuf,
-    /// Set when the OS keychain is unavailable or failed a read-back.
-    degraded: AtomicBool,
-    file_store: AtomicBool,
+    /// The places a secret can live, in the order they are asked. Mutable because a
+    /// keychain that refuses a write leaves it. Empty means nothing can persist, so
+    /// writes stay in memory.
+    arms: Mutex<Vec<SecretArm>>,
     /// Why the encrypted file could not be read, when it exists but is not a file
     /// this build understands. Separate from `degraded_reason`: a damaged file says
     /// nothing about the keychain, so it must not switch the keychain off.
@@ -55,34 +104,41 @@ pub struct PlatformSecrets {
 
 impl PlatformSecrets {
     pub fn new(data_dir: &Path) -> Self {
-        Self::open(data_dir, cfg!(target_os = "linux"))
+        let keychain = if cfg!(target_os = "linux") {
+            Keychain::Absent
+        } else {
+            Keychain::System
+        };
+        Self::open(data_dir, keychain)
     }
 
-    fn open(data_dir: &Path, degraded: bool) -> Self {
+    fn open(data_dir: &Path, keychain: Keychain) -> Self {
         std::fs::create_dir_all(data_dir).ok();
         let fallback_path = data_dir.join("secrets.enc");
         // The file's existence is the opt-in. Nothing creates it except an
         // explicit request, and remembering the decision in a second place would
         // let the two disagree.
-        let file_store = AtomicBool::new(fallback_path.exists());
+        let file = if fallback_path.exists() {
+            FileArm::Present
+        } else {
+            FileArm::Off
+        };
         Self {
+            arms: Mutex::new(store_arms(keychain, file)),
             fallback_path,
-            // Off the keychain the file is only a fallback; degraded means there
-            // is no keychain at all, so nothing touches disk until opt-in.
-            degraded: AtomicBool::new(degraded),
             degraded_reason: Mutex::new(None),
-            file_store,
             file_problem: Mutex::new(None),
             memory: Mutex::new(HashMap::new()),
         }
     }
 
-    // Only the system-key-store branches above call this. Linux has no such
-    // branch, and a `#[cfg]` here is honest where an `#[allow(dead_code)]` would
-    // hide the next function that really is unused.
-    #[cfg(not(target_os = "linux"))]
-    fn give_up(&self, why: String) {
-        self.degraded.store(true, Ordering::Relaxed);
+    /// Take the keychain out of the chain, and keep the first reason it gave: a
+    /// later failure must not overwrite the one that told the user what to fix.
+    fn drop_keychain(&self, why: String) {
+        self.arms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|arm| *arm != SecretArm::Keychain);
         if let Ok(mut slot) = self.degraded_reason.lock() {
             slot.get_or_insert(why);
         }
@@ -92,20 +148,28 @@ impl PlatformSecrets {
         self.degraded_reason.lock().ok().and_then(|r| r.clone())
     }
 
-    pub fn is_degraded(&self) -> bool {
-        self.degraded.load(Ordering::Relaxed)
+    /// The arms this store asks, in order, so a diagnostic can name the one that
+    /// answers instead of guessing from whatever happens to be on disk.
+    pub fn arms(&self) -> Vec<SecretArm> {
+        self.arms.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// True when secrets are memory-only and the caller could still opt in to
-    /// writing them to disk. The UI is expected to ask before that happens.
+    /// The chain is empty: nothing asked can keep a secret, so writes stay in this
+    /// process and die with it.
+    pub fn is_degraded(&self) -> bool {
+        self.arms().is_empty()
+    }
+
+    /// True when nothing can persist, so the caller could still opt in to writing
+    /// secrets to disk. The UI is expected to ask before that happens.
     pub fn needs_opt_in(&self) -> bool {
-        self.is_degraded() && !self.file_store.load(Ordering::Relaxed)
+        self.is_degraded()
     }
 
     /// Start persisting to `secrets.enc`, carrying over anything already held in
     /// memory so an opt-in does not lose a key the user just typed.
     pub fn opt_in_file_store(&self) -> Result<()> {
-        if self.file_store.load(Ordering::Relaxed) {
+        if self.arms().contains(&SecretArm::File) {
             return Ok(());
         }
         let pending = self.memory_snapshot();
@@ -119,7 +183,16 @@ impl PlatformSecrets {
         }
         self.write_store(&items)?;
         self.memory().clear();
-        self.file_store.store(true, Ordering::Relaxed);
+        // Re-derived, not pushed: the pure function stays the only place that
+        // decides what the chain is. Opting in adds a fallback and leaves a working
+        // keychain where it was.
+        let keychain = if self.arms().contains(&SecretArm::Keychain) {
+            Keychain::System
+        } else {
+            Keychain::Absent
+        };
+        *self.arms.lock().unwrap_or_else(|e| e.into_inner()) =
+            store_arms(keychain, FileArm::OptedIn);
         Ok(())
     }
 
@@ -274,54 +347,82 @@ mod keychain {
     }
 }
 
-impl Secrets for PlatformSecrets {
-    fn get(&self, key: &str) -> Result<Option<SecretString>> {
-        #[cfg(not(target_os = "linux"))]
-        if !self.is_degraded() {
-            match keychain::get(key) {
-                Ok(Some(v)) => return Ok(Some(SecretString::from(v))),
-                Ok(None) => {}
-                // A store that cannot be read is not a store that answered
-                // "no key". Claiming durability after a failed read would
-                // report a key as saved that the next process cannot find.
-                Err(e) => self.give_up(e.to_string()),
-            }
-        }
-        if let Some(bytes) = self.memory().get(key) {
-            return Ok(Some(SecretString::from(
-                String::from_utf8_lossy(bytes).to_string(),
-            )));
-        }
-        if self.file_store.load(Ordering::Relaxed) {
-            return Ok(self.file_get(key)?.map(SecretString::from));
-        }
+/// Linux compiles no key store backend, so this arm never enters the chain. The
+/// stub exists so the chain is written once, with no `cfg` inside `get` and `set`:
+/// a shape that reads the same on every platform is a shape that can be reviewed
+/// on any of them. Reached anyway, it answers like the empty store it is.
+#[cfg(target_os = "linux")]
+mod keychain {
+    use openclicky_core::error::{Error, Result};
+
+    pub fn get(_key: &str) -> Result<Option<String>> {
         Ok(None)
     }
 
-    fn set(&self, key: &str, value: &SecretString) -> Result<()> {
-        #[cfg(not(target_os = "linux"))]
-        if !self.is_degraded() {
-            // A successful write that cannot be read back is not a success.
-            let wrote = keychain::set(key, value.expose());
-            let read_back = keychain::get(key);
-            if wrote.is_ok() && matches!(&read_back, Ok(Some(v)) if v == value.expose()) {
-                return Ok(());
-            }
-            // The keychain did not take it: remember why, then keep the secret in
-            // memory. Which of the two halves failed matters, because a refused
-            // write is a permission problem and a failed read-back is an ACL one.
-            let why = match (&wrote, &read_back) {
-                (Err(e), _) => format!("write refused: {e}"),
-                (Ok(()), Err(e)) => format!("written but unreadable: {e}"),
-                (Ok(()), Ok(None)) =>
-                    "written, then not found when read back: the keychain accepted it and did not keep it"
-                        .to_string(),
-                _ => "written, then read back a different value".to_string(),
+    pub fn set(_key: &str, _value: &str) -> Result<()> {
+        Err(Error::Internal("this build has no system key store".into()))
+    }
+
+    pub fn delete(_key: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl Secrets for PlatformSecrets {
+    fn get(&self, key: &str) -> Result<Option<SecretString>> {
+        for arm in self.arms() {
+            let hit = match arm {
+                SecretArm::Keychain => match keychain::get(key) {
+                    Ok(found) => found,
+                    // A store that cannot be read is not a store that answered "no
+                    // key". Keeping the arm would report a key as saved that the
+                    // next process cannot find, so it leaves the chain and the arm
+                    // after it answers instead.
+                    Err(e) => {
+                        self.drop_keychain(e.to_string());
+                        None
+                    }
+                },
+                SecretArm::File => self.file_get(key)?,
             };
-            self.give_up(why);
+            if let Some(value) = hit {
+                return Ok(Some(SecretString::from(value)));
+            }
         }
-        if self.file_store.load(Ordering::Relaxed) {
-            return self.file_set(key, value.expose());
+        Ok(self
+            .memory()
+            .get(key)
+            .map(|bytes| SecretString::from(String::from_utf8_lossy(bytes).to_string())))
+    }
+
+    fn set(&self, key: &str, value: &SecretString) -> Result<()> {
+        // Walked from a snapshot: `drop_keychain` edits the chain, and a keychain
+        // that just refused the write must hand the secret to the file rather than
+        // end the walk.
+        for arm in self.arms() {
+            match arm {
+                SecretArm::Keychain => {
+                    let wrote = keychain::set(key, value.expose());
+                    let read_back = keychain::get(key);
+                    // A successful write that cannot be read back is not a success.
+                    if wrote.is_ok() && matches!(&read_back, Ok(Some(v)) if v == value.expose()) {
+                        return Ok(());
+                    }
+                    // Which of the two halves failed matters, because a refused
+                    // write is a permission problem and a failed read-back is an
+                    // ACL one.
+                    let why = match (&wrote, &read_back) {
+                        (Err(e), _) => format!("write refused: {e}"),
+                        (Ok(()), Err(e)) => format!("written but unreadable: {e}"),
+                        (Ok(()), Ok(None)) => {
+                            "written, then not found when read back: the keychain accepted it and did not keep it".to_string()
+                        }
+                        _ => "written, then read back a different value".to_string(),
+                    };
+                    self.drop_keychain(why);
+                }
+                SecretArm::File => return self.file_set(key, value.expose()),
+            }
         }
         self.memory()
             .insert(key.to_string(), value.expose().as_bytes().to_vec());
@@ -329,11 +430,13 @@ impl Secrets for PlatformSecrets {
     }
 
     fn is_durable(&self) -> bool {
-        durable(self.file_store.load(Ordering::Relaxed), self.is_degraded())
+        // Every arm in the chain outlives this process. An empty chain is memory,
+        // and memory dies with the process.
+        !self.arms().is_empty()
     }
 
     fn degraded_reason(&self) -> Option<String> {
-        PlatformSecrets::degraded_reason(self)
+        self.degraded_reason()
     }
 
     fn allow_file_store(&self) -> Result<()> {
@@ -341,13 +444,15 @@ impl Secrets for PlatformSecrets {
     }
 
     fn delete(&self, key: &str) -> Result<()> {
-        #[cfg(not(target_os = "linux"))]
-        if !self.is_degraded() {
-            let _ = keychain::delete(key);
-        }
         self.memory().remove(key);
-        if self.file_store.load(Ordering::Relaxed) {
-            return self.file_delete(key);
+        for arm in self.arms() {
+            match arm {
+                // Best effort: a key that was never in the keychain is not an error.
+                SecretArm::Keychain => {
+                    let _ = keychain::delete(key);
+                }
+                SecretArm::File => return self.file_delete(key),
+            }
         }
         Ok(())
     }
@@ -437,18 +542,15 @@ mod tests {
 
     fn memory_only() -> (tempfile::TempDir, PlatformSecrets) {
         let dir = tempfile::tempdir().unwrap();
-        let store = PlatformSecrets::open(dir.path(), true);
+        let store = PlatformSecrets::open(dir.path(), Keychain::Absent);
         (dir, store)
     }
 
-    // Same reason as `give_up` itself: the refusal it describes only exists where
-    // there is a system key store to refuse.
-    #[cfg(not(target_os = "linux"))]
     #[test]
     fn a_refusal_keeps_the_backends_own_words() {
         let (_dir, store) = memory_only();
         assert_eq!(store.degraded_reason(), None, "nothing has failed yet");
-        store.give_up("write refused: errSecMissingEntitlement".to_string());
+        store.drop_keychain("write refused: errSecMissingEntitlement".to_string());
         assert!(!store.is_durable());
         assert_eq!(
             store.degraded_reason().as_deref(),
@@ -456,7 +558,7 @@ mod tests {
             "the user has to be able to tell a refused ACL from a locked keychain"
         );
         // The first reason wins: a later failure must not overwrite the useful one.
-        store.give_up("written but unreadable: something else".to_string());
+        store.drop_keychain("written but unreadable: something else".to_string());
         assert!(store
             .degraded_reason()
             .unwrap()
@@ -464,11 +566,11 @@ mod tests {
     }
 
     fn disk_store() -> (tempfile::TempDir, PlatformSecrets) {
-        // `true` means "no system key store". A test must never reach the login
-        // keychain: `set` would write into the developer's own, and macOS asks for a
-        // password for every rebuilt test binary.
+        // `Keychain::Absent` means "no system key store". A test must never reach
+        // the login keychain: `set` would write into the developer's own, and macOS
+        // asks for a password for every rebuilt test binary.
         let dir = tempfile::tempdir().unwrap();
-        let store = PlatformSecrets::open(dir.path(), true);
+        let store = PlatformSecrets::open(dir.path(), Keychain::Absent);
         store.opt_in_file_store().unwrap();
         (dir, store)
     }
@@ -479,7 +581,7 @@ mod tests {
         store
             .set("provider/default", &SecretString::from("sk-test"))
             .unwrap();
-        let restarted = PlatformSecrets::open(dir.path(), true);
+        let restarted = PlatformSecrets::open(dir.path(), Keychain::Absent);
         assert!(
             restarted.is_durable(),
             "the file is the opt-in, so a new instance inherits the decision"
@@ -490,20 +592,41 @@ mod tests {
         );
     }
 
+    /// The table in the module doc, asserted here because it is the whole policy
+    /// and every machine can check it. #209 aimed at this and could run only one
+    /// column of it.
     #[test]
-    fn durability_is_decided_by_the_file_store_and_the_keychain() {
-        assert!(
-            durable(true, true),
-            "a file store survives without a keychain"
+    fn the_chain_is_the_keychain_then_the_file() {
+        use FileArm::{Off, OptedIn, Present};
+
+        assert_eq!(
+            store_arms(Keychain::System, Off),
+            vec![SecretArm::Keychain],
+            "a working keychain needs no file, and an unasked file is never written"
         );
-        assert!(durable(true, false));
-        assert!(
-            durable(false, false),
-            "an accepted keychain write survives this process"
+        assert_eq!(
+            store_arms(Keychain::System, Present),
+            vec![SecretArm::Keychain, SecretArm::File],
+            "the file answers when the keychain misses, so it is asked second"
         );
-        assert!(
-            !durable(false, true),
-            "memory dies with the process, so nothing was stored"
+        assert_eq!(
+            store_arms(Keychain::System, OptedIn),
+            store_arms(Keychain::System, Present)
+        );
+
+        assert_eq!(
+            store_arms(Keychain::Absent, Off),
+            Vec::new(),
+            "nothing can persist, so writes stay in memory and the store says so"
+        );
+        assert_eq!(
+            store_arms(Keychain::Absent, Present),
+            vec![SecretArm::File],
+            "Linux has no keychain, so the file is the only way to persist"
+        );
+        assert_eq!(
+            store_arms(Keychain::Absent, OptedIn),
+            store_arms(Keychain::Absent, Present)
         );
     }
 
@@ -547,7 +670,7 @@ mod tests {
             assert_eq!(mode, 0o600, "store file must be owner-only");
         }
 
-        let reopened = PlatformSecrets::open(dir.path(), true);
+        let reopened = PlatformSecrets::open(dir.path(), Keychain::Absent);
         reopened.opt_in_file_store().unwrap();
         assert_eq!(reopened.get("a").unwrap().unwrap().expose(), "one");
         assert_eq!(reopened.get("b").unwrap().unwrap().expose(), "two");
@@ -618,5 +741,61 @@ mod tests {
 
         std::fs::write(&path, b"not our format").unwrap();
         assert!(store.get("k").unwrap().is_none());
+    }
+
+    /// The reader here is a second process, not a second instance. An instance in
+    /// this process shares the map that just answered, so nothing else in this file
+    /// can see a key fail to reach the disk. `#209` changed how Linux decides
+    /// durability with no way to run the decision; this is the missing half.
+    const RESTART_DIR_ENV: &str = "OPENCLICKY_RESTART_DATA_DIR";
+    const RESTART_TEST: &str = "a_key_written_by_one_process_is_read_by_the_next";
+    const RESTART_KEY: &str = "provider/default";
+    const RESTART_VALUE: &str = "a-value-only-the-file-can-hand-back";
+
+    #[test]
+    fn a_key_written_by_one_process_is_read_by_the_next() {
+        // `Keychain::Absent` forces the no-keychain chain: what `new` builds on
+        // Linux, and what a locked or refused keychain leaves behind everywhere else.
+        let Some(dir) = std::env::var_os(RESTART_DIR_ENV) else {
+            let dir = tempfile::tempdir().unwrap();
+            let writer = PlatformSecrets::open(dir.path(), Keychain::Absent);
+            writer.opt_in_file_store().unwrap();
+            writer
+                .set(RESTART_KEY, &SecretString::from(RESTART_VALUE))
+                .unwrap();
+            assert!(writer.is_durable(), "an opted-in file store is durable");
+
+            // The filter, not `--exact`: the child re-enters this test with the env
+            // var set, so it takes the read branch and never spawns again.
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg(RESTART_TEST)
+                .env(RESTART_DIR_ENV, dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "the process that read the store exited {:?}: {}{}",
+                child.status,
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        };
+
+        let path = PathBuf::from(dir);
+        let reader = PlatformSecrets::open(&path, Keychain::Absent);
+        assert!(
+            !reader.needs_opt_in(),
+            "the file is the opt-in, and a new process has to read its existence as one"
+        );
+        let read = reader
+            .get(RESTART_KEY)
+            .unwrap()
+            .map(|s| s.expose().to_owned());
+        assert_eq!(
+            read.as_deref(),
+            Some(RESTART_VALUE),
+            "the second process found no key, so the first one's write never reached the file"
+        );
     }
 }

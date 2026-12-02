@@ -195,3 +195,22 @@ jobs:
             exit 1
           }
           bash scripts/check-invariants.sh
+
+  keystore-restart:
+    # A second instance inside the same process proves nothing: the in-memory map
+    # answers and the file is never read. PR #209 changed how Linux decides
+    # durability and could not be checked on the machine that wrote it, so this job
+    # is the check that runs where the answer differs. No display and no keychain
+    # are involved: the encrypted file is the whole subject.
+    name: keystore-restart
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System deps (Linux)
+        run: bash scripts/linux-deps.sh
+      - name: Build the cli
+        run: cargo build -p openclicky-cli
+      - name: A key one process writes, the next process reads
+        run: bash scripts/check-keystore-restart.sh target/debug/openclicky
