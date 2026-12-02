@@ -94,7 +94,11 @@ impl ChatProvider for Anthropic {
                 Duration::from_secs(180),
             )?;
             if !is_success(resp.status) {
-                return Err(classify_status(resp.status, &resp.text(), None));
+                return Err(classify_status(
+                    resp.status,
+                    &resp.text(),
+                    super::retry_after(&resp.headers),
+                ));
             }
             parse_messages(&resp.text())
         })
