@@ -1,0 +1,2 @@
+platform: any
+stream-with-no-events-is-not-an-answer|python3 scripts/break-one.py crates/core/src/providers/openai.rs "        if !saw_event {" "        if false {"|cargo test -q -p openclicky-core --test providers a_stream_that_delivers_no_events
