@@ -212,9 +212,7 @@ jobs:
       # that builds the window; asking for it here made this check red on packages
       # it never uses, which is a broken gate rather than a broken key store.
       - name: System deps (Linux)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev pkg-config
+        run: bash scripts/linux-deps.sh cli
       - name: Build the cli
         run: cargo build -p openclicky-cli
       - name: A key one process writes, the next process reads

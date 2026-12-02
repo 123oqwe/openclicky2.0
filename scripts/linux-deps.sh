@@ -24,6 +24,12 @@ case "$mode" in
       libsoup-3.0-dev libssl-dev libxkbcommon-dev libxkbcommon-x11-dev \
       libpipewire-0.3-dev libgbm-dev libdrm-dev libegl1-mesa-dev libwayland-dev
     ;;
+  cli)
+    # The command only. It links cpal through openclicky-platform, so it needs ALSA
+    # headers and pkg-config to find them; it needs none of the window's libraries,
+    # and asking for those made a CLI-only job depend on the window's dependency list.
+    ${SUDO:+$SUDO }apt-get install -y libasound2-dev pkg-config
+    ;;
   smoke)
     # A virtual display plus a session bus, because a WebKit GTK window exits
     # immediately without one.
