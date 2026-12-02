@@ -269,6 +269,16 @@ fn build_state(
     // Reported, not enforced: a config with a missing model still starts, and the
     // banner is how the user finds out why nothing works.
     issues.extend(config_issues(&paths.config_file(), &config));
+    // A Wayland session cannot inject or draw a pointer, and the key press that does
+    // nothing is otherwise indistinguishable from a bug in the app.
+    let session = openclicky_platform::session::classify(
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+        std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+        std::env::var("DISPLAY").ok().as_deref(),
+    );
+    if let Some(line) = openclicky_platform::session::notice(session) {
+        issues.push(line.to_string());
+    }
     let secrets = openclicky_platform::open_secrets(&paths.data_dir);
     let store = Arc::from(Store::open(&paths.db_file())?);
     let http: Arc<dyn HttpTransport> = Arc::from(UreqTransport::default());
