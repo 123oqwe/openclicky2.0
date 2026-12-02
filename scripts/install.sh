@@ -184,6 +184,10 @@ require_runnable() {
     printf '%s' "$out"
 }
 
+# Set to 0 when the desktop shell was unpacked but its libraries are missing, so the
+# installer does not end by exec'ing something the loader will refuse.
+desktop_launchable=1
+
 install_desktop() {
     local base pattern name
     base="$(release_base)"
@@ -264,6 +268,10 @@ Terminal=false
 Categories=Utility;
 DESKTOP
         bash "$(dirname "$0")/check-linux-deps.sh" || {
+            # Installed, but the loader will refuse it. Keep the CLI usable and skip
+            # the automatic start: an exec that dies on a missing library turns a
+            # successful install into a failed command.
+            desktop_launchable=0
             say "  installed ${PREFIX}/openclicky-desktop, but it will not start until the packages above are installed"
             return 0
         }
@@ -305,6 +313,10 @@ launch() {
             ;;
         linux)
             [ -x "$PREFIX/openclicky-desktop" ] || return 0
+            [ "$desktop_launchable" = "1" ] || {
+                say "not starting the window: its libraries are missing. Install them and run: $PREFIX/openclicky-desktop"
+                return 0
+            }
             say "starting OpenClicky"
             exec "$PREFIX/openclicky-desktop"
             ;;
