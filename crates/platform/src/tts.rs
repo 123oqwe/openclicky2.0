@@ -156,6 +156,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_speech_report_names_a_backend_or_a_package() {
+        let line = report();
+        assert!(line.starts_with("speech: "), "doctor prints this verbatim: {line}");
+        let names_something = ["say", "Speech", "spd-say", "espeak-ng"]
+            .iter()
+            .any(|n| line.contains(n));
+        assert!(
+            names_something,
+            "a line that names no backend and no package leaves the user with nothing to install: {line}"
+        );
+    }
+
+    #[test]
     fn the_unix_backend_is_chosen_from_what_is_installed() {
         assert_eq!(unix_backend(true, true), Some("spd-say"), "spd-say wins when both exist");
         assert_eq!(unix_backend(true, false), Some("spd-say"));
