@@ -81,11 +81,22 @@ impl AudioSource for CpalAudio {
         let stream_config: cpal::StreamConfig = config.into();
 
         let write = buffer.clone();
+        // The ceiling is enforced here, in the callback, because this is where the memory
+        // grows: a key held down for an hour used to fill it sample by sample. Checked once
+        // per callback rather than per sample, so the mutex is taken once either way.
+        let rate = inner.sample_rate;
+        let channels = inner.channels;
         let err_fn = |e| eprintln!("audio: {e}");
         let stream = match format {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 stream_config,
-                move |data: &[f32], _| write.lock().unwrap().extend_from_slice(data),
+                move |data: &[f32], _| {
+                    let mut buf = write.lock().unwrap();
+                    if openclicky_core::ports::at_recording_limit(buf.len(), rate, channels) {
+                        return;
+                    }
+                    buf.extend_from_slice(data);
+                },
                 err_fn,
                 None,
             ),
