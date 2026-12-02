@@ -23,8 +23,8 @@ irm https://raw.githubusercontent.com/123oqwe/openclicky2.0/main/scripts/install
 That installs `openclicky` into `~/.local/bin`. On a fresh macOS that directory is not on
 your PATH yet, so the script prints the one line that adds it and you paste it once.
 Where the release carries a desktop shell for your machine, the script installs that too:
-`OpenClicky.app` on macOS, the AppImage plus a menu entry on Linux, and the installer on
-Windows. Then it starts it.
+`OpenClicky.app` on macOS, the window unpacked from the `.deb` plus a menu entry on Linux,
+and the installer on Windows. Then it starts it.
 
 On Linux a release is two artifacts: the `openclicky` command, and the desktop shell that
 opens the window. Each needs its own set of shared libraries, and they fail in opposite
