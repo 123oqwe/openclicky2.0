@@ -1008,7 +1008,23 @@ impl TaskRunner {
                 self.cancel(task_id)?;
                 return self.get(task_id);
             }
-            let outcome = self.step(task_id)?;
+            // A step that returns an error used to leave the task in whatever state it
+            // was in, so the window kept showing it as running with no reason and no end.
+            // The failure is recorded here, where the state lives, not left to a caller
+            // that only sees a `Result` it has nowhere to put.
+            let outcome = match self.step(task_id) {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    let mut task = self.get(task_id)?;
+                    self.persist(
+                        &mut task,
+                        TaskState::Failed,
+                        Some(e.user_message()),
+                        Some(e.code().to_string()),
+                    )?;
+                    return self.get(task_id);
+                }
+            };
             if outcome.state.is_terminal()
                 || matches!(
                     outcome.state,
