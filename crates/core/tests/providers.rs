@@ -490,7 +490,7 @@ fn wav_header_is_well_formed() {
         pcm: vec![0i16; 160],
         sample_rate: 16_000,
         channels: 1,
-            truncated: false,
+        truncated: false,
     };
     let wav = openai::encode_wav(&clip);
     assert_eq!(&wav[0..4], b"RIFF");
@@ -775,7 +775,7 @@ fn dictation_goes_to_the_configured_stt_base() {
         pcm: vec![0i16; 160],
         sample_rate: 16_000,
         channels: 1,
-            truncated: false,
+        truncated: false,
     };
     let t = openai::OpenAiStt::new(http.clone(), c, key())
         .transcribe(&clip, None)
@@ -797,7 +797,7 @@ fn an_empty_stt_base_falls_back_to_the_chat_base() {
         pcm: vec![0i16; 160],
         sample_rate: 16_000,
         channels: 1,
-            truncated: false,
+        truncated: false,
     };
     let t = openai::OpenAiStt::new(http.clone(), c, key())
         .transcribe(&clip, None)
