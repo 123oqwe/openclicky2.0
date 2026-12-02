@@ -445,6 +445,30 @@ fn a_spoken_answer_nobody_reads_never_buys_the_deep_tier() {
 }
 
 #[test]
+fn a_spoken_question_keeps_the_tier_its_words_earned() {
+    // The desktop drops the answer for a task and shows it for a question, and it
+    // cannot tell which before the sentence exists. Passing "nobody reads this" for
+    // every spoken turn made every question cheap, 为什么 included.
+    let h = harness(HarnessOpts {
+        transcript: "这个报错为什么会出现".into(),
+        chat: vec![ScriptedChat::text("好。")],
+        ..Default::default()
+    });
+    {
+        let mut config = h.config.write().unwrap();
+        config.provider.deep_model = "deep-model-marker".into();
+        config.provider.fast_model = "fast-model-marker".into();
+    }
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    let spoken = engine.on_hotkey_up().unwrap();
+    assert_eq!(
+        spoken.model, "deep-model-marker",
+        "a spoken question is shown, so the word that earned the deep tier still counts"
+    );
+}
+
+#[test]
 fn typed_answers_stream_deltas_then_the_answer() {
     let h = harness(HarnessOpts {
         chat: vec![ScriptedChat::text(
