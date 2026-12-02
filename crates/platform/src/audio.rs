@@ -34,10 +34,23 @@ impl CpalAudio {
     fn clip(&self, inner: &Inner) -> AudioClip {
         let raw = inner.samples.lock().unwrap().clone();
         let mono = to_mono(&raw, inner.channels);
+        // Cut at the ceiling here as well as in the engine: a request that carries an hour
+        // of audio is rejected outright by every provider, and the person loses the turn
+        // instead of the tail of it.
+        let max_frames = openclicky_core::ports::max_recording_frames(inner.sample_rate);
+        // Beyond the ceiling, not at it: a clip that stopped exactly on the limit holds
+        // everything it was allowed to hold.
+        let truncated = mono.len() > max_frames;
+        let mono: Vec<f32> = if truncated {
+            mono[..max_frames].to_vec()
+        } else {
+            mono
+        };
         AudioClip {
             pcm: resample(&mono, inner.sample_rate, 16_000),
             sample_rate: 16_000,
             channels: 1,
+            truncated,
         }
     }
 }
@@ -69,11 +82,24 @@ impl AudioSource for CpalAudio {
         let stream_config: cpal::StreamConfig = config.into();
 
         let write = buffer.clone();
+        // The ceiling is enforced here, in the callback, because this is where the memory
+        // grows: a key held down for an hour used to fill it sample by sample. Checked once
+        // per callback rather than per sample, so the mutex is taken once either way.
+        let rate = inner.sample_rate;
+        let channels = inner.channels;
         let err_fn = |e| eprintln!("audio: {e}");
         let stream = match format {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 stream_config,
-                move |data: &[f32], _| write.lock().unwrap().extend_from_slice(data),
+                move |data: &[f32], _| {
+                    let mut buf = write.lock().unwrap();
+                    if buf.len() / channels.max(1) as usize
+                        >= openclicky_core::ports::max_recording_frames(rate)
+                    {
+                        return;
+                    }
+                    buf.extend_from_slice(data);
+                },
                 err_fn,
                 None,
             ),
@@ -81,6 +107,11 @@ impl AudioSource for CpalAudio {
                 stream_config,
                 move |data: &[i16], _| {
                     let mut b = write.lock().unwrap();
+                    if b.len() / channels.max(1) as usize
+                        >= openclicky_core::ports::max_recording_frames(rate)
+                    {
+                        return;
+                    }
                     b.extend(data.iter().map(|s| *s as f32 / 32768.0));
                 },
                 err_fn,
@@ -90,6 +121,11 @@ impl AudioSource for CpalAudio {
                 stream_config,
                 move |data: &[u16], _| {
                     let mut b = write.lock().unwrap();
+                    if b.len() / channels.max(1) as usize
+                        >= openclicky_core::ports::max_recording_frames(rate)
+                    {
+                        return;
+                    }
                     b.extend(data.iter().map(|s| (*s as f32 - 32768.0) / 32768.0));
                 },
                 err_fn,

@@ -268,6 +268,7 @@ mod tests {
         }
         fn stop(&self) -> openclicky_core::error::Result<openclicky_core::ports::AudioClip> {
             Ok(openclicky_core::ports::AudioClip {
+                truncated: false,
                 pcm: Vec::new(),
                 sample_rate: 16_000,
                 channels: 1,
