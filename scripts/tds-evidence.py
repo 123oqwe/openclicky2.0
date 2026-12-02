@@ -33,7 +33,7 @@ ROWS = [
  ("TC-AUDIO-001", "上限是一个按帧计的单一数字，回调与 clip 都用它", "TC-AUDIO-001", "已实现",
   "crates/core/src/ports.rs::the_ceiling_is_two_minutes_of_frames_not_samples", ""),
  ("TC-AUDIO-002", "采样率为零不算除零，也不触发上限", "TC-AUDIO-002", "已实现",
-  "crates/core/src/ports.rs::a_zero_rate_is_not_a_division_by_zero", ""),
+  "crates/core/src/ports.rs::a_zero_rate_has_no_frames_rather_than_dividing_by_zero", ""),
  ("TC-I18N-001", "中文是默认语言，英文由 OPENCLICKY_LANG 开关打开（解析与读取都有用例）", "TC-I18N-001", "已实现",
   "crates/core/src/error.rs::chinese_is_the_default_language", ""),
  ("TC-I18N-002", "核心每条 Error 变体（含三种权限）的英文不是中文的副本", "TC-I18N-002", "已实现",
