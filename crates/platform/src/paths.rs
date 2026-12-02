@@ -81,12 +81,13 @@ fn harden(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+// Unix only, module and all: the assertion is about mode bits, and on Windows the
+// `use super::*` below would be an unused import that clippy rejects.
+#[cfg(all(test, unix))]
 mod privacy_tests {
     use super::*;
 
     #[test]
-    #[cfg(unix)]
     fn the_data_directory_is_readable_only_by_this_user() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();

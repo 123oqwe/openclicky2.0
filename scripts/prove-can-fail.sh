@@ -121,7 +121,7 @@ prove() {
 
 # Every case lives in scripts/prove-can-fail.d/*.case, one line each:
 #
-#   platform: linux | darwin | windows | any     (optional, first line, default any)
+#   platform: linux | darwin | unix | windows | any   (optional, first line, default any)
 #   name|break command|check command
 #
 # One directory, two readers. A case that exists but cannot be parsed is listed and
