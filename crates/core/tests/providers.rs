@@ -131,7 +131,6 @@ fn openai_parses_text_tools_and_usage() {
 }
 
 #[test]
-#[test]
 fn a_redirect_is_not_an_answer() {
     // A 3xx used to fall through every `if status >= 400` guard: the body is a redirect
     // page, the parse finds no text, and the person gets neither an answer nor an error.
@@ -157,6 +156,7 @@ fn a_redirect_is_not_an_answer() {
     );
 }
 
+#[test]
 fn openai_stream_accumulates_deltas() {
     let http = FakeHttp::sse(vec![
         "data: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}",
