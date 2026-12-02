@@ -37,9 +37,10 @@ impl CpalAudio {
         // Cut at the ceiling here as well as in the engine: a request that carries an hour
         // of audio is rejected outright by every provider, and the person loses the turn
         // instead of the tail of it.
+        let truncated =
+            openclicky_core::ports::at_recording_limit(mono.len(), inner.sample_rate, 1);
         let max_frames =
             (openclicky_core::ports::MAX_RECORDING_MS * inner.sample_rate as u64 / 1000) as usize;
-        let truncated = mono.len() > max_frames;
         let mono: Vec<f32> = if truncated {
             mono[..max_frames].to_vec()
         } else {
@@ -104,6 +105,9 @@ impl AudioSource for CpalAudio {
                 stream_config,
                 move |data: &[i16], _| {
                     let mut b = write.lock().unwrap();
+                    if openclicky_core::ports::at_recording_limit(b.len(), rate, channels) {
+                        return;
+                    }
                     b.extend(data.iter().map(|s| *s as f32 / 32768.0));
                 },
                 err_fn,
@@ -113,6 +117,9 @@ impl AudioSource for CpalAudio {
                 stream_config,
                 move |data: &[u16], _| {
                     let mut b = write.lock().unwrap();
+                    if openclicky_core::ports::at_recording_limit(b.len(), rate, channels) {
+                        return;
+                    }
                     b.extend(data.iter().map(|s| (*s as f32 - 32768.0) / 32768.0));
                 },
                 err_fn,
