@@ -141,20 +141,40 @@ fn retry_delays() -> [std::time::Duration; 2] {
 }
 
 pub(crate) fn with_retries<T>(mut op: impl FnMut() -> Result<T>) -> Result<T> {
-    let mut delays = retry_delays().into_iter();
+    let mut attempt = 0usize;
     loop {
         match op() {
             Ok(value) => return Ok(value),
             Err(error) => {
-                if !error.retryable() {
-                    return Err(error);
-                }
-                match delays.next() {
+                match delay_for(&error, attempt) {
                     Some(delay) => std::thread::sleep(delay),
                     None => return Err(error),
                 }
+                attempt += 1;
             }
         }
+    }
+}
+
+/// How long to wait before the next attempt, or `None` when the error is final.
+///
+/// A provider that answers 429 with `Retry-After` is telling us how long it needs.
+/// That number used to be parsed into `RateLimited { retry_after }` and then ignored,
+/// so a provider asking for thirty seconds got two quick retries that failed the same
+/// way and cost the person a third request.
+pub(crate) fn delay_for(error: &Error, attempt: usize) -> Option<std::time::Duration> {
+    // The attempt count is the budget for every retryable error, the stated-delay arm
+    // included. Honouring `Retry-After` without it turned a provider that keeps asking
+    // for thirty seconds into an endless loop of thirty-second waits.
+    if attempt >= retry_delays().len() {
+        return None;
+    }
+    match error {
+        Error::RateLimited {
+            retry_after: Some(secs),
+        } if *secs > 0.0 => Some(std::time::Duration::from_secs_f64(secs.min(30.0))),
+        other if other.retryable() => retry_delays().get(attempt).copied(),
+        _ => None,
     }
 }
 
@@ -193,4 +213,47 @@ pub(crate) fn retry_after(headers: &[(String, String)]) -> Option<f64> {
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
         .and_then(|(_, v)| v.trim().parse::<f64>().ok())
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::delay_for;
+    use crate::error::Error;
+    use std::time::Duration;
+
+    #[test]
+    fn the_servers_retry_after_is_what_we_wait() {
+        let err = Error::RateLimited {
+            retry_after: Some(7.0),
+        };
+        assert_eq!(delay_for(&err, 0), Some(Duration::from_secs(7)));
+        assert_eq!(
+            delay_for(&err, 1),
+            Some(Duration::from_secs(7)),
+            "a stated delay does not shrink with attempts"
+        );
+        assert_eq!(
+            delay_for(&err, 2),
+            None,
+            "the attempt budget applies to a stated delay too, or a provider that keeps saying 30s loops forever"
+        );
+    }
+
+    #[test]
+    fn a_rate_limit_without_a_delay_falls_back_to_the_backoff() {
+        let err = Error::RateLimited { retry_after: None };
+        assert_eq!(delay_for(&err, 0), Some(Duration::from_millis(500)));
+        assert_eq!(delay_for(&err, 1), Some(Duration::from_secs(2)));
+        assert_eq!(delay_for(&err, 2), None, "two retries, then give up");
+    }
+
+    #[test]
+    fn an_absurd_delay_is_capped_and_a_final_error_is_final() {
+        let huge = Error::RateLimited {
+            retry_after: Some(600.0),
+        };
+        assert_eq!(delay_for(&huge, 0), Some(Duration::from_secs(30)));
+        assert_eq!(delay_for(&Error::AuthFailed, 0), None);
+        assert_eq!(delay_for(&Error::NoApiKey, 0), None);
+    }
 }
