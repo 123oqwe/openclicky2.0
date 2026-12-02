@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::ports::*;
 
-use super::{classify_status, truncate};
+use super::{classify_status, is_success, truncate};
 
 pub struct Anthropic {
     http: Arc<dyn HttpTransport>,
@@ -93,7 +93,7 @@ impl ChatProvider for Anthropic {
                 &self.body(req, false),
                 Duration::from_secs(180),
             )?;
-            if resp.status >= 400 {
+            if !is_success(resp.status) {
                 return Err(classify_status(resp.status, &resp.text(), None));
             }
             parse_messages(&resp.text())
@@ -166,7 +166,7 @@ impl ChatProvider for Anthropic {
             &self.headers(),
             Duration::from_secs(20),
         )?;
-        if resp.status >= 400 {
+        if !is_success(resp.status) {
             return Err(classify_status(resp.status, &resp.text(), None));
         }
         let v: Value =

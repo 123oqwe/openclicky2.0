@@ -1,0 +1,2 @@
+platform: any
+redirect-is-not-an-answer|python3 scripts/break-one.py crates/core/src/providers/mod.rs "    (200..300).contains(&status)" "    status < 400"|cargo test -q -p openclicky-core --test providers a_redirect_is_not_an_answer
