@@ -179,7 +179,12 @@ impl VoiceEngine {
     pub fn on_hotkey_up_with_trail(
         &self,
         trail: Option<crate::geom::Trail>,
-        answer_is_shown: bool,
+        // Whether this caller shows the answer for an utterance it turned into a
+        // task. The desktop does not — main.rs creates a task and drops the text —
+        // while `openclicky voice` prints whatever came back. An ordinary question
+        // is shown by both, so the fact alone cannot decide the tier; the sentence
+        // has to be read first, which happens inside.
+        shows_task_answers: bool,
     ) -> Result<AskOutcome> {
         let started = self.deps.clock.monotonic_ms();
         let started_at = self.deps.clock.now();
@@ -298,9 +303,10 @@ impl VoiceEngine {
         let tier = router::route(RouteInput {
             text: &transcript.text,
             has_screen: !shots.is_empty(),
-            // Moot while the answer is unread: `route` returns before it reads this.
+            // The typed path decides `is_task` from the sentence; here the caller has
+            // already said whether it wants the task path at all.
             is_task: false,
-            answer_is_shown,
+            answer_is_shown: shows_task_answers || !router::looks_like_task(&transcript.text),
         });
         let model = config.effective_model(tier);
         if model.is_empty() {
