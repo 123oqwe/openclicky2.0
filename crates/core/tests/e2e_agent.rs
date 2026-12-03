@@ -184,6 +184,23 @@ fn a_step_that_errors_fails_the_task_instead_of_leaving_it_running() {
 }
 
 #[test]
+fn a_runner_that_lost_the_task_does_not_execute_it() {
+    // `resume` bumps the epoch and keeps the task Running. The runner that started before
+    // the resume is not the owner any more: it must not run a step, and it must not report
+    // a failure for work it did not do.
+    let c = script(vec![tool_call("finish", json!({"result":"done"}))]);
+    let task = c.runner.create("做点什么").unwrap();
+    let stale = c.runner.get(&task.id).unwrap().epoch;
+    c.runner.resume(&task.id).unwrap();
+    let outcome = c.runner.step_if_owned(&task.id, Some(stale)).unwrap();
+    assert_eq!(
+        outcome.message, "stale runner: the task changed hands",
+        "the stale runner must refuse rather than step"
+    );
+    assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Running);
+}
+
+#[test]
 fn destructive_tool_waits_for_approval_and_denial_prevents_execution() {
     let c = script(vec![
         tool_call("fs_write", json!({"path":"a.txt","content":"x"})),

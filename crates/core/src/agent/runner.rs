@@ -226,7 +226,26 @@ impl TaskRunner {
 
     /// Advance exactly one step. Deterministic and directly testable.
     pub fn step(&self, task_id: &str) -> Result<StepOutcome> {
+        self.step_if_owned(task_id, None)
+    }
+
+    /// Run one step, but only if the caller still owns the task.
+    ///
+    /// `resume()` bumps the epoch while keeping the task `Running`, so a runner that
+    /// started before the resume must not execute or report anything: it is not the owner
+    /// any more. The check happens here, before the work, rather than at the point where a
+    /// failure is recorded, which is what left a stale error able to fail a live attempt.
+    pub fn step_if_owned(&self, task_id: &str, expected_epoch: Option<i64>) -> Result<StepOutcome> {
         let mut task = self.get(task_id)?;
+        if let Some(epoch) = expected_epoch {
+            if task.epoch != epoch {
+                return Ok(StepOutcome {
+                    state: task.state,
+                    tool: None,
+                    message: "stale runner: the task changed hands".into(),
+                });
+            }
+        }
 
         if task.state == TaskState::Queued {
             self.persist(&mut task, TaskState::Running, None, None)?;
@@ -1013,7 +1032,7 @@ impl TaskRunner {
             // The failure is recorded here, where the state lives, not left to a caller
             // that only sees a `Result` it has nowhere to put.
             let owned = self.get(task_id)?.epoch;
-            let outcome = match self.step(task_id) {
+            let outcome = match self.step_if_owned(task_id, Some(owned)) {
                 Ok(outcome) => outcome,
                 Err(e) => {
                     let mut task = self.get(task_id)?;
