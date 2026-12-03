@@ -1,2 +1,2 @@
 platform: any
-an-errored-step-fails-the-task|python3 scripts/break-one.py crates/core/src/agent/runner.rs "                        TaskState::Failed,\n                        Some(e.user_message())," "                        TaskState::Running,\n                        Some(e.user_message()),"|cargo test -q -p openclicky-core --test e2e_agent a_step_that_errors
+an-errored-step-fails-the-task|python3 scripts/break-one.py crates/core/src/agent/runner.rs "                            Some(e.user_message())," "                            None,"|cargo test -q -p openclicky-core --test e2e_agent a_step_that_errors

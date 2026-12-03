@@ -173,6 +173,14 @@ fn a_step_that_errors_fails_the_task_instead_of_leaving_it_running() {
         "an errored step must end the task, not leave it running"
     );
     assert_eq!(done.error_code.as_deref(), Some("E_INTERNAL"));
+    assert!(
+        done.result
+            .as_deref()
+            .unwrap_or("")
+            .contains("no response queued"),
+        "the reason has to reach the window, not just the state: {:?}",
+        done.result
+    );
 }
 
 #[test]
