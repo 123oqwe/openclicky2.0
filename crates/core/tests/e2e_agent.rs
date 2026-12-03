@@ -198,6 +198,10 @@ fn a_runner_that_lost_the_task_does_not_execute_it() {
         "the stale runner must refuse rather than step"
     );
     assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Running);
+    assert!(
+        c.chat.requests.lock().unwrap().is_empty(),
+        "the stale runner must not call the provider before refusing"
+    );
 }
 
 #[test]

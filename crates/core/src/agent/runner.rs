@@ -1022,6 +1022,10 @@ impl TaskRunner {
 
     /// Run until terminal, cancelled, or waiting for the user.
     pub fn run(&self, task_id: &str, cancel: &CancelToken) -> Result<Task> {
+        // Captured once, before the first step. Re-reading it each iteration let a stale
+        // runner adopt an epoch that `resume` had just bumped, and carry on running an
+        // attempt that was no longer its own.
+        let owned = self.get(task_id)?.epoch;
         loop {
             if cancel.is_cancelled() {
                 self.cancel(task_id)?;
@@ -1031,7 +1035,6 @@ impl TaskRunner {
             // was in, so the window kept showing it as running with no reason and no end.
             // The failure is recorded here, where the state lives, not left to a caller
             // that only sees a `Result` it has nowhere to put.
-            let owned = self.get(task_id)?.epoch;
             let outcome = match self.step_if_owned(task_id, Some(owned)) {
                 Ok(outcome) => outcome,
                 Err(e) => {
