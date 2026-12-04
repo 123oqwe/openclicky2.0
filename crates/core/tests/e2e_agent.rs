@@ -205,6 +205,25 @@ fn a_runner_that_lost_the_task_does_not_execute_it() {
 }
 
 #[test]
+fn a_directory_is_not_evidence() {
+    // `finish` with `"."` used to count: the path resolved inside the workspace and
+    // `metadata` succeeded, so the task came back Completed with a sha256 of a directory.
+    let c = script(vec![tool_call(
+        "finish",
+        json!({"result":"done","artifacts":["."]}),
+    )]);
+    let task = c.runner.create("做点什么").unwrap();
+    let outcome = c.runner.step(&task.id).unwrap();
+    assert_eq!(
+        outcome.state,
+        TaskState::CompletedUnverified,
+        "the workspace directory is not a produced file"
+    );
+    let t = c.runner.get(&task.id).unwrap();
+    assert_eq!(t.error_code.as_deref(), Some("no_evidence"));
+}
+
+#[test]
 fn destructive_tool_waits_for_approval_and_denial_prevents_execution() {
     let c = script(vec![
         tool_call("fs_write", json!({"path":"a.txt","content":"x"})),
