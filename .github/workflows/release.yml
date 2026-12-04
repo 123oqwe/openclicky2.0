@@ -107,6 +107,10 @@ jobs:
       - name: Package
         shell: bash
         run: |
+          # checkout writes safe.directory into the HOME it runs with; in a container
+          # job this step can see a different one, and git then refuses the repository
+          # as dubiously owned (exit 128) after a build that already succeeded.
+          git config --global --add safe.directory "$PWD" 2>/dev/null || true
           mkdir -p dist
           # The three CLI builds all produce "openclicky", and the publish job
           # flattens the artifacts, so the name has to carry the platform.
