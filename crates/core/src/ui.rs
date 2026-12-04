@@ -31,6 +31,7 @@ pub const KEYS: &[&str] = &[
     "dispatch",
     "no_tasks",
     "approval_hint",
+    "approval_hidden",
     "tool_risk",
     "undoable",
     "not_undoable",
@@ -124,6 +125,8 @@ pub fn label(key: &str, lang: Lang) -> &'static str {
         ("dispatch", Lang::En) => "Hand it over",
         ("no_tasks", Lang::Zh) => "还没有任务",
         ("no_tasks", Lang::En) => "No tasks yet",
+        ("approval_hidden", Lang::Zh) => "…还有 {n} 个字符未显示",
+        ("approval_hidden", Lang::En) => "…{n} more characters not shown",
         ("approval_hint", Lang::Zh) => "要动你的文件或对外发东西，需要你点头",
         ("approval_hint", Lang::En) => {
             "This touches your files or sends something out, so it needs your approval"

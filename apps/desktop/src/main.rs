@@ -142,10 +142,18 @@ fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
             kind: "approval",
             tool: Some(call.name.clone()),
             risk: Some(risk.as_str()),
-            summary: Some(openclicky_core::security::log_safe(
-                &call.args.to_string(),
-                200,
-            )),
+            summary: Some({
+                let (fields, hidden) = openclicky_core::security::approval_fields(&call.args, 200);
+                // Say what is not shown. A silent cut is how the path disappears from the
+                // card somebody is approving.
+                if hidden > 0 {
+                    let lang = openclicky_core::error::Lang::from_env();
+                    let notice = openclicky_core::ui::label("approval_hidden", lang);
+                    format!("{fields}\n{}", notice.replace("{n}", &hidden.to_string()))
+                } else {
+                    fields
+                }
+            }),
             undoable: !matches!(risk, Risk::Destructive | Risk::External),
             question: None,
         }
