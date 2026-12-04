@@ -31,13 +31,7 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/linux-deps.sh
       - name: Build
-        shell: bash
-        # Keep the whole thing. The build script's stderr is what the failing crate
-        # says, and Cargo's `target/.../output` only holds its stdout: that is why the
-        # last two failures published an empty "--- stderr" section.
-        run: |
-          set -o pipefail
-          cargo build --release -p openclicky-cli 2>&1 | tee /tmp/build.log
+        run: cargo build --release -p openclicky-cli
       - name: Package
         shell: bash
         run: |
@@ -75,7 +69,13 @@ jobs:
       - name: System deps (Linux)
         run: bash scripts/linux-deps.sh
       - name: Build
-        run: cargo build --release -p openclicky-cli
+        shell: bash
+        # Keep the whole thing. The build script's stderr is what the failing crate
+        # says, and Cargo's `target/.../output` only holds its stdout: that is why the
+        # last two failures published an empty "--- stderr" section.
+        run: |
+          set -o pipefail
+          cargo build --release -p openclicky-cli 2>&1 | tee /tmp/build.log
       # The build failed twice inside this container and the log kept only
       # "failed to run custom build command" with an empty stderr. This prints the
       # facts the failure was about, so the next run answers instead of guessing.
