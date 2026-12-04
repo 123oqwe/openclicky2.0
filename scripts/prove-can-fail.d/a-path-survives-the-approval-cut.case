@@ -1,0 +1,2 @@
+platform: any
+a-path-survives-the-approval-cut|python3 scripts/break-one.py crates/core/src/security.rs "DECIDING_KEYS.contains(&key.as_str()) || " "false || "|cargo test -q -p openclicky-core --lib approval_tests
