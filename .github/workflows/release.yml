@@ -143,7 +143,10 @@ jobs:
           - os: windows-latest
             bundles: nsis
             artifact: openclicky-desktop-windows
-          - os: ubuntu-latest
+          # 22.04, not -latest: glibc comes from the build image, and a bundle built
+          # on 24.04 needs 2.39 while the .deb is what install.sh unpacks on Debian 12.
+          # 22.04 is glibc 2.35, under the 2.36 floor the CLI asserts.
+          - os: ubuntu-22.04
             bundles: appimage,deb
             artifact: openclicky-desktop-linux
     runs-on: ${{ matrix.os }}
@@ -317,6 +320,11 @@ jobs:
             echo "::error::the deb installed no openclicky-desktop binary"
             exit 1
           fi
+          # The .deb is what install.sh unpacks, so its binary is the one that has to
+          # start on the oldest distribution this release claims. The CLI asserts the
+          # same ceiling on its own artifact; until this line existed, the window was
+          # never checked at all.
+          bash scripts/check-glibc-floor.sh --binary "$BIN"
           echo "binary=$BIN"
           export WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1
           dbus-run-session -- xvfb-run -a --server-args="-screen 0 1280x800x24" bash -c '
