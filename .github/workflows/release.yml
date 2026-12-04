@@ -143,10 +143,11 @@ jobs:
           - os: windows-latest
             bundles: nsis
             artifact: openclicky-desktop-windows
-          # 22.04, not -latest: glibc comes from the build image, and a bundle built
-          # on 24.04 needs 2.39 while the .deb is what install.sh unpacks on Debian 12.
-          # 22.04 is glibc 2.35, under the 2.36 floor the CLI asserts.
-          - os: ubuntu-22.04
+          # -latest, back from 22.04: libspa fails to compile against 22.04's pipewire
+          # (0.3.48) with seven type errors, so that image cannot build the window. The
+          # cost is that this bundle needs glibc 2.39; see the assertion below and
+          # docs/06-acceptance.md 8.3.
+          - os: ubuntu-latest
             bundles: appimage,deb
             artifact: openclicky-desktop-linux
     runs-on: ${{ matrix.os }}
