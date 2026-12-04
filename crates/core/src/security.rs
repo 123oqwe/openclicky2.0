@@ -144,7 +144,7 @@ fn render_value(raw: &str) -> String {
     let mut segment = String::new();
     for c in raw.chars() {
         if c.is_control() {
-            out.push_str(&redact(&escape_backslashes(&segment)));
+            out.push_str(&render_segment(&segment));
             segment.clear();
             out.push_str(&match c {
                 '\n' => "\\n".to_string(),
@@ -155,8 +155,14 @@ fn render_value(raw: &str) -> String {
             segment.push(c);
         }
     }
-    out.push_str(&redact(&escape_backslashes(&segment)));
+    out.push_str(&render_segment(&segment));
     out
+}
+
+/// One run between two control characters: escaped first, redacted second, so a token is
+/// still recognised as a token.
+fn render_segment(input: &str) -> String {
+    redact(&escape_backslashes(input))
 }
 
 fn escape_backslashes(input: &str) -> String {
