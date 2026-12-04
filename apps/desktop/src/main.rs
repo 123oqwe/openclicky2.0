@@ -147,7 +147,9 @@ fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
                 // Say what is not shown. A silent cut is how the path disappears from the
                 // card somebody is approving.
                 if hidden > 0 {
-                    format!("{fields}\n…还有 {hidden} 个字符未显示")
+                    let lang = openclicky_core::error::Lang::from_env();
+                    let notice = openclicky_core::ui::label("approval_hidden", lang);
+                    format!("{fields}\n{}", notice.replace("{n}", &hidden.to_string()))
                 } else {
                     fields
                 }

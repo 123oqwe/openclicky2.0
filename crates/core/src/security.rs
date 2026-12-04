@@ -138,16 +138,31 @@ pub fn approval_fields(args: &serde_json::Value, budget: usize) -> (String, usiz
     let mut hidden = 0usize;
     if let Some(map) = args.as_object() {
         for (key, value) in map {
-            let text = match value.as_str() {
+            let raw = match value.as_str() {
                 Some(s) => s.to_string(),
                 None => value.to_string(),
             };
-            let cleaned = redact(&text.chars().filter(|c| !c.is_control()).collect::<String>());
-            if DECIDING_KEYS.contains(&key.as_str()) || spent + cleaned.len() <= budget {
-                spent += cleaned.len();
+            // A control character is not noise to delete: `Shell::run` passes the original
+            // string to `sh -c`, so a newline shown as nothing turns two commands into one
+            // line that reads like one command.
+            let escaped: String = raw
+                .chars()
+                .map(|c| match c {
+                    '\n' => "\u{23ce}".to_string(),
+                    '\t' => "\u{2192}".to_string(),
+                    c if c.is_control() => String::new(),
+                    c => c.to_string(),
+                })
+                .collect();
+            let cleaned = redact(&escaped);
+            let width = cleaned.chars().count();
+            // What the reader loses is the whole line, key and separator included.
+            let line_width = key.chars().count() + 2 + width;
+            if DECIDING_KEYS.contains(&key.as_str()) || spent + width <= budget {
+                spent += width;
                 lines.push(format!("{key}: {cleaned}"));
             } else {
-                hidden += cleaned.chars().count();
+                hidden += line_width;
             }
         }
     }
@@ -185,7 +200,7 @@ mod approval_tests {
         args["备注"] = serde_json::json!("内容".repeat(30));
         let (shown, hidden) = approval_fields(&args, 200);
         assert_eq!(
-            hidden, 60,
+            hidden, 64,
             "the character count of what was dropped: {shown}"
         );
         assert!(
