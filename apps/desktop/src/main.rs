@@ -555,6 +555,10 @@ fn reload_config(state: TauriState<'_, AppState>) {
     let issues = reload_from_disk(&state.paths.config_file(), &mut next);
     *state.config.write().unwrap() = next;
     *state.issues.write().unwrap() = issues;
+    // The file is the source of truth for shortcuts whichever way it changed: an edit
+    // picked up by a reload has to reach the keyboard just like a save does.
+    reregister_dictation(&state, "");
+    reregister_talk(&state);
 }
 
 /// Where a save or a model list goes.
@@ -948,6 +952,11 @@ fn reregister_talk(state: &AppState) {
     }
     let (maybe_next, fell_back) = talk_shortcut(&requested);
     let Some(next) = maybe_next else { return };
+    // A spec the system does not accept falls back to the key that may already be bound;
+    // tearing down a working binding to install the same one is churn, not a change.
+    if previous == Some(next) {
+        return;
+    }
     if let Some(old) = previous {
         let _ = state.app.global_shortcut().unregister(old);
     }

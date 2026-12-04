@@ -1,0 +1,2 @@
+platform: any
+a-control-character-keeps-its-byte|python3 scripts/break-one.py crates/core/src/security.rs "            c if c.is_control() => out.push_str" "            c if false => out.push_str"|cargo test -q -p openclicky-core --lib approval_tests

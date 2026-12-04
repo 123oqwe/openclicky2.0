@@ -132,6 +132,21 @@ const DECIDING_KEYS: [&str; 5] = ["path", "command", "url", "target", "mode"];
 /// the `path`: the card showed 160 characters of harmless `content` and the user approved
 /// a path they never saw. The deciding fields are kept whole and anything left over is
 /// reported rather than dropped, so nothing is silently hidden from the person approving.
+/// Every control character gets a visible stand-in, so the card cannot show one string
+/// while the tool receives another.
+fn visible_controls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        match c {
+            '\n' => out.push('\u{23ce}'),
+            '\t' => out.push('\u{2192}'),
+            c if c.is_control() => out.push_str(&format!("\u{27e8}{:02x}\u{27e9}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn approval_fields(args: &serde_json::Value, budget: usize) -> (String, usize) {
     let mut lines: Vec<String> = Vec::new();
     let mut spent = 0usize;
@@ -142,19 +157,13 @@ pub fn approval_fields(args: &serde_json::Value, budget: usize) -> (String, usiz
                 Some(s) => s.to_string(),
                 None => value.to_string(),
             };
-            // A control character is not noise to delete: `Shell::run` passes the original
-            // string to `sh -c`, so a newline shown as nothing turns two commands into one
-            // line that reads like one command.
-            let escaped: String = raw
-                .chars()
-                .map(|c| match c {
-                    '\n' => "\u{23ce}".to_string(),
-                    '\t' => "\u{2192}".to_string(),
-                    c if c.is_control() => String::new(),
-                    c => c.to_string(),
-                })
-                .collect();
-            let cleaned = redact(&escaped);
+            // Redaction first: a token is recognised by its shape, and escaping a control
+            // character in the middle of one split the token in two and left both halves
+            // printed. Then make controls visible instead of deleting them, because a
+            // deleted byte is a display that differs from what the shell will run:
+            // `/tmp/safe\u{8}file` deleted the backspace and read as `/tmp/safefile`.
+            let redacted = redact(&raw);
+            let cleaned = visible_controls(&redacted);
             let width = cleaned.chars().count();
             // What the reader loses is the whole line, key and separator included.
             let line_width = key.chars().count() + 2 + width;
@@ -209,6 +218,35 @@ mod approval_tests {
         assert!(
             !shown.contains("a\ncurl"),
             "the newline is not deleted: {shown}"
+        );
+    }
+
+    #[test]
+    fn a_control_character_keeps_the_byte_it_stood_for() {
+        // Deleting it made the card show `/tmp/safefile` while the shell received
+        // `/tmp/safe\u{8}file`: two different paths, one of them invisible.
+        let args = serde_json::json!({ "command": "rm /tmp/safe\u{8}file" });
+        let (shown, _) = approval_fields(&args, 200);
+        assert!(
+            shown.contains("/tmp/safe\u{27e8}08\u{27e9}file"),
+            "the byte the shell will act on has to be on the card: {shown}"
+        );
+    }
+
+    #[test]
+    fn a_token_beside_a_newline_is_still_redacted() {
+        // Escaping before redaction split `sk-...` in two, and neither half looked like
+        // a key any more, so it was printed in full.
+        let key = format!("sk-{}", "a".repeat(40));
+        let args = serde_json::json!({ "command": format!("echo {key}\necho done") });
+        let (shown, _) = approval_fields(&args, 200);
+        assert!(
+            !shown.contains(&key),
+            "the whole token must still be recognised: {shown}"
+        );
+        assert!(
+            shown.contains("echo done"),
+            "and the rest still readable: {shown}"
         );
     }
 
