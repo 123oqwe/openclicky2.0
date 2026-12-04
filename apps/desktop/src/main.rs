@@ -953,8 +953,16 @@ fn reregister_talk(state: &AppState) {
     let (maybe_next, fell_back) = talk_shortcut(&requested);
     let Some(next) = maybe_next else { return };
     // A spec the system does not accept falls back to the key that may already be bound;
-    // tearing down a working binding to install the same one is churn, not a change.
+    // tearing down a working binding to install the same one is churn, not a change. The
+    // notice still has to go out, otherwise the save silently keeps a key the user did
+    // not ask for.
     if previous == Some(next) {
+        if fell_back {
+            let _ = state.app.emit(
+                "error",
+                format!("提问键 {requested} 系统不认，已改用 {TALK_FALLBACK}。"),
+            );
+        }
         return;
     }
     if let Some(old) = previous {
