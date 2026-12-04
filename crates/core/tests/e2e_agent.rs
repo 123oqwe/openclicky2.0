@@ -160,6 +160,51 @@ fn claim_without_artifact_is_unverified() {
 }
 
 #[test]
+fn a_step_that_errors_fails_the_task_instead_of_leaving_it_running() {
+    // No scripted answer, so the provider call errors. `run` used to return the error and
+    // leave the task in `Running`, which is what the window showed, forever.
+    let c = script(Vec::new());
+    let task = c.runner.create("做点什么").unwrap();
+    let token = Default::default();
+    let done = c.runner.run(&task.id, &token).unwrap();
+    assert_eq!(
+        done.state,
+        TaskState::Failed,
+        "an errored step must end the task, not leave it running"
+    );
+    assert_eq!(done.error_code.as_deref(), Some("E_INTERNAL"));
+    assert!(
+        done.result
+            .as_deref()
+            .unwrap_or("")
+            .contains("no response queued"),
+        "the reason has to reach the window, not just the state: {:?}",
+        done.result
+    );
+}
+
+#[test]
+fn a_runner_that_lost_the_task_does_not_execute_it() {
+    // `resume` bumps the epoch and keeps the task Running. The runner that started before
+    // the resume is not the owner any more: it must not run a step, and it must not report
+    // a failure for work it did not do.
+    let c = script(vec![tool_call("finish", json!({"result":"done"}))]);
+    let task = c.runner.create("做点什么").unwrap();
+    let stale = c.runner.get(&task.id).unwrap().epoch;
+    c.runner.resume(&task.id).unwrap();
+    let outcome = c.runner.step_if_owned(&task.id, Some(stale)).unwrap();
+    assert_eq!(
+        outcome.message, "stale runner: the task changed hands",
+        "the stale runner must refuse rather than step"
+    );
+    assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Running);
+    assert!(
+        c.chat.requests.lock().unwrap().is_empty(),
+        "the stale runner must not call the provider before refusing"
+    );
+}
+
+#[test]
 fn destructive_tool_waits_for_approval_and_denial_prevents_execution() {
     let c = script(vec![
         tool_call("fs_write", json!({"path":"a.txt","content":"x"})),
