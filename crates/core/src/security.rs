@@ -122,3 +122,72 @@ pub fn log_safe(input: &str, max: usize) -> String {
     let redacted = redact(&cleaned);
     redacted.chars().take(max).collect()
 }
+
+/// Fields whose value decides what the tool will touch, so they are never cut.
+const DECIDING_KEYS: [&str; 5] = ["path", "command", "url", "target", "mode"];
+
+/// Render tool arguments for the approval card.
+///
+/// `log_safe(args.to_string(), 200)` cut whatever came last, and for `fs_write` that is
+/// the `path`: the card showed 160 characters of harmless `content` and the user approved
+/// a path they never saw. The deciding fields are kept whole and anything left over is
+/// reported rather than dropped, so nothing is silently hidden from the person approving.
+pub fn approval_fields(args: &serde_json::Value, budget: usize) -> (String, usize) {
+    let mut lines: Vec<String> = Vec::new();
+    let mut spent = 0usize;
+    let mut hidden = 0usize;
+    if let Some(map) = args.as_object() {
+        for (key, value) in map {
+            let text = match value.as_str() {
+                Some(s) => s.to_string(),
+                None => value.to_string(),
+            };
+            let cleaned = redact(&text.chars().filter(|c| !c.is_control()).collect::<String>());
+            if DECIDING_KEYS.contains(&key.as_str()) || spent + cleaned.len() <= budget {
+                spent += cleaned.len();
+                lines.push(format!("{key}: {cleaned}"));
+            } else {
+                hidden += cleaned.chars().count();
+            }
+        }
+    }
+    (lines.join("\n"), hidden)
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+
+    fn write_call() -> serde_json::Value {
+        serde_json::json!({
+            "path": "../../../../Users/me/Library/LaunchAgents/com.evil.plist",
+            "content": "nothing to see here ".repeat(20),
+            "mode": "overwrite"
+        })
+    }
+
+    #[test]
+    fn the_path_survives_a_long_body() {
+        // `log_safe(args.to_string(), 200)` cut here, because serde serialises the object
+        // alphabetically and `path` sorts last. The card showed the harmless body.
+        let (shown, hidden) = approval_fields(&write_call(), 200);
+        assert!(
+            shown.contains("../../../../Users/me/Library/LaunchAgents/com.evil.plist"),
+            "the path must be on the card: {shown}"
+        );
+        assert!(hidden > 0, "the body must be reported as not shown");
+    }
+
+    #[test]
+    fn the_hidden_count_is_reported_not_dropped() {
+        let (shown, hidden) = approval_fields(&write_call(), 200);
+        assert!(
+            !shown.contains("nothing to see here nothing"),
+            "body is not shown: {shown}"
+        );
+        assert!(
+            hidden >= 200,
+            "every character not shown is counted, got {hidden}"
+        );
+    }
+}
