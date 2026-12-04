@@ -226,7 +226,26 @@ impl TaskRunner {
 
     /// Advance exactly one step. Deterministic and directly testable.
     pub fn step(&self, task_id: &str) -> Result<StepOutcome> {
+        self.step_if_owned(task_id, None)
+    }
+
+    /// Run one step, but only if the caller still owns the task.
+    ///
+    /// `resume()` bumps the epoch while keeping the task `Running`, so a runner that
+    /// started before the resume must not execute or report anything: it is not the owner
+    /// any more. The check happens here, before the work, rather than at the point where a
+    /// failure is recorded, which is what left a stale error able to fail a live attempt.
+    pub fn step_if_owned(&self, task_id: &str, expected_epoch: Option<i64>) -> Result<StepOutcome> {
         let mut task = self.get(task_id)?;
+        if let Some(epoch) = expected_epoch {
+            if task.epoch != epoch {
+                return Ok(StepOutcome {
+                    state: task.state,
+                    tool: None,
+                    message: "stale runner: the task changed hands".into(),
+                });
+            }
+        }
 
         if task.state == TaskState::Queued {
             self.persist(&mut task, TaskState::Running, None, None)?;
@@ -1003,12 +1022,40 @@ impl TaskRunner {
 
     /// Run until terminal, cancelled, or waiting for the user.
     pub fn run(&self, task_id: &str, cancel: &CancelToken) -> Result<Task> {
+        // Captured once, before the first step. Re-reading it each iteration let a stale
+        // runner adopt an epoch that `resume` had just bumped, and carry on running an
+        // attempt that was no longer its own.
+        let owned = self.get(task_id)?.epoch;
         loop {
             if cancel.is_cancelled() {
                 self.cancel(task_id)?;
                 return self.get(task_id);
             }
-            let outcome = self.step(task_id)?;
+            // A step that returns an error used to leave the task in whatever state it
+            // was in, so the window kept showing it as running with no reason and no end.
+            // The failure is recorded here, where the state lives, not left to a caller
+            // that only sees a `Result` it has nowhere to put.
+            let outcome = match self.step_if_owned(task_id, Some(owned)) {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    let mut task = self.get(task_id)?;
+                    // A resume bumps the epoch while the task stays Running, so an error
+                    // from the step this loop started belongs to an owner that no longer
+                    // exists. Re-read the row first: persisting with the new epoch would
+                    // pass the fence and fail the attempt someone just resumed.
+                    if task.epoch == owned
+                        && crate::agent::transition(task.state, TaskState::Failed).is_ok()
+                    {
+                        self.persist(
+                            &mut task,
+                            TaskState::Failed,
+                            Some(e.user_message()),
+                            Some(e.code().to_string()),
+                        )?;
+                    }
+                    return self.get(task_id);
+                }
+            };
             if outcome.state.is_terminal()
                 || matches!(
                     outcome.state,
