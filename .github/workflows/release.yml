@@ -70,6 +70,25 @@ jobs:
         run: bash scripts/linux-deps.sh
       - name: Build
         run: cargo build --release -p openclicky-cli
+      # The build failed twice inside this container and the log kept only
+      # "failed to run custom build command" with an empty stderr. This prints the
+      # facts the failure was about, so the next run answers instead of guessing.
+      - name: Why the build failed (diagnostics)
+        if: failure()
+        shell: bash
+        run: |
+          echo "--- pkg-config"
+          command -v pkg-config || echo "no pkg-config"
+          for m in libpipewire-0.3 libspa-0.2 wayland-client alsa; do
+            if pkg-config --exists "$m"; then echo "  $m: $(pkg-config --modversion "$m")"; else echo "  $m: MISSING"; fi
+          done
+          echo "--- compiler"
+          command -v cc || echo "no cc"
+          echo "--- the crate that failed"
+          find target/release/build -maxdepth 1 -name 'libspa-sys-*' -type d | head -3
+          for f in $(find target/release/build -maxdepth 2 -name output -path '*libspa-sys*'); do
+            echo "--- $f"; cat "$f" | tail -40
+          done
       - name: The Linux artifact loads on the oldest supported distribution
         # glibc is taken from the build image, not from Cargo.toml, so the only
         # place the floor can be seen is the artifact itself. ubuntu-latest is
