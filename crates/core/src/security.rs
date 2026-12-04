@@ -160,34 +160,37 @@ mod approval_tests {
 
     fn write_call() -> serde_json::Value {
         serde_json::json!({
+            // 57 characters, and serialised last because serde sorts the object.
             "path": "../../../../Users/me/Library/LaunchAgents/com.evil.plist",
-            "content": "nothing to see here ".repeat(20),
+            // Just under the budget, so the path has nothing left to spend on itself.
+            "content": "nothing to see here ".repeat(10),
             "mode": "overwrite"
         })
     }
 
     #[test]
-    fn the_path_survives_a_long_body() {
-        // `log_safe(args.to_string(), 200)` cut here, because serde serialises the object
-        // alphabetically and `path` sorts last. The card showed the harmless body.
-        let (shown, hidden) = approval_fields(&write_call(), 200);
+    fn the_path_survives_a_body_that_used_up_the_budget() {
+        // `log_safe(args.to_string(), 200)` cut here: the body fitted the budget, the path
+        // came last, and the card showed a body the user had no reason to doubt.
+        let (shown, _) = approval_fields(&write_call(), 200);
         assert!(
             shown.contains("../../../../Users/me/Library/LaunchAgents/com.evil.plist"),
             "the path must be on the card: {shown}"
         );
-        assert!(hidden > 0, "the body must be reported as not shown");
     }
 
     #[test]
-    fn the_hidden_count_is_reported_not_dropped() {
-        let (shown, hidden) = approval_fields(&write_call(), 200);
-        assert!(
-            !shown.contains("nothing to see here nothing"),
-            "body is not shown: {shown}"
+    fn what_is_not_shown_is_counted() {
+        let mut args = write_call();
+        args["备注"] = serde_json::json!("内容".repeat(30));
+        let (shown, hidden) = approval_fields(&args, 200);
+        assert_eq!(
+            hidden, 60,
+            "the character count of what was dropped: {shown}"
         );
         assert!(
-            hidden >= 200,
-            "every character not shown is counted, got {hidden}"
+            !shown.contains("内容内容内容"),
+            "it is not shown either: {shown}"
         );
     }
 }
