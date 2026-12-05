@@ -733,6 +733,17 @@ impl Store {
         Ok(())
     }
 
+    /// Remove a routine. Reporting whether a row went is the caller's only way to
+    /// tell "removed" from "there was never such an id", and `DELETE` alone says 0
+    /// either way.
+    pub fn delete_routine(&self, id: &str) -> Result<bool> {
+        let conn = self.write_guard()?;
+        let n = conn
+            .execute("DELETE FROM routines WHERE id = ?1", rusqlite::params![id])
+            .map_err(map_err)?;
+        Ok(n > 0)
+    }
+
     pub fn routines(&self) -> Result<Vec<RoutineRow>> {
         let conn = self.conn_guard()?;
         let mut stmt = conn
@@ -1205,6 +1216,30 @@ mod tests {
             code: None,
             created_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn a_removed_routine_is_gone_and_a_missing_one_says_so() {
+        let store = mem();
+        let row = RoutineRow {
+            id: "r1".into(),
+            name: "nightly".into(),
+            schedule: "daily 09:00".into(),
+            enabled: true,
+            next_run_at: None,
+            run_count: 0,
+            failures: 0,
+            last_result: None,
+            task_template: "summarise".into(),
+        };
+        store.upsert_routine(&row).unwrap();
+        assert_eq!(store.routines().unwrap().len(), 1);
+        assert!(store.delete_routine("r1").unwrap(), "the row existed");
+        assert!(store.routines().unwrap().is_empty());
+        assert!(
+            !store.delete_routine("r1").unwrap(),
+            "a second delete removes nothing"
+        );
     }
 
     #[test]

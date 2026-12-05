@@ -61,6 +61,25 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum RoutineAction {
+    /// Store a routine. The desktop shell runs it while its window is open.
+    Add {
+        /// When it runs. Accepted: "every N minutes", "every N hours",
+        /// "daily at HH:MM", "every mon,fri at HH:MM".
+        spec: String,
+        /// What it asks the agent to do when it fires.
+        goal: String,
+        /// Name shown in `routine list`. Defaults to the goal's first words.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    List,
+    Remove {
+        id: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
     Doctor {
         #[arg(long)]
@@ -110,6 +129,11 @@ enum Command {
     /// Forget every remembered line containing this text.
     Forget {
         needle: String,
+    },
+    /// Scheduled tasks: what "every Monday at 9" is stored as.
+    Routine {
+        #[command(subcommand)]
+        action: RoutineAction,
     },
     /// Permanently delete all local OpenClicky data (8 ordered steps).
     Delete {
@@ -354,6 +378,71 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::App { wait } => open_app(wait),
+        Command::Routine { action } => {
+            let store = openclicky_core::store::Store::open(&app.paths.db_file())?;
+            match action {
+                RoutineAction::Add { spec, goal, name } => {
+                    if goal.trim().is_empty() {
+                        // The scheduler would create a task with no goal, fail it, and
+                        // pause the routine after three tries. Refusing here costs one
+                        // line and saves three confusing failures a day later.
+                        return Err(anyhow::anyhow!("the goal cannot be empty"));
+                    }
+                    let schedule = openclicky_core::routines::parse(&spec)?;
+                    let now = chrono::Local::now();
+                    let row = openclicky_core::store::RoutineRow {
+                        id: openclicky_core::routines::new_id(),
+                        name: name.unwrap_or_else(|| {
+                            goal.chars().take(24).collect::<String>().trim().to_string()
+                        }),
+                        schedule: spec.clone(),
+                        enabled: true,
+                        next_run_at: Some(
+                            openclicky_core::routines::next_run(&schedule, now)
+                                .with_timezone(&chrono::Utc),
+                        ),
+                        run_count: 0,
+                        failures: 0,
+                        last_result: None,
+                        task_template: goal.clone(),
+                    };
+                    store.upsert_routine(&row)?;
+                    println!("routine {} ({})", row.id, row.name);
+                    println!("  schedule: {spec}");
+                    println!(
+                        "  next run: {}",
+                        row.next_run_at.map(|t| t.to_string()).unwrap_or_default()
+                    );
+                    // The scheduler lives in the desktop shell today; saying so is the
+                    // difference between "stored and waiting" and "it will happen".
+                    println!(
+                        "  runs while the desktop shell is open; without it, nothing fires yet"
+                    );
+                }
+                RoutineAction::List => {
+                    let rows = store.routines()?;
+                    if rows.is_empty() {
+                        println!("no routines");
+                        return Ok(());
+                    }
+                    for r in rows {
+                        println!(
+                            "{}\t{}\t{}\tenabled={}\truns={}\tfailures={}",
+                            r.id, r.name, r.schedule, r.enabled, r.run_count, r.failures
+                        );
+                    }
+                }
+                RoutineAction::Remove { id } => {
+                    if store.delete_routine(&id)? {
+                        println!("removed {id}");
+                    } else {
+                        println!("no routine with id {id}");
+                        return Err(anyhow::anyhow!("no routine with id {id}"));
+                    }
+                }
+            }
+            Ok(())
+        }
         Command::Delete { yes } => {
             if !yes {
                 println!("this removes all local data; re-run with --yes");
