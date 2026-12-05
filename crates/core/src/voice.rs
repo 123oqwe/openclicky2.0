@@ -409,9 +409,18 @@ impl VoiceEngine {
             }
         };
 
+        // A cancel that lands after the stream finished is still a turn the user stopped,
+        // and it still has to reach the ledger: the answer was produced and paid for.
         if self.cancel.load(Ordering::SeqCst) {
             self.set_state(State::Idle);
             self.deps.overlay.clear().ok();
+            let _ = self.deps.usage.record_cancelled(
+                &self.deps.store,
+                crate::usage::UsageKind::Voice,
+                &session_id,
+                started_at,
+                self.deps.clock.now(),
+            );
             return Err(Error::State("已取消".into()));
         }
 
