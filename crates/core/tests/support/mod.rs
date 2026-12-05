@@ -376,7 +376,7 @@ impl SpeechHandle for Live {
     }
     /// Blocks like a real `say` process does, so a test can press the key mid-utterance.
     fn wait(&self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
         while !self.stopped.load(std::sync::atomic::Ordering::SeqCst)
             && std::time::Instant::now() < deadline
         {

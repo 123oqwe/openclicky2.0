@@ -141,10 +141,30 @@ impl SpeechHandle for ChildHandle {
             let _ = child.wait();
         }
     }
+    /// Blocks without taking the child out of its slot, and re-checks: taking it out
+    /// first left `cancel` with nothing to kill, so "press again to stop speaking" only
+    /// worked for the fake.
     fn wait(&self) {
-        let taken = self.child.lock().unwrap().take();
-        if let Some(mut child) = taken {
-            let _ = child.wait();
+        loop {
+            {
+                let mut slot = self.child.lock().unwrap();
+                let Some(child) = slot.as_mut() else {
+                    return;
+                };
+                match child.try_wait() {
+                    Ok(Some(_)) => {
+                        // Reaped: the slot is finished either way.
+                        *slot = None;
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        *slot = None;
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 }
