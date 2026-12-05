@@ -702,6 +702,38 @@ impl Store {
     /// Targeted updates, not `upsert_routine` with a stale snapshot: a row read before
     /// the run still carries the slot that run consumed, and writing it back made the
     /// routine due again on the next tick.
+    /// Move a routine's clock forward only if it still reads what the caller saw.
+    ///
+    /// Two schedulers — the desktop shell and `openclicky daemon` — can read the same
+    /// due row before either advances it, and each would then create a task for one
+    /// slot. The `AND` is what makes one of them lose: SQLite reports how many rows
+    /// the statement touched, and only a 1 means this caller now owns that slot.
+    ///
+    /// A plain `advance_routine` cannot do this, and is kept for the paths that are
+    /// not competing for a row (a completion, a pause).
+    pub fn claim_routine(
+        &self,
+        id: &str,
+        expected_next_run_at: Option<DateTime<Utc>>,
+        next_run_at: DateTime<Utc>,
+        run_count: i64,
+    ) -> Result<bool> {
+        let conn = self.write_guard()?;
+        let n = conn
+            .execute(
+                "UPDATE routines SET next_run_at = ?1, run_count = ?2
+                   WHERE id = ?3 AND next_run_at IS ?4",
+                params![
+                    next_run_at.to_rfc3339(),
+                    run_count,
+                    id,
+                    expected_next_run_at.map(|t| t.to_rfc3339())
+                ],
+            )
+            .map_err(map_err)?;
+        Ok(n == 1)
+    }
+
     pub fn advance_routine(
         &self,
         id: &str,

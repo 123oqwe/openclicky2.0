@@ -192,14 +192,16 @@ pub fn tick(
 ) -> Result<Vec<(crate::store::RoutineRow, String)>> {
     let mut fired = Vec::new();
     for routine in due_now(store, now, online, awake, budget_ok)? {
+        // Claim the slot before doing anything with it. Two schedulers can read the
+        // same due row; only the one whose UPDATE touches a row goes on to create a
+        // task, and the other skips it rather than enqueueing a duplicate.
+        if !claim(store, &routine, now)? {
+            continue;
+        }
         match enqueue(&routine.task_template) {
-            Ok(task_id) => {
-                // Push before advancing the clock: the task exists either way, and
-                // returning on a `mark_ran` error would hand the caller a success with
-                // no id, leaving a task nothing ever watches.
-                fired.push((routine.clone(), task_id));
-                mark_ran(store, &routine, now)?;
-            }
+            Ok(task_id) => fired.push((routine, task_id)),
+            // The slot is spent and the queue had no room: a wait that cost one run.
+            // Counting it as a failure would pause a healthy routine for being busy.
             Err(e) if e.code() == "E_QUEUE" => continue,
             Err(e) => {
                 // Not discarded: a strike that fails to record leaves the routine due,
@@ -209,6 +211,27 @@ pub fn tick(
         }
     }
     Ok(fired)
+}
+
+/// Take ownership of a routine's due slot.
+///
+/// True means this caller moved the clock, so it is the only one allowed to act on that
+/// slot. False means another scheduler got there first: the row no longer reads what
+/// was inspected, and nothing should be enqueued.
+pub fn claim(
+    store: &crate::store::Store,
+    routine: &crate::store::RoutineRow,
+    now: DateTime<Local>,
+) -> Result<bool> {
+    let next = parse(&routine.schedule)
+        .map(|s| next_run(&s, now))
+        .unwrap_or_else(|_| now + Duration::days(1));
+    store.claim_routine(
+        &routine.id,
+        routine.next_run_at,
+        next.with_timezone(&chrono::Utc),
+        routine.run_count + 1,
+    )
 }
 
 /// Move a routine to its next slot and count the run.
@@ -488,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_queue_leaves_the_routine_due_rather_than_pausing_it() {
+    fn a_full_queue_spends_the_slot_without_counting_a_failure() {
         let store = mem();
         let now = Local::now();
         store.upsert_routine(&due_row("r1", now)).unwrap();
@@ -497,8 +520,35 @@ mod tests {
         assert!(fired.is_empty(), "nothing was created, so nothing fired");
 
         let after = store.routines().unwrap();
-        assert_eq!(after[0].run_count, 0, "a queue with no room is not a run");
-        assert_eq!(after[0].failures, 0, "and it is not a failure either");
+        // The slot is spent: the claim has to happen before the enqueue, or two
+        // schedulers both read the same due row and both create a task. Spending one
+        // slot on a full queue is the cheaper of the two mistakes.
+        assert_eq!(after[0].run_count, 1, "the claim moved the clock");
+        assert_eq!(
+            after[0].failures, 0,
+            "a busy queue is not a failure, so it must not feed the three-strike pause"
+        );
+    }
+
+    #[test]
+    fn only_one_caller_can_claim_a_slot() {
+        let store = mem();
+        let now = Local::now();
+        store.upsert_routine(&due_row("r1", now)).unwrap();
+        let seen = store.routines().unwrap().remove(0);
+
+        assert!(claim(&store, &seen, now).unwrap(), "the first caller wins");
+        // The second caller still holds the row it read a moment ago: same id, same
+        // next_run_at. That is exactly the desktop-plus-daemon case.
+        assert!(
+            !claim(&store, &seen, now).unwrap(),
+            "the second caller must lose, or both create a task for one slot"
+        );
+        assert_eq!(
+            store.routines().unwrap()[0].run_count,
+            1,
+            "one slot, one run counted"
+        );
     }
 
     #[test]
