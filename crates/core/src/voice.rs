@@ -84,7 +84,7 @@ pub struct VoiceEngine {
     conversation: Mutex<Option<Conversation>>,
     cancel: Arc<AtomicBool>,
     /// The utterance currently playing, so a new press can stop it.
-    speech: Mutex<Option<Box<dyn crate::ports::SpeechHandle>>>,
+    speech: Mutex<Option<std::sync::Arc<dyn crate::ports::SpeechHandle>>>,
 }
 
 impl VoiceEngine {
@@ -123,6 +123,12 @@ impl VoiceEngine {
         // reset wiping it out in the same breath.
         if matches!(*state, State::Speaking | State::Thinking) {
             self.cancel.store(true, Ordering::SeqCst);
+        }
+        // Cut the audio off before the microphone opens. The cancel flag stops the next
+        // step, but `say` is a subprocess that keeps talking, and whatever it says next
+        // is what this recording captures.
+        if let Some(handle) = self.speech.lock().unwrap().take() {
+            handle.cancel();
         }
         self.deps.audio.start()?;
         *state = State::Listening;
@@ -463,12 +469,18 @@ impl VoiceEngine {
             },
         ) {
             Ok(handle) => {
-                // Keep the handle so the next press can cut the audio off.
-                *self.speech.lock().unwrap() = Some(handle);
-                if let Some(h) = self.speech.lock().unwrap().as_ref() {
-                    h.wait();
+                // Shared, and the wait happens outside the lock: the press that should cut
+                // this off takes the same lock, so waiting under it made "press again to
+                // stop the speech" wait for the speech to end on its own.
+                *self.speech.lock().unwrap() = Some(handle.clone());
+                handle.wait();
+                let mut slot = self.speech.lock().unwrap();
+                if slot
+                    .as_ref()
+                    .is_some_and(|h| std::sync::Arc::ptr_eq(h, &handle))
+                {
+                    *slot = None;
                 }
-                self.speech.lock().unwrap().take();
             }
             Err(e) => {
                 speech_fallback = true;
