@@ -306,8 +306,6 @@
 | `reregister_dictation` | 保存后按新配置重注册，旧键解绑 | spec-only（需真人改配置后按键） |
 | `unix_backend` | 四个格子：spd-say 有/无 × espeak-ng 有/无，各自返回哪个程序；「都没有」返回 None 而不是默认挑一个 | `crates/platform/src/tts.rs::the_unix_backend_is_chosen_from_what_is_installed` |
 | `report` | `doctor` 那一行：后端名，或一个都没有时点名的 apt 包 | `crates/platform/src/tts.rs::the_speech_report_matches_what_this_platform_has` |
-| `delete_routine` | 删掉之后列表为空；再删同一个 id 返回 false（区分「删掉了」与「本来就没有」） | `crates/core/src/store/mod.rs::a_removed_routine_is_gone_and_a_missing_one_says_so` |
-| `new_id` | 两次生成不相同且非空；routine 没有 id 就无法删除 | `crates/core/src/routines.rs::ids_are_unique_and_not_empty` |
 | `store_arms` | 四个格子：有/无钥匙串 × 文件关/已开，各自返回什么 arm；纯函数，任何机器都能断言 | `crates/platform/src/secrets.rs::the_chain_is_the_keychain_then_the_file` |
 | `arms` | 当前链条按顺序，供诊断指名（不再从磁盘上有什么去猜） | `crates/platform/src/secrets.rs::the_chain_is_the_keychain_then_the_file`（顺序策略在此断言；getter 只是返回它） |
 | `crates/platform/src/secrets.rs::drop_keychain` | 第一个失败原因不被后来的覆盖（**退链本身未断言**：该测试从无钥匙串 arm 起手，`drop_keychain` 摘不掉任何 arm） | `crates/platform/src/secrets.rs::a_refusal_keeps_the_backends_own_words` |

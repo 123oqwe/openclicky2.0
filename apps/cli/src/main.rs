@@ -64,7 +64,8 @@ struct Cli {
 enum RoutineAction {
     /// Store a routine. The desktop shell runs it while its window is open.
     Add {
-        /// When it runs: "every 30 minutes", "daily 09:00", "weekly mon 09:00".
+        /// When it runs. Accepted: "every N minutes", "every N hours",
+        /// "daily at HH:MM", "every mon,fri at HH:MM".
         spec: String,
         /// What it asks the agent to do when it fires.
         goal: String,
@@ -135,6 +136,7 @@ enum Command {
         #[command(subcommand)]
         action: RoutineAction,
     },
+    /// Permanently delete all local OpenClicky data.
     Delete {
         #[arg(long)]
         yes: bool,
@@ -381,6 +383,12 @@ fn main() -> anyhow::Result<()> {
             let store = openclicky_core::store::Store::open(&app.paths.db_file())?;
             match action {
                 RoutineAction::Add { spec, goal, name } => {
+                    if goal.trim().is_empty() {
+                        // The scheduler would create a task with no goal, fail it, and
+                        // pause the routine after three tries. Refusing here costs one
+                        // line and saves three confusing failures a day later.
+                        return Err(anyhow::anyhow!("the goal cannot be empty"));
+                    }
                     let schedule = openclicky_core::routines::parse(&spec)?;
                     let now = chrono::Local::now();
                     let row = openclicky_core::store::RoutineRow {

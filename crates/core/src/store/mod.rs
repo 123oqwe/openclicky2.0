@@ -737,7 +737,7 @@ impl Store {
     /// tell "removed" from "there was never such an id", and `DELETE` alone says 0
     /// either way.
     pub fn delete_routine(&self, id: &str) -> Result<bool> {
-        let conn = self.conn_guard()?;
+        let conn = self.write_guard()?;
         let n = conn
             .execute("DELETE FROM routines WHERE id = ?1", rusqlite::params![id])
             .map_err(map_err)?;
