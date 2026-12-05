@@ -1,0 +1,2 @@
+platform: any
+one-caller-claims-a-slot|python3 scripts/break-one.py crates/core/src/store/mod.rs "WHERE id = ?3 AND next_run_at IS ?4" "WHERE id = ?3"|cargo test -q -p openclicky-core --lib only_one_caller_can_claim_a_slot
