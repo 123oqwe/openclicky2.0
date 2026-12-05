@@ -5,7 +5,7 @@
 //! (INV-D2).
 
 use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::clock::SystemClock;
 use crate::config::Weights;
@@ -100,7 +100,6 @@ pub struct UsageMeter {
     weights: Weights,
     daily_limit: f64,
     monthly_limit: f64,
-    boost: Mutex<Option<(chrono::NaiveDate, f64)>>,
 }
 
 impl UsageMeter {
@@ -117,7 +116,6 @@ impl UsageMeter {
             weights,
             daily_limit: daily,
             monthly_limit: monthly,
-            boost: Mutex::new(None),
         }
     }
 
@@ -264,21 +262,45 @@ impl UsageMeter {
     }
 
     /// One-off +50% for today (budget guard equivalent of "reset for $10").
+    ///
+    /// Written to the ledger as a waived `grant` row rather than held in memory: the
+    /// whole point of the button is "I still have work today", and a restart used to
+    /// throw that away while the window kept saying the day could go on.
     pub fn grant_temporary(&self, now: DateTime<Utc>, pct: f64) -> Result<f64> {
-        let today = now.with_timezone(&Local).date_naive();
         let extra = self.daily_limit * (pct / 100.0).max(0.0);
-        let mut boost = self.boost.lock().unwrap();
-        *boost = Some((today, extra));
+        let today = now.with_timezone(&Local).date_naive().to_string();
+        self.store.insert_usage(&UsageRow {
+            kind: GRANT_KIND.to_string(),
+            units: extra,
+            task_id: None,
+            session_id: None,
+            // A grant is not usage: `unpaid_units` must not count it against the budget
+            // it just raised.
+            waived: true,
+            created_at: now,
+            meta_json: Some(serde_json::json!({ "date": today, "pct": pct }).to_string()),
+        })?;
         Ok(extra)
     }
 
     fn current_daily_limit(&self, now: DateTime<Utc>) -> f64 {
-        let today = now.with_timezone(&Local).date_naive();
-        let boost = self.boost.lock().unwrap();
-        match *boost {
-            Some((d, extra)) if d == today => self.daily_limit + extra,
-            _ => self.daily_limit,
-        }
+        let (from, to) = day_bounds(now);
+        let extra = self
+            .store
+            .usage_between(from, to)
+            .map(|rows| {
+                // The newest grant for the day wins, so pressing the button twice does
+                // not stack the raise.
+                rows.iter()
+                    .filter(|r| r.kind == GRANT_KIND)
+                    .max_by_key(|r| r.created_at)
+                    .map(|r| r.units)
+                    .unwrap_or(0.0)
+            })
+            // A ledger that cannot be read falls back to the base limit: an unreadable
+            // raise is not a reason to unlock spending.
+            .unwrap_or(0.0);
+        self.daily_limit + extra
     }
 
     pub fn store(&self) -> &Arc<Store> {
@@ -289,6 +311,9 @@ impl UsageMeter {
         &self.clock
     }
 }
+
+/// The ledger kind a temporary raise is written under.
+pub const GRANT_KIND: &str = "grant";
 
 pub fn unpaid_units(rows: &[UsageRow]) -> f64 {
     let total: f64 = rows.iter().filter(|r| !r.waived).map(|r| r.units).sum();
@@ -551,5 +576,57 @@ mod tests {
         assert!(m.state(clock.now()).unwrap().blocked);
         m.grant_temporary(clock.now(), 50.0).unwrap();
         assert!(!m.state(clock.now()).unwrap().blocked);
+    }
+
+    #[test]
+    fn a_grant_survives_a_restart() {
+        // The button exists for "I still have work today". Held in a Mutex it lasted as
+        // long as the process, so a restart took the raise back without saying so.
+        let (store, clock, m) = meter();
+        for _ in 0..10 {
+            m.meter(&MeterInput::simple(UsageKind::Voice, clock.now()))
+                .unwrap();
+        }
+        assert!(m.state(clock.now()).unwrap().blocked);
+        m.grant_temporary(clock.now(), 50.0).unwrap();
+
+        // A new meter over the same ledger is what the next start looks like.
+        let restarted = UsageMeter::new(
+            store.clone(),
+            clock.clone(),
+            Weights::default(),
+            10.0,
+            100.0,
+        );
+        let state = restarted.state(clock.now()).unwrap();
+        assert!(!state.blocked, "the raise is still there after a restart");
+        assert_eq!(state.daily_limit, 15.0);
+    }
+
+    #[test]
+    fn a_grant_does_not_stack_and_does_not_count_as_usage() {
+        let (_s, clock, m) = meter();
+        let before = m.state(clock.now()).unwrap().daily_used;
+        m.grant_temporary(clock.now(), 50.0).unwrap();
+        m.grant_temporary(clock.now(), 50.0).unwrap();
+        let state = m.state(clock.now()).unwrap();
+        assert_eq!(state.daily_limit, 15.0, "pressing twice does not stack");
+        assert_eq!(
+            state.daily_used, before,
+            "a raise must not be counted against the budget it raised"
+        );
+    }
+
+    #[test]
+    fn a_grant_expires_with_the_day() {
+        let (_s, clock, m) = meter();
+        m.grant_temporary(clock.now(), 50.0).unwrap();
+        assert_eq!(m.state(clock.now()).unwrap().daily_limit, 15.0);
+        clock.advance_minutes(60 * 24);
+        assert_eq!(
+            m.state(clock.now()).unwrap().daily_limit,
+            10.0,
+            "yesterday's raise is not today's"
+        );
     }
 }
