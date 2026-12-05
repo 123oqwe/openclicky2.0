@@ -732,6 +732,14 @@ fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
     let runner = runner_for(app)?;
     let cancel = CancelToken::new();
     let interval = std::time::Duration::from_secs(interval_secs.max(1));
+    // A pass interrupted halfway leaves tasks queued and running. The desktop shell
+    // calls this at startup; without it the daemon would leave those rows behind, and
+    // a task holding a queue slot would wedge the next run.
+    match runner.recover_interrupted(chrono::Utc::now()) {
+        Ok(0) => {}
+        Ok(n) => println!("recovered {n} interrupted task(s)"),
+        Err(e) => eprintln!("could not recover interrupted tasks: {}", e.user_message()),
+    }
     // The clamped value, not the argument: `--interval-secs 0` sleeps one second, and
     // a status line that says 0s describes something that is not running.
     println!(
