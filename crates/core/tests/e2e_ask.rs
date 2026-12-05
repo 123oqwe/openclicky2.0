@@ -501,7 +501,7 @@ fn typed_answers_stream_deltas_then_the_answer() {
 }
 
 #[test]
-fn cancelling_a_typed_answer_stops_the_stream_and_charges_nothing() {
+fn cancelling_a_typed_answer_stops_the_stream_and_records_the_turn() {
     let h = harness(HarnessOpts {
         chat: vec![ScriptedChat::text(
             "第一段内容在这里，第二段内容在后面，第三段也要被丢掉。",
@@ -544,7 +544,20 @@ fn cancelling_a_typed_answer_stops_the_stream_and_charges_nothing() {
             chrono::Utc::now() + chrono::Duration::hours(1),
         )
         .unwrap();
-    assert!(rows.is_empty(), "a canceled answer costs nothing");
+    // The stream is stopped, so the provider bills part of it. A ledger with no row made
+    // that cost invisible: the user pressed again to save money and nothing moved.
+    assert_eq!(rows.len(), 1, "a cancelled turn is still a turn: {rows:?}");
+    assert!(rows[0].waived, "an abandoned question is not charged");
+    assert_eq!(rows[0].units, 0.0);
+    assert!(
+        rows[0]
+            .meta_json
+            .as_deref()
+            .unwrap_or("")
+            .contains("cancelled"),
+        "the row has to say what happened: {:?}",
+        rows[0].meta_json
+    );
 }
 
 #[test]

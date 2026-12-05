@@ -21,6 +21,19 @@ pub enum UsageKind {
     AgentTask,
 }
 
+impl UsageOutcome {
+    /// The word the ledger uses. Stored on the row's `meta_json` so a cancelled turn is
+    /// distinguishable from a completed one that happened to cost nothing.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UsageOutcome::Completed => "completed",
+            UsageOutcome::Cancelled => "cancelled",
+            UsageOutcome::Denied => "denied",
+            UsageOutcome::Onboarding => "onboarding",
+        }
+    }
+}
+
 impl UsageKind {
     pub fn as_str(self) -> &'static str {
         match self {

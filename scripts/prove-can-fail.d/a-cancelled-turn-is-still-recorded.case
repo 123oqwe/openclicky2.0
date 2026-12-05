@@ -1,0 +1,2 @@
+platform: any
+a-cancelled-turn-is-still-recorded|python3 scripts/break-one.py crates/core/src/voice.rs "        let _ = self.deps.store.insert_usage(&row);" "        let _ = &row;"|cargo test -q -p openclicky-core --test e2e_ask cancelling_a_typed
