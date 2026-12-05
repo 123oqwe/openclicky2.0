@@ -131,6 +131,50 @@ jobs:
           name: openclicky-linux
           path: dist/
 
+  # A container is job-level, so the Linux window leaves the matrix. bookworm is
+  # Debian 12, glibc 2.36 — the same image the CLI builds in, and the reason the
+  # .deb can claim to start on the oldest distribution this release supports.
+  # Only the .deb: an AppImage needs /dev/fuse, which is what #188 moved away from,
+  # and the installer unpacks the .deb anyway.
+  desktop-linux:
+    name: desktop-linux
+    runs-on: ubuntu-latest
+    container: buildpack-deps:bookworm-scm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System deps (Linux)
+        run: bash scripts/linux-deps.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+      - name: Bundle
+        working-directory: apps/desktop
+        run: tauri build --bundles deb
+      - name: The window meets the glibc floor the CLI asserts
+        shell: bash
+        run: |
+          deb=$(ls target/release/bundle/deb/*.deb | head -1)
+          dpkg-deb -x "$deb" /tmp/win
+          bin=$(find /tmp/win -type f -name openclicky-desktop | head -1)
+          test -n "$bin" || { echo "::error::the deb contains no openclicky-desktop"; exit 1; }
+          echo "window glibc ceiling: $(bash scripts/check-glibc-floor.sh --highest --binary "$bin")"
+          bash scripts/check-glibc-floor.sh --binary "$bin"
+      - name: Package
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$PWD" 2>/dev/null || true
+          mkdir -p dist
+          cp target/release/bundle/deb/*.deb dist/
+          { git rev-parse HEAD; git describe --tags --always; } > "dist/COMMIT-openclicky-desktop-linux"
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openclicky-desktop-linux
+          path: dist/
+
   desktop:
     name: desktop-${{ matrix.os }}
     strategy:
@@ -143,13 +187,6 @@ jobs:
           - os: windows-latest
             bundles: nsis
             artifact: openclicky-desktop-windows
-          # -latest, back from 22.04: libspa fails to compile against 22.04's pipewire
-          # (0.3.48) with seven type errors, so that image cannot build the window. The
-          # cost is that this bundle needs glibc 2.39; see the assertion below and
-          # docs/06-acceptance.md 8.3.
-          - os: ubuntu-latest
-            bundles: appimage,deb
-            artifact: openclicky-desktop-linux
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -228,7 +265,7 @@ jobs:
 
   smoke:
     name: smoke-${{ matrix.os }}
-    needs: [desktop]
+    needs: [desktop, desktop-linux]
     strategy:
       fail-fast: false
       matrix:
@@ -321,12 +358,10 @@ jobs:
             echo "::error::the deb installed no openclicky-desktop binary"
             exit 1
           fi
-          # Deliberately not asserted here yet. This job builds on ubuntu-latest, whose
-          # glibc is 2.39, so the .deb cannot meet the 2.36 ceiling the CLI asserts and
-          # a check would fail every release rather than catch anything. The ceiling is
-          # still printed so the number is visible; the fix is to build this bundle in
-          # the bookworm container (see issue #260).
-          echo "window glibc ceiling: $(bash scripts/check-glibc-floor.sh --highest --binary "$BIN" 2>/dev/null || echo unknown)"
+          # The .deb is what install.sh unpacks, and it now comes from the bookworm
+          # job, so this can be a real gate: a bundle that needs more than 2.36 cannot
+          # start on Debian 12, which is the oldest distribution this release claims.
+          bash scripts/check-glibc-floor.sh --binary "$BIN"
           echo "binary=$BIN"
           export WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1
           dbus-run-session -- xvfb-run -a --server-args="-screen 0 1280x800x24" bash -c '
@@ -340,7 +375,7 @@ jobs:
           ' _ "$BIN"
 
   publish:
-    needs: [build, build-linux, desktop, smoke]
+    needs: [build, build-linux, desktop, desktop-linux, smoke]
     # A manual dispatch has no tag to publish under, so it builds and stops. Only
     # a v* tag creates a Release; otherwise every dispatch would end red for a
     # reason that is not a defect.
