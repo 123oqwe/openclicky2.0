@@ -52,6 +52,8 @@ const WAITING_TIMEOUT: Duration = Duration::hours(24);
 
 pub struct TaskRunner {
     deps: Arc<AgentDeps>,
+    /// The token `cancel_task` sets, shared with every tool that runs a process.
+    cancel: Arc<CancelToken>,
 }
 
 pub struct CancelToken {
@@ -80,7 +82,16 @@ impl Default for CancelToken {
 
 impl TaskRunner {
     pub fn new(deps: Arc<AgentDeps>) -> Self {
-        Self { deps }
+        Self {
+            deps,
+            cancel: Arc::new(CancelToken::new()),
+        }
+    }
+
+    /// The token a cancelling press sets. Tools that run a process hold the same one,
+    /// so cancelling a task kills the command it is waiting on instead of waiting for it.
+    pub fn cancel_token(&self) -> Arc<CancelToken> {
+        self.cancel.clone()
     }
 
     fn active_task_count(&self) -> Result<usize> {
@@ -164,6 +175,7 @@ impl TaskRunner {
             commands: self.deps.commands.clone(),
             allow_private_network: self.deps.allow_private_network,
             shell_enabled: self.deps.shell_enabled,
+            cancel: self.cancel.clone(),
         }
     }
 
@@ -925,6 +937,8 @@ impl TaskRunner {
     }
 
     pub fn cancel(&self, task_id: &str) -> Result<()> {
+        // Before the row: the tool holding a child process is watching this flag.
+        self.cancel.cancel();
         let mut task = self.get(task_id)?;
         if !task.state.is_terminal() {
             self.persist(&mut task, TaskState::Canceled, Some("已取消".into()), None)?;

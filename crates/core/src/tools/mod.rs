@@ -94,6 +94,8 @@ pub struct ToolCtx {
     pub commands: Arc<dyn CommandRunner>,
     pub allow_private_network: bool,
     pub shell_enabled: bool,
+    /// What stops a long command when the user cancels the task.
+    pub cancel: Arc<crate::agent::CancelToken>,
 }
 
 pub trait Tool: Send + Sync {
@@ -430,6 +432,10 @@ impl Tool for Shell {
             program,
             &[flag.to_string(), command.to_string()],
             &ctx.workspace,
+            crate::ports::CommandLimits {
+                timeout: crate::ports::CommandLimits::DEFAULT_TIMEOUT,
+                cancel: Some(&ctx.cancel),
+            },
         )?;
         Ok(shell_outcome(out))
     }

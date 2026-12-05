@@ -866,6 +866,7 @@ fn an_approved_outside_write_still_cannot_touch_the_apps_own_files() {
         commands: FakeCommands::new(),
         allow_private_network: false,
         shell_enabled: false,
+        cancel: std::sync::Arc::new(openclicky_core::agent::CancelToken::new()),
     };
 
     for target in [&config_file, &db, &secrets] {

@@ -636,7 +636,18 @@ impl FakeCommands {
 }
 
 impl CommandRunner for FakeCommands {
-    fn run(&self, program: &str, args: &[String], _cwd: &std::path::Path) -> Result<CommandOutput> {
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        _cwd: &std::path::Path,
+        limits: openclicky_core::ports::CommandLimits<'_>,
+    ) -> Result<CommandOutput> {
+        // A scripted command still honours the two ways a real one ends early, so a test
+        // can see the tool layer reacting to them.
+        if limits.cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(openclicky_core::Error::Cancelled);
+        }
         self.calls
             .lock()
             .unwrap()

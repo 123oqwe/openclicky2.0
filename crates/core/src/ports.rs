@@ -528,8 +528,28 @@ pub struct CommandOutput {
 
 /// The only way the domain may run an external command. Implemented by the
 /// platform layer so that `core` never touches `std::process`.
+/// How long a child process may run, and how to stop it early.
+///
+/// A command with no ceiling is a hang the user cannot see: `sh -c` inherits the
+/// window, the task looks busy, and cancelling only stops the next step.
+pub struct CommandLimits<'a> {
+    pub timeout: std::time::Duration,
+    pub cancel: Option<&'a crate::agent::CancelToken>,
+}
+
+impl CommandLimits<'_> {
+    /// The default ceiling for a tool's own command.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+}
+
 pub trait CommandRunner: Send + Sync {
-    fn run(&self, program: &str, args: &[String], cwd: &std::path::Path) -> Result<CommandOutput>;
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &std::path::Path,
+        limits: CommandLimits<'_>,
+    ) -> Result<CommandOutput>;
 }
 
 // ---------------------------------------------------------------- helper
