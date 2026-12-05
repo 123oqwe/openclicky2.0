@@ -1,4 +1,4 @@
-"""Every break anchor still exists, exactly once, in the file it names.
+"""Every break anchor still exists in the file it names.
 
 A case that breaks `foo.rs` by replacing a string proves nothing once that
 string is gone: `prove-can-fail.sh` reports "the break command itself failed",
@@ -27,7 +27,12 @@ def case_line(path: Path) -> str | None:
     """The `name|break|check` line, skipping a `platform:`/`requires:` header."""
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
-        if not line or line.startswith("platform:") or line.startswith("requires:"):
+        if (
+            not line
+            or line.startswith("#")
+            or line.startswith("platform:")
+            or line.startswith("requires:")
+        ):
             continue
         return line
     return None
@@ -35,10 +40,14 @@ def case_line(path: Path) -> str | None:
 
 def anchors(line: str):
     """(file, old) for a break that is a break-one.py call, else None."""
+    # The check command is the last field and the name is the first, so the break is
+    # whatever sits between them. Splitting on every `|` truncates a break that pipes
+    # one command into another, and the seven cases that do were being skipped in
+    # silence — a check that skips in silence is worse than no check.
     parts = line.split("|")
     if len(parts) < 3:
         return None
-    match = BREAK_ONE.search(parts[1])
+    match = BREAK_ONE.search("|".join(parts[1:-1]))
     if not match:
         return None
     try:
@@ -66,19 +75,22 @@ def main() -> int:
         if found is None:
             continue
         target, old = found
-        # break-one.py takes "\n" literally; the case file carries it as two characters.
-        needle = old.replace("\\n", "\n")
+        # break-one.py reads bytes and replaces the first match, and the case file
+        # carries "\n" as two characters. Comparing decoded text would normalise a
+        # multiline anchor on a CRLF checkout and pass text that break-one cannot find.
+        needle = old.replace("\\n", "\n").encode("utf-8")
         source = ROOT / target
         if not source.exists():
             problems.append(f"{path.name}: breaks {target}, which does not exist")
             continue
         checked += 1
-        count = source.read_text(encoding="utf-8").count(needle)
+        count = source.read_bytes().count(needle)
         # break-one.py replaces the first occurrence and never demands one, so more
         # than one is fine; zero is the failure this check exists for.
         if count == 0:
             problems.append(
-                f"{path.name}: anchor is gone from {target} — {needle.strip()[:60]!r}"
+                f"{path.name}: anchor is gone from {target} — "
+                f"{needle.decode('utf-8', 'replace').strip()[:60]!r}"
             )
 
     for problem in problems:
