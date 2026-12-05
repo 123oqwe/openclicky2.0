@@ -58,6 +58,13 @@ fi
 # ---------------------------------------------------------------- docs
 # Every file path referenced by an ADR or by the baseline must exist, so that
 # "see 06-acceptance.md" never points at nothing.
+note "== cases: every break anchor still exists =="
+# A refactor that renames what a case anchors on turns that case into a no-op, and the
+# only signal used to be a red CI job twenty-six minutes later. This asks the same
+# question without cargo.
+python3 scripts/check-case-anchors.py \
+  || bad "a case anchors on text that is no longer in the file it breaks (scripts/check-case-anchors.py)"
+
 note "== docs: referenced deliverables exist =="
 for f in docs/00-baseline.md docs/01-tech-prd.md docs/02-sdd.md docs/03-agent-playbook.md docs/04-test-design.md; do
   [ -f "$f" ] || bad "missing required document $f"
