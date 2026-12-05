@@ -80,6 +80,8 @@ ROWS = [
   "crates/core/tests/e2e_ask.rs::typed_question_captures_once_and_can_point", ""),
  ("TC-E2E-ASK-006", "199ms 短按拒绝（不采集不计费）", "TC-E2E-ASK-006", "已实现",
   "crates/core/tests/e2e_ask.rs::short_press_is_rejected_and_not_charged", ""),
+ ("TC-E2E-ASK-007", "被打断的一轮也要落一行并说明是取消（三秒内免费，超过计费）", "TC-E2E-ASK-007", "已实现",
+  "crates/core/src/usage.rs::a_cancelled_turn_writes_a_row_that_says_so", "停止流已有用例；这条管账本"),
  ("TC-ANNO-001", "POINT 解析与剥离标签", "TC-ANNO-001…006", "已实现",
   "crates/core/tests/e2e_ask.rs::asks_answers_points_and_charges_once", "13 条细项见 spec-only"),
  ("TC-ANNO-002", "越界裁剪/坏标签丢弃/多形状", "TC-ANNO-002", "已实现",

@@ -394,15 +394,33 @@ impl VoiceEngine {
                 Err(Error::Cancelled) => {
                     self.set_state(State::Idle);
                     self.deps.overlay.clear().ok();
+                    // The ledger has to say a turn happened, or "I stopped it" means
+                    // "nothing was billed and nothing was written".
+                    let _ = self.deps.usage.record_cancelled(
+                        &self.deps.store,
+                        crate::usage::UsageKind::Voice,
+                        &session_id,
+                        started_at,
+                        self.deps.clock.now(),
+                    );
                     return Err(Error::State("已取消".into()));
                 }
                 Err(e) => return Err(e),
             }
         };
 
+        // A cancel that lands after the stream finished is still a turn the user stopped,
+        // and it still has to reach the ledger: the answer was produced and paid for.
         if self.cancel.load(Ordering::SeqCst) {
             self.set_state(State::Idle);
             self.deps.overlay.clear().ok();
+            let _ = self.deps.usage.record_cancelled(
+                &self.deps.store,
+                crate::usage::UsageKind::Voice,
+                &session_id,
+                started_at,
+                self.deps.clock.now(),
+            );
             return Err(Error::State("已取消".into()));
         }
 
@@ -487,9 +505,8 @@ impl VoiceEngine {
             }
         }
 
-        // A cancelled ask never reaches this point: it returns before the turn is
-        // written, so it costs nothing and records nothing. What is charged here
-        // measures from the start of this ask to its answer.
+        // A cancelled ask returns before this point, so this charge measures a turn that
+        // produced an answer. The cancel path records its own row.
         let (units, waived) = self.deps.usage.quote(&MeterInput {
             kind: UsageKind::Voice,
             task_id: None,
@@ -715,6 +732,15 @@ impl VoiceEngine {
                 Err(Error::Cancelled) => {
                     self.set_state(State::Idle);
                     self.deps.overlay.clear().ok();
+                    // The ledger has to say a turn happened, or "I stopped it" means
+                    // "nothing was billed and nothing was written".
+                    let _ = self.deps.usage.record_cancelled(
+                        &self.deps.store,
+                        crate::usage::UsageKind::Voice,
+                        &session_id,
+                        started_at,
+                        self.deps.clock.now(),
+                    );
                     return Err(Error::State("已取消".into()));
                 }
                 Err(e) => return Err(e),
@@ -722,9 +748,20 @@ impl VoiceEngine {
         };
 
         if cancelled || self.cancel.load(Ordering::SeqCst) {
-            // Canceled mid-stream: no Answer event, no usage row, back to Idle.
+            // Cancelled mid-stream: no Answer event, back to Idle, but the turn is still
+            // recorded. The stream is stopped, so the provider bills part of it, and a
+            // ledger with no row is a cost the user cannot see.
             self.set_state(State::Idle);
             self.deps.overlay.clear().ok();
+            // The ledger has to say a turn happened, or "I stopped it" means
+            // "nothing was billed and nothing was written".
+            let _ = self.deps.usage.record_cancelled(
+                &self.deps.store,
+                crate::usage::UsageKind::Voice,
+                &session_id,
+                started_at,
+                self.deps.clock.now(),
+            );
             return Err(Error::State("已取消".into()));
         }
         let parsed = annotations::parse_reply(&response.text, &displays, cursor_display);

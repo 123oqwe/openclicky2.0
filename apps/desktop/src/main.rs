@@ -965,11 +965,14 @@ fn reregister_talk(state: &AppState) {
         }
         return;
     }
-    if let Some(old) = previous {
-        let _ = state.app.global_shortcut().unregister(old);
-    }
+    // Install first, take the old one back second. The other order had a window where a
+    // refused key left nothing bound at all, and a key the user was holding had its
+    // `Released` handler dropped mid-utterance, so the microphone never stopped.
     match install_talk_shortcut(&state.app, next, state.engine.clone()) {
         Ok(()) => {
+            if let Some(old) = previous {
+                let _ = state.app.global_shortcut().unregister(old);
+            }
             *state.talk_shortcut.lock().unwrap() = Some(next);
             if fell_back {
                 let _ = state.app.emit(
@@ -979,6 +982,8 @@ fn reregister_talk(state: &AppState) {
             }
         }
         Err(e) => {
+            // The old key is still bound and the slot still names it, so the next save
+            // compares against the truth rather than against a binding that is gone.
             let _ = state
                 .app
                 .emit("error", format!("提问键改成 {requested} 失败：{e}"));
