@@ -192,14 +192,16 @@ pub fn tick(
 ) -> Result<Vec<(crate::store::RoutineRow, String)>> {
     let mut fired = Vec::new();
     for routine in due_now(store, now, online, awake, budget_ok)? {
+        // Claim the slot before doing anything with it. Two schedulers can read the
+        // same due row; only the one whose UPDATE touches a row goes on to create a
+        // task, and the other skips it rather than enqueueing a duplicate.
+        if !claim(store, &routine, now)? {
+            continue;
+        }
         match enqueue(&routine.task_template) {
-            Ok(task_id) => {
-                // Push before advancing the clock: the task exists either way, and
-                // returning on a `mark_ran` error would hand the caller a success with
-                // no id, leaving a task nothing ever watches.
-                fired.push((routine.clone(), task_id));
-                mark_ran(store, &routine, now)?;
-            }
+            Ok(task_id) => fired.push((routine, task_id)),
+            // The slot is spent and the queue had no room: a wait that cost one run.
+            // Counting it as a failure would pause a healthy routine for being busy.
             Err(e) if e.code() == "E_QUEUE" => continue,
             Err(e) => {
                 // Not discarded: a strike that fails to record leaves the routine due,
@@ -209,6 +211,48 @@ pub fn tick(
         }
     }
     Ok(fired)
+}
+
+/// Take ownership of a routine's due slot.
+///
+/// True means this caller moved the clock, so it is the only one allowed to act on that
+/// slot. False means another scheduler got there first: the row no longer reads what
+/// was inspected, and nothing should be enqueued.
+pub fn claim(
+    store: &crate::store::Store,
+    routine: &crate::store::RoutineRow,
+    now: DateTime<Local>,
+) -> Result<bool> {
+    let next = parse(&routine.schedule)
+        .map(|s| next_run(&s, now))
+        .unwrap_or_else(|_| now + Duration::days(1));
+    store.claim_routine(
+        &routine.id,
+        routine.next_run_at,
+        next.with_timezone(&chrono::Utc),
+        routine.run_count + 1,
+    )
+}
+
+/// Bring a paused routine back.
+///
+/// `decide` pauses after three consecutive failures, and nothing cleared that counter
+/// except a successful run — which cannot happen while paused. A routine that failed
+/// three times was therefore dead, with no way back from the CLI.
+///
+/// Resuming clears the streak, enables the row and makes it due now, so the next tick
+/// picks it up. It does not change the schedule: the user asked for "try again", not
+/// "run differently".
+pub fn resume(store: &crate::store::Store, id: &str) -> Result<crate::store::RoutineRow> {
+    let routine = store
+        .routines()?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| Error::BadRequest(format!("no routine with id {id}")))?;
+    store.set_routine_enabled(id, true)?;
+    store.set_routine_failures(id, 0, Some("resumed by hand"))?;
+    store.advance_routine(id, chrono::Utc::now(), routine.run_count)?;
+    Ok(routine)
 }
 
 /// Move a routine to its next slot and count the run.
@@ -488,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_queue_leaves_the_routine_due_rather_than_pausing_it() {
+    fn a_full_queue_spends_the_slot_without_counting_a_failure() {
         let store = mem();
         let now = Local::now();
         store.upsert_routine(&due_row("r1", now)).unwrap();
@@ -497,8 +541,68 @@ mod tests {
         assert!(fired.is_empty(), "nothing was created, so nothing fired");
 
         let after = store.routines().unwrap();
-        assert_eq!(after[0].run_count, 0, "a queue with no room is not a run");
-        assert_eq!(after[0].failures, 0, "and it is not a failure either");
+        // The slot is spent: the claim has to happen before the enqueue, or two
+        // schedulers both read the same due row and both create a task. Spending one
+        // slot on a full queue is the cheaper of the two mistakes.
+        assert_eq!(after[0].run_count, 1, "the claim moved the clock");
+        assert_eq!(
+            after[0].failures, 0,
+            "a busy queue is not a failure, so it must not feed the three-strike pause"
+        );
+    }
+
+    #[test]
+    fn a_paused_routine_can_be_brought_back() {
+        let store = mem();
+        let now = Local::now();
+        let mut row = due_row("r1", now);
+        row.failures = 3;
+        store.upsert_routine(&row).unwrap();
+
+        // Three strikes and `decide` pauses it forever: nothing but a successful run
+        // cleared the counter, and a paused routine never runs.
+        let seen = store.routines().unwrap().remove(0);
+        assert!(matches!(
+            decide(&seen, now, true, true, true),
+            RoutineDecision::Pause(_)
+        ));
+
+        resume(&store, "r1").unwrap();
+
+        let after = store.routines().unwrap().remove(0);
+        assert_eq!(after.failures, 0, "the streak is cleared");
+        assert!(after.enabled, "and the row is switched back on");
+        // "Due on the next tick": the clock the tick uses is later than the one
+        // resume wrote, which is exactly why it reads as due there.
+        assert!(matches!(
+            decide(&after, Local::now(), true, true, true),
+            RoutineDecision::RunNow
+        ));
+        assert!(
+            resume(&store, "nope").is_err(),
+            "an unknown id has to say so rather than silently do nothing"
+        );
+    }
+
+    #[test]
+    fn only_one_caller_can_claim_a_slot() {
+        let store = mem();
+        let now = Local::now();
+        store.upsert_routine(&due_row("r1", now)).unwrap();
+        let seen = store.routines().unwrap().remove(0);
+
+        assert!(claim(&store, &seen, now).unwrap(), "the first caller wins");
+        // The second caller still holds the row it read a moment ago: same id, same
+        // next_run_at. That is exactly the desktop-plus-daemon case.
+        assert!(
+            !claim(&store, &seen, now).unwrap(),
+            "the second caller must lose, or both create a task for one slot"
+        );
+        assert_eq!(
+            store.routines().unwrap()[0].run_count,
+            1,
+            "one slot, one run counted"
+        );
     }
 
     #[test]
