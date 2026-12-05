@@ -565,6 +565,29 @@ fn cancelling_a_typed_answer_stops_the_stream_and_records_the_turn() {
 }
 
 #[test]
+fn a_speech_handle_can_be_cancelled_before_it_finishes() {
+    // The contract the engine relies on: `speak` hands back something that can be stopped
+    // from another thread while `wait` is in progress. When the handle was a `Box` owned
+    // by the waiting call, the press had nothing to reach.
+    let h = harness(HarnessOpts::default());
+    let handle = h
+        .deps
+        .speech
+        .speak(
+            "你好",
+            &openclicky_core::ports::SpeechOptions {
+                voice: String::new(),
+                speed: 1.0,
+                captions: false,
+            },
+        )
+        .unwrap();
+    handle.cancel();
+    handle.wait();
+    assert_eq!(h.speech.cancels(), 1, "cancelling reaches the handle");
+}
+
+#[test]
 fn pressing_the_key_during_speech_stops_the_audio_first() {
     // The recording is what the next turn transcribes. If the answer is still being
     // spoken when the microphone opens, the model hears itself and answers its own
