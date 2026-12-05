@@ -6,9 +6,9 @@ use crate::tts::{ChildHandle, OsSpeech};
 pub struct SystemSpeech;
 
 impl SpeechOut for SystemSpeech {
-    fn speak(&self, text: &str, opts: &SpeechOptions) -> Result<Box<dyn SpeechHandle>> {
+    fn speak(&self, text: &str, opts: &SpeechOptions) -> Result<std::sync::Arc<dyn SpeechHandle>> {
         let engine = OsSpeech::new(opts.speed, opts.voice.clone());
         let child = engine.spawn(text)?;
-        Ok(Box::new(ChildHandle::new(child)))
+        Ok(std::sync::Arc::new(ChildHandle::new(child)))
     }
 }
