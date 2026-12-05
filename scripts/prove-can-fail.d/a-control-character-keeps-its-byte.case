@@ -1,2 +1,2 @@
 platform: any
-a-control-character-keeps-its-byte|python3 scripts/break-one.py crates/core/src/security.rs '            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),' '            c if false => out.push_str(&format!("\\x{:02x}", c as u32)),'|cargo test -q -p openclicky-core --lib approval_tests
+a-control-character-keeps-its-byte|python3 scripts/break-one.py crates/core/src/security.rs "    for c in token.chars() {" "    for c in token.chars().take(0) {"|cargo test -q -p openclicky-core --lib approval_tests
