@@ -169,6 +169,43 @@ pub fn due_now(
     Ok(due)
 }
 
+/// One pass of the scheduler: create a task for every routine that is due.
+///
+/// The desktop shell had this loop inside a thread in `main.rs`, where nothing could
+/// reach it: no test, and no second caller. That is why a stored routine only ever ran
+/// while a window was open. Here the loop is a function, the queueing is a callback,
+/// and both the shell and the CLI daemon can drive it.
+///
+/// Returns what it fired so the caller can watch each task to its end and count the
+/// outcome — the two things this function deliberately does not do, because it must not
+/// wait on a task that takes minutes.
+///
+/// A full queue is a wait, not a failure: the routine is left alone so the next tick
+/// tries again, rather than being counted as a failed run and paused after three.
+pub fn tick(
+    store: &crate::store::Store,
+    now: DateTime<Local>,
+    online: bool,
+    awake: bool,
+    budget_ok: bool,
+    enqueue: &dyn Fn(&str) -> Result<String>,
+) -> Result<Vec<(crate::store::RoutineRow, String)>> {
+    let mut fired = Vec::new();
+    for routine in due_now(store, now, online, awake, budget_ok)? {
+        match enqueue(&routine.task_template) {
+            Ok(task_id) => {
+                mark_ran(store, &routine, now)?;
+                fired.push((routine, task_id));
+            }
+            Err(e) if e.code() == "E_QUEUE" => continue,
+            Err(e) => {
+                let _ = mark_failed(store, &routine, &e.user_message());
+            }
+        }
+    }
+    Ok(fired)
+}
+
 /// Move a routine to its next slot and count the run.
 pub fn mark_ran(
     store: &crate::store::Store,
@@ -252,6 +289,25 @@ pub fn catch_up_once(schedule: &Schedule, now: DateTime<Local>) -> DateTime<Loca
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mem() -> crate::store::Store {
+        crate::store::Store::open_memory().unwrap()
+    }
+
+    /// A routine whose next run is already behind `now`, so a tick sees it as due.
+    fn due_row(id: &str, now: DateTime<Local>) -> crate::store::RoutineRow {
+        crate::store::RoutineRow {
+            id: id.to_string(),
+            name: id.to_string(),
+            schedule: "every 30 minutes".into(),
+            enabled: true,
+            next_run_at: Some((now - Duration::minutes(1)).with_timezone(&chrono::Utc)),
+            run_count: 0,
+            failures: 0,
+            last_result: None,
+            task_template: "summarise".into(),
+        }
+    }
 
     fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(y, mo, d, h, mi, 0).single().unwrap()
@@ -391,6 +447,53 @@ mod tests {
             RoutineDecision::Skip,
             "and the routine must not be one bad minute from being paused"
         );
+    }
+
+    #[test]
+    fn a_tick_creates_one_task_per_due_routine_and_moves_the_clock() {
+        let store = mem();
+        let now = Local::now();
+        store.upsert_routine(&due_row("r1", now)).unwrap();
+
+        let created = std::cell::RefCell::new(Vec::new());
+        let fired = tick(&store, now, true, true, true, &|goal: &str| {
+            created.borrow_mut().push(goal.to_string());
+            Ok("task-1".to_string())
+        })
+        .unwrap();
+
+        assert_eq!(
+            created.into_inner(),
+            vec!["summarise".to_string()],
+            "one task for one due routine"
+        );
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].1, "task-1", "the caller gets the id it must watch");
+        assert_eq!(
+            store.routines().unwrap()[0].run_count,
+            1,
+            "counted once the task exists"
+        );
+
+        let again = tick(&store, now, true, true, true, &|_| Ok("task-2".to_string())).unwrap();
+        assert!(
+            again.is_empty(),
+            "a routine that already ran this slot is not due"
+        );
+    }
+
+    #[test]
+    fn a_full_queue_leaves_the_routine_due_rather_than_pausing_it() {
+        let store = mem();
+        let now = Local::now();
+        store.upsert_routine(&due_row("r1", now)).unwrap();
+
+        let fired = tick(&store, now, true, true, true, &|_| Err(Error::QueueFull)).unwrap();
+        assert!(fired.is_empty(), "nothing was created, so nothing fired");
+
+        let after = store.routines().unwrap();
+        assert_eq!(after[0].run_count, 0, "a queue with no room is not a run");
+        assert_eq!(after[0].failures, 0, "and it is not a failure either");
     }
 
     #[test]
