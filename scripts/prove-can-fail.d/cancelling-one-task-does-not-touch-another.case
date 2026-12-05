@@ -1,0 +1,2 @@
+platform: any
+cancelling-one-task-does-not-touch-another|python3 scripts/break-one.py crates/core/src/agent/runner.rs "            cancel: self.token_of(&task.id)," "            cancel: std::sync::Arc::new(openclicky_core::agent::CancelToken::new()),"|cargo test -q -p openclicky-core --test e2e_agent a_cancelled_task_does_not_touch_another

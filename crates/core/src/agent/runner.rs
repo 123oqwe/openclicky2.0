@@ -52,8 +52,9 @@ const WAITING_TIMEOUT: Duration = Duration::hours(24);
 
 pub struct TaskRunner {
     deps: Arc<AgentDeps>,
-    /// The token `cancel_task` sets, shared with every tool that runs a process.
-    cancel: Arc<CancelToken>,
+    /// One token per running task. A single runner-wide flag meant cancelling one task
+    /// cancelled the commands of every other task, and stayed set forever.
+    cancels: std::sync::Mutex<std::collections::HashMap<String, Arc<CancelToken>>>,
 }
 
 pub struct CancelToken {
@@ -84,14 +85,26 @@ impl TaskRunner {
     pub fn new(deps: Arc<AgentDeps>) -> Self {
         Self {
             deps,
-            cancel: Arc::new(CancelToken::new()),
+            cancels: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
-    /// The token a cancelling press sets. Tools that run a process hold the same one,
-    /// so cancelling a task kills the command it is waiting on instead of waiting for it.
-    pub fn cancel_token(&self) -> Arc<CancelToken> {
-        self.cancel.clone()
+    /// Register this task's token so a tool running its command can find it.
+    fn token_for(&self, task_id: &str, cancel: &Arc<CancelToken>) -> Arc<CancelToken> {
+        self.cancels
+            .lock()
+            .unwrap()
+            .insert(task_id.to_string(), cancel.clone());
+        cancel.clone()
+    }
+
+    fn token_of(&self, task_id: &str) -> Arc<CancelToken> {
+        self.cancels
+            .lock()
+            .unwrap()
+            .get(task_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn active_task_count(&self) -> Result<usize> {
@@ -175,7 +188,7 @@ impl TaskRunner {
             commands: self.deps.commands.clone(),
             allow_private_network: self.deps.allow_private_network,
             shell_enabled: self.deps.shell_enabled,
-            cancel: self.cancel.clone(),
+            cancel: self.token_of(&task.id),
         }
     }
 
@@ -937,8 +950,10 @@ impl TaskRunner {
     }
 
     pub fn cancel(&self, task_id: &str) -> Result<()> {
-        // Before the row: the tool holding a child process is watching this flag.
-        self.cancel.cancel();
+        // Before the row: the tool holding this task's child process is watching it.
+        if let Some(token) = self.cancels.lock().unwrap().get(task_id) {
+            token.cancel();
+        }
         let mut task = self.get(task_id)?;
         if !task.state.is_terminal() {
             self.persist(&mut task, TaskState::Canceled, Some("已取消".into()), None)?;
@@ -1040,13 +1055,17 @@ impl TaskRunner {
     }
 
     /// Run until terminal, cancelled, or waiting for the user.
-    pub fn run(&self, task_id: &str, cancel: &CancelToken) -> Result<Task> {
+    pub fn run(&self, task_id: &str, cancel: &Arc<CancelToken>) -> Result<Task> {
         // Captured once, before the first step. Re-reading it each iteration let a stale
         // runner adopt an epoch that `resume` had just bumped, and carry on running an
         // attempt that was no longer its own.
         let owned = self.get(task_id)?.epoch;
+        // Registered so the tools this run drives can be stopped by `cancel`. A new run
+        // replaces the entry, which is what makes a stale flag harmless: a cancelled
+        // attempt cannot poison the next one.
+        let shared = self.token_for(task_id, cancel);
         loop {
-            if cancel.is_cancelled() {
+            if shared.is_cancelled() {
                 self.cancel(task_id)?;
                 return self.get(task_id);
             }

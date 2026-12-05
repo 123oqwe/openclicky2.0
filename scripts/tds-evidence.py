@@ -203,6 +203,8 @@ ROWS = [
   "protected_hit \u62e6\u914d\u7f6e\u3001app.db \u540c\u65cf\u3001\u7b26\u53f7\u94fe\u63a5\uff0c\u5e76\u4fdd\u7559\u666e\u901a\u8d8a\u754c\u5199"),
  ("TC-AUDIO-004", "取消也要让正在朗读的答案停下来，而不只是停掉请求", "TC-AUDIO-004", "已实现",
   "crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking", "退出前先叫停，app.exit 不跑析构；stop_live/begin_request 都走这里"),
+ ("TC-TOOL-003", "取消只作用于对应任务，不污染别的任务的命令", "TC-TOOL-003", "已实现",
+  "crates/core/tests/e2e_agent.rs::a_cancelled_task_does_not_touch_another", "每个任务一个 token"),
  ("TC-TOOL-002", "工具跑的命令有上限，取消能杀掉整个进程组", "TC-TOOL-002", "已实现",
   "crates/platform/src/commands.rs::a_command_that_runs_too_long_is_stopped", "真子进程；超时、取消、孙子进程三条都测"),
  ("TC-AUDIO-003", "播放句柄被丢弃时必须杀掉子进程，而不是等它念完", "TC-AUDIO-003", "已实现",

@@ -728,7 +728,7 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
         println!("dry run: created only");
         return Ok(());
     }
-    let cancel = CancelToken::new();
+    let cancel = std::sync::Arc::new(CancelToken::new());
     let done = runner.run(&t.id, &cancel)?;
     println!("state: {:?}", done.state);
     if let Some(r) = done.result {
@@ -751,7 +751,7 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
 /// recorded before the next tick asks what is due.
 fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
     let runner = runner_for(app)?;
-    let cancel = CancelToken::new();
+    let cancel = std::sync::Arc::new(CancelToken::new());
     let interval = std::time::Duration::from_secs(interval_secs.max(1));
     // Parks rows whose checkpoint will not parse -- queued ones included, and that is
     // the case worth having: such a row holds a slot nobody can use. Running rows with
