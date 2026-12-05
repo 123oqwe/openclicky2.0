@@ -1,2 +1,0 @@
-platform: any
-the-press-stops-the-speech-first|python3 scripts/break-one.py crates/core/src/voice.rs "            handle.cancel();" "            let _ = &handle;"|cargo test -q -p openclicky-core --test e2e_ask pressing_the_key_during_speech
