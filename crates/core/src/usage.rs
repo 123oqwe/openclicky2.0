@@ -284,7 +284,12 @@ impl UsageMeter {
     }
 
     fn current_daily_limit(&self, now: DateTime<Utc>) -> f64 {
-        let (from, to) = day_bounds(now);
+        // A window either side of the day, matched against the date the grant recorded.
+        // `day_bounds` alone is not enough: on the autumn DST transition it ends at 23:00
+        // local, so a grant taken in the last hour of the day vanished for that hour.
+        let from = now - chrono::Duration::hours(30);
+        let to = now + chrono::Duration::hours(30);
+        let today = now.with_timezone(&Local).date_naive().to_string();
         let extra = self
             .store
             .usage_between(from, to)
@@ -292,7 +297,7 @@ impl UsageMeter {
                 // The newest grant for the day wins, so pressing the button twice does
                 // not stack the raise.
                 rows.iter()
-                    .filter(|r| r.kind == GRANT_KIND)
+                    .filter(|r| r.kind == GRANT_KIND && grant_is_today(r, &today))
                     .max_by_key(|r| r.created_at)
                     .map(|r| r.units)
                     .unwrap_or(0.0)
@@ -310,6 +315,20 @@ impl UsageMeter {
     pub fn clock(&self) -> &Arc<dyn Clock> {
         &self.clock
     }
+}
+
+/// A grant belongs to the local day it was written for, which the row records itself.
+fn grant_is_today(row: &UsageRow, today: &str) -> bool {
+    row.meta_json
+        .as_deref()
+        .and_then(|meta| serde_json::from_str::<serde_json::Value>(meta).ok())
+        .and_then(|value| {
+            value
+                .get("date")
+                .and_then(|d| d.as_str())
+                .map(str::to_string)
+        })
+        .is_some_and(|date| date == today)
 }
 
 /// The ledger kind a temporary raise is written under.
