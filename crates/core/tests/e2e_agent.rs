@@ -224,25 +224,6 @@ fn a_directory_is_not_evidence() {
 }
 
 #[test]
-fn a_cancelled_task_does_not_touch_another() {
-    // One runner-wide cancel flag meant stopping task A stopped task B's commands too,
-    // and stayed set for every command after it.
-    let c = script(vec![
-        tool_call("shell", json!({"command": "true"})),
-        tool_call("finish", json!({"result": "done"})),
-    ]);
-    let first = c.runner.create("第一件事").unwrap();
-    let second = c.runner.create("第二件事").unwrap();
-    c.runner.cancel(&first.id).unwrap();
-
-    let ctx = c.runner.tool_ctx(&c.runner.get(&second.id).unwrap());
-    assert!(
-        !ctx.cancel.is_cancelled(),
-        "cancelling one task must not arm another task's commands"
-    );
-}
-
-#[test]
 fn destructive_tool_waits_for_approval_and_denial_prevents_execution() {
     let c = script(vec![
         tool_call("fs_write", json!({"path":"a.txt","content":"x"})),

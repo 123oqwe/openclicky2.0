@@ -89,24 +89,6 @@ impl TaskRunner {
         }
     }
 
-    /// Register this task's token so a tool running its command can find it.
-    fn token_for(&self, task_id: &str, cancel: &Arc<CancelToken>) -> Arc<CancelToken> {
-        self.cancels
-            .lock()
-            .unwrap()
-            .insert(task_id.to_string(), cancel.clone());
-        cancel.clone()
-    }
-
-    fn token_of(&self, task_id: &str) -> Arc<CancelToken> {
-        self.cancels
-            .lock()
-            .unwrap()
-            .get(task_id)
-            .cloned()
-            .unwrap_or_default()
-    }
-
     fn active_task_count(&self) -> Result<usize> {
         let rows = self.deps.store.list_tasks(None)?;
         Ok(rows
@@ -188,7 +170,15 @@ impl TaskRunner {
             commands: self.deps.commands.clone(),
             allow_private_network: self.deps.allow_private_network,
             shell_enabled: self.deps.shell_enabled,
-            cancel: self.token_of(&task.id),
+            // The token this task's run registered, so cancelling the task reaches the
+            // command it is waiting on. A task with no run gets a fresh, unset one.
+            cancel: self
+                .cancels
+                .lock()
+                .unwrap()
+                .get(&task.id)
+                .cloned()
+                .unwrap_or_default(),
         }
     }
 
@@ -1063,7 +1053,11 @@ impl TaskRunner {
         // Registered so the tools this run drives can be stopped by `cancel`. A new run
         // replaces the entry, which is what makes a stale flag harmless: a cancelled
         // attempt cannot poison the next one.
-        let shared = self.token_for(task_id, cancel);
+        self.cancels
+            .lock()
+            .unwrap()
+            .insert(task_id.to_string(), cancel.clone());
+        let shared = cancel.clone();
         loop {
             if shared.is_cancelled() {
                 self.cancel(task_id)?;
