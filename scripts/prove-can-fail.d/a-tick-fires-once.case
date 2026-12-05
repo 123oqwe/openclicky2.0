@@ -1,0 +1,2 @@
+platform: any
+a-tick-fires-once|python3 scripts/break-one.py crates/core/src/routines.rs "                mark_ran(store, &routine, now)?;" "                let _ = &routine;"|cargo test -q -p openclicky-core --lib a_tick_creates_one_task_per_due_routine_and_moves_the_clock
