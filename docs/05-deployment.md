@@ -117,10 +117,12 @@ CI 预留：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_
 ### 5.1 安装
 ```bash
 # .deb（不再提供 AppImage）
-sudo dpkg -i OpenClicky_2.2.0_amd64.deb     # 会一并装好它声明的运行库
+sudo apt install ./OpenClicky_2.2.0_amd64.deb
+# apt，不是 dpkg -i：后者不解析 Depends，干净机器上只会报一串缺库
 
-# 不想装进系统也可以解包，但解包不会装依赖：
-bash scripts/linux-deps.sh smoke             # 先装窗口需要的库
+# 不想装进系统也可以解包，但解包不装任何依赖。
+# 窗口链接的运行时包（Debian 12 名字）：
+sudo apt install -y libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 libsoup-3.0-0 libgtk-3-0
 dpkg-deb -x OpenClicky_2.2.0_amd64.deb /tmp/oc
 /tmp/oc/usr/bin/openclicky-desktop
 
