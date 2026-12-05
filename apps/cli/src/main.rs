@@ -443,6 +443,26 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 ModelAction::Use { name } => {
+                    let name = name.trim().to_string();
+                    // `validate` only knows the field is non-empty, so a typo would be
+                    // written down and surface as a failed request later. When the
+                    // provider answers, check the name against what it actually offers;
+                    // when it does not answer, save anyway rather than block a machine
+                    // that is offline or pointed at an endpoint that lists nothing.
+                    if let Ok(p) = app.provider() {
+                        if let Ok(models) = p.list_models() {
+                            if !models.iter().any(|m| m == &name) {
+                                eprintln!("refused: {name} is not in the provider's list");
+                                for m in models.iter().take(8) {
+                                    eprintln!("  {m}");
+                                }
+                                if models.len() > 8 {
+                                    eprintln!("  … {} more", models.len() - 8);
+                                }
+                                return Err(anyhow!("the model was not saved"));
+                            }
+                        }
+                    }
                     let mut config = app.config.clone();
                     config.provider.chat_model = name.clone();
                     let issues = config.validate();
