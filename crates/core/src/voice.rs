@@ -98,44 +98,6 @@ impl VoiceEngine {
         }
     }
 
-    /// Record a turn the user stopped. The waiver rules decide the units — an abandoned
-    /// spoken question is free inside three seconds and charged after that — because that
-    /// decision already exists in `usage`. What this adds is the row: "I pressed again to
-    /// save money" used to mean the provider billed part of a stream and the ledger said
-    /// nothing at all.
-    fn record_cancelled(
-        &self,
-        kind: crate::usage::UsageKind,
-        session_id: &str,
-        started_at: chrono::DateTime<Utc>,
-    ) {
-        let now = self.deps.clock.now();
-        let input = crate::usage::MeterInput {
-            kind,
-            task_id: None,
-            session_id: Some(session_id.to_string()),
-            started_at,
-            now,
-            outcome: crate::usage::UsageOutcome::Cancelled,
-            task_already_charged: false,
-        };
-        let (units, waived) = self.deps.usage.quote(&input);
-        let row = crate::store::UsageRow {
-            kind: kind.as_str().to_string(),
-            units,
-            task_id: None,
-            session_id: Some(session_id.to_string()),
-            waived,
-            created_at: now,
-            meta_json: Some(
-                serde_json::json!({ "outcome": crate::usage::UsageOutcome::Cancelled.as_str() })
-                    .to_string(),
-            ),
-        };
-        // Best effort: a ledger write must never turn "I stopped it" into an error.
-        let _ = self.deps.store.insert_usage(&row);
-    }
-
     pub fn usage_meter(&self) -> &Arc<crate::usage::UsageMeter> {
         &self.deps.usage
     }
@@ -432,7 +394,15 @@ impl VoiceEngine {
                 Err(Error::Cancelled) => {
                     self.set_state(State::Idle);
                     self.deps.overlay.clear().ok();
-                    self.record_cancelled(crate::usage::UsageKind::Voice, &session_id, started_at);
+                    // The ledger has to say a turn happened, or "I stopped it" means
+                    // "nothing was billed and nothing was written".
+                    let _ = self.deps.usage.record_cancelled(
+                        &self.deps.store,
+                        crate::usage::UsageKind::Voice,
+                        &session_id,
+                        started_at,
+                        self.deps.clock.now(),
+                    );
                     return Err(Error::State("已取消".into()));
                 }
                 Err(e) => return Err(e),
@@ -753,7 +723,15 @@ impl VoiceEngine {
                 Err(Error::Cancelled) => {
                     self.set_state(State::Idle);
                     self.deps.overlay.clear().ok();
-                    self.record_cancelled(crate::usage::UsageKind::Voice, &session_id, started_at);
+                    // The ledger has to say a turn happened, or "I stopped it" means
+                    // "nothing was billed and nothing was written".
+                    let _ = self.deps.usage.record_cancelled(
+                        &self.deps.store,
+                        crate::usage::UsageKind::Voice,
+                        &session_id,
+                        started_at,
+                        self.deps.clock.now(),
+                    );
                     return Err(Error::State("已取消".into()));
                 }
                 Err(e) => return Err(e),
@@ -766,7 +744,15 @@ impl VoiceEngine {
             // ledger with no row is a cost the user cannot see.
             self.set_state(State::Idle);
             self.deps.overlay.clear().ok();
-            self.record_cancelled(crate::usage::UsageKind::Voice, &session_id, started_at);
+            // The ledger has to say a turn happened, or "I stopped it" means
+                    // "nothing was billed and nothing was written".
+                    let _ = self.deps.usage.record_cancelled(
+                        &self.deps.store,
+                        crate::usage::UsageKind::Voice,
+                        &session_id,
+                        started_at,
+                        self.deps.clock.now(),
+                    );
             return Err(Error::State("已取消".into()));
         }
         let parsed = annotations::parse_reply(&response.text, &displays, cursor_display);

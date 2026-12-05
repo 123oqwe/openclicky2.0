@@ -198,6 +198,43 @@ impl UsageMeter {
         Ok(units)
     }
 
+    /// Record a turn the user stopped. The waiver rules decide the units — an abandoned
+    /// spoken question is free inside three seconds and charged after that — because that
+    /// decision already lives here. What this adds is the row: "I press again to save
+    /// money" used to mean the provider billed part of a stream and the ledger said
+    /// nothing at all.
+    pub fn record_cancelled(
+        &self,
+        store: &Store,
+        kind: UsageKind,
+        session_id: &str,
+        started_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<f64> {
+        let input = MeterInput {
+            kind,
+            task_id: None,
+            session_id: Some(session_id.to_string()),
+            started_at,
+            now,
+            outcome: UsageOutcome::Cancelled,
+            task_already_charged: false,
+        };
+        let (units, waived) = self.quote(&input);
+        store.insert_usage(&UsageRow {
+            kind: kind.as_str().to_string(),
+            units,
+            task_id: None,
+            session_id: Some(session_id.to_string()),
+            waived,
+            created_at: now,
+            meta_json: Some(
+                serde_json::json!({ "outcome": UsageOutcome::Cancelled.as_str() }).to_string(),
+            ),
+        })?;
+        Ok(units)
+    }
+
     pub fn state(&self, now: DateTime<Utc>) -> Result<BudgetState> {
         let (day_from, day_to) = day_bounds(now);
         let (month_from, month_to) = month_bounds(now);
@@ -295,6 +332,51 @@ pub fn month_bounds(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_cancelled_turn_writes_a_row_that_says_so() {
+        // "Press again to save money" used to leave no trace: the provider billed part of
+        // the stream and the ledger had nothing. The row is what makes that visible, and
+        // the waiver rule that was already here decides the units.
+        let (store, clock, m) = meter();
+        let started = clock.now();
+        let units = m
+            .record_cancelled(
+                &store,
+                UsageKind::Voice,
+                "s1",
+                started,
+                started + chrono::Duration::milliseconds(800),
+            )
+            .unwrap();
+        assert_eq!(units, 0.0, "inside three seconds is free, but it is still a row");
+
+        let rows = store
+            .usage_between(
+                started - chrono::Duration::hours(1),
+                started + chrono::Duration::hours(1),
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 1, "one row per cancelled turn");
+        assert!(rows[0].waived);
+        assert_eq!(rows[0].session_id.as_deref(), Some("s1"));
+        assert!(
+            rows[0].meta_json.as_deref().unwrap_or("").contains("cancelled"),
+            "the row has to say what happened: {:?}",
+            rows[0].meta_json
+        );
+
+        let long = m
+            .record_cancelled(
+                &store,
+                UsageKind::Voice,
+                "s1",
+                started,
+                started + chrono::Duration::milliseconds(5_000),
+            )
+            .unwrap();
+        assert!(long > 0.0, "five seconds in is not the free case, got {long}");
+    }
     use super::*;
     use crate::clock::TestClock;
 
