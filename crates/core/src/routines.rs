@@ -90,6 +90,12 @@ pub fn parse(spec: &str) -> Result<Schedule> {
     Err(Error::BadRequest(format!("看不懂的时间表：{spec}")))
 }
 
+/// A fresh routine id. Here rather than in the caller so the format lives in one
+/// place: the desktop shell and the CLI both create rows.
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 pub fn next_run(schedule: &Schedule, after: DateTime<Local>) -> DateTime<Local> {
     match schedule {
         Schedule::Interval { minutes } => after + Duration::minutes(*minutes as i64),
@@ -384,6 +390,20 @@ mod tests {
             decide(&after_success[0], now, true, true, true),
             RoutineDecision::Skip,
             "and the routine must not be one bad minute from being paused"
+        );
+    }
+
+    #[test]
+    fn ids_are_unique_and_not_empty() {
+        let a = new_id();
+        let b = new_id();
+        assert!(
+            !a.is_empty(),
+            "a routine with no id cannot be removed later"
+        );
+        assert_ne!(
+            a, b,
+            "two routines created in the same second must not collide"
         );
     }
 
