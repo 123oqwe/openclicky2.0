@@ -609,7 +609,7 @@ fn cancelling_silences_the_answer_that_is_still_speaking() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         waited += 1;
     }
-    // `cancel` routes through `stop_speech`, which is the one place that stops a live
+    // `cancel` routes through `stop_live`, which is the one place that stops a live
     // utterance; `begin_request` (the next press) uses the same door.
     engine.cancel().unwrap();
     assert_eq!(h.speech.cancels(), 1, "cancel silences the utterance");
