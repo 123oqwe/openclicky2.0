@@ -1,2 +1,2 @@
 platform: any
-cancel-silences-the-utterance|python3 scripts/break-one.py crates/core/src/voice.rs "        if let Some(handle) = self.speech.lock().unwrap().take() {" "        if let Some(handle) = None::<std::sync::Arc<dyn crate::ports::SpeechHandle>> {"|cargo test -q -p openclicky-core --test e2e_ask cancelling_silences
+cancel-silences-the-utterance|python3 scripts/break-one.py crates/core/src/voice.rs "    if let Some(handle) = slot.lock().unwrap().take() {" "    if let Some(handle) = None::<std::sync::Arc<dyn crate::ports::SpeechHandle>> {"|cargo test -q -p openclicky-core --test e2e_ask cancelling_silences

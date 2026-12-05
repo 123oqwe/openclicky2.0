@@ -125,7 +125,7 @@
 | TC-APP-001 | 单实例锁 | TC-APP-001 | **已实现** | `crates/platform/src/singleton.rs::second_instance_is_refused` | — |
 | TC-APP-002 | 更新包验签 | TC-APP-002 | **spec-only** | — | 桌面外壳落地后补 |
 | TC-TOOL-001 | 工具不能写应用自己的配置与数据 | TC-TOOL-001 | **已实现** | `crates/core/tests/e2e_agent.rs::an_approved_outside_write_still_cannot_touch_the_apps_own_files` | protected_hit 拦配置、app.db 同族、符号链接，并保留普通越界写 |
-| TC-AUDIO-004 | 取消也要让正在朗读的答案停下来，而不只是停掉请求 | TC-AUDIO-004 | **已实现** | `crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking` | 退出前先叫停，app.exit 不跑析构 |
+| TC-AUDIO-004 | 取消也要让正在朗读的答案停下来，而不只是停掉请求 | TC-AUDIO-004 | **已实现** | `crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking` | 退出前先叫停，app.exit 不跑析构；stop_speech/begin_request 都走这里 |
 | TC-AUDIO-003 | 播放句柄被丢弃时必须杀掉子进程，而不是等它念完 | TC-AUDIO-003 | **已实现** | `crates/platform/src/tts.rs::dropping_the_handle_stops_the_child` | 退出应用后 `say` 不再变孤儿 |
 | TC-KEY-001 | 钥匙存储拒绝写入时保留原因 | TC-KEY-001 | **已实现** | `crates/platform/src/secrets.rs::a_refusal_keeps_the_backends_own_words` | degraded_reason 保留后端原话，#86 |
 <!-- TDS-MATRIX:END -->
