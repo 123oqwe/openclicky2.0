@@ -77,6 +77,14 @@ enum RoutineAction {
     Remove {
         id: String,
     },
+    /// Bring back a routine that paused after three failures, and make it due now.
+    Resume {
+        id: String,
+    },
+    /// Stop firing without deleting the row.
+    Pause {
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -445,6 +453,19 @@ fn main() -> anyhow::Result<()> {
                             "{}\t{}\t{}\tenabled={}\truns={}\tfailures={}",
                             r.id, r.name, r.schedule, r.enabled, r.run_count, r.failures
                         );
+                    }
+                }
+                RoutineAction::Resume { id } => {
+                    let routine = openclicky_core::routines::resume(&store, &id)?;
+                    println!("resumed {} ({})", routine.id, routine.name);
+                    println!("  failures cleared, due on the next tick");
+                }
+                RoutineAction::Pause { id } => {
+                    if store.set_routine_enabled(&id, false)? {
+                        println!("paused {id}");
+                    } else {
+                        println!("no routine with id {id}");
+                        return Err(anyhow::anyhow!("no routine with id {id}"));
                     }
                 }
                 RoutineAction::Remove { id } => {

@@ -750,6 +750,18 @@ impl Store {
     }
 
     /// Record a run's outcome without touching its schedule.
+    /// Turn a routine on or off without touching its schedule.
+    pub fn set_routine_enabled(&self, id: &str, enabled: bool) -> Result<bool> {
+        let conn = self.write_guard()?;
+        let n = conn
+            .execute(
+                "UPDATE routines SET enabled = ?1 WHERE id = ?2",
+                params![if enabled { 1 } else { 0 }, id],
+            )
+            .map_err(map_err)?;
+        Ok(n == 1)
+    }
+
     pub fn set_routine_failures(
         &self,
         id: &str,

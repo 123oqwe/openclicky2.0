@@ -234,6 +234,27 @@ pub fn claim(
     )
 }
 
+/// Bring a paused routine back.
+///
+/// `decide` pauses after three consecutive failures, and nothing cleared that counter
+/// except a successful run — which cannot happen while paused. A routine that failed
+/// three times was therefore dead, with no way back from the CLI.
+///
+/// Resuming clears the streak, enables the row and makes it due now, so the next tick
+/// picks it up. It does not change the schedule: the user asked for "try again", not
+/// "run differently".
+pub fn resume(store: &crate::store::Store, id: &str) -> Result<crate::store::RoutineRow> {
+    let routine = store
+        .routines()?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| Error::BadRequest(format!("no routine with id {id}")))?;
+    store.set_routine_enabled(id, true)?;
+    store.set_routine_failures(id, 0, Some("resumed by hand"))?;
+    store.advance_routine(id, chrono::Utc::now(), routine.run_count)?;
+    Ok(routine)
+}
+
 /// Move a routine to its next slot and count the run.
 pub fn mark_ran(
     store: &crate::store::Store,
@@ -527,6 +548,39 @@ mod tests {
         assert_eq!(
             after[0].failures, 0,
             "a busy queue is not a failure, so it must not feed the three-strike pause"
+        );
+    }
+
+    #[test]
+    fn a_paused_routine_can_be_brought_back() {
+        let store = mem();
+        let now = Local::now();
+        let mut row = due_row("r1", now);
+        row.failures = 3;
+        store.upsert_routine(&row).unwrap();
+
+        // Three strikes and `decide` pauses it forever: nothing but a successful run
+        // cleared the counter, and a paused routine never runs.
+        let seen = store.routines().unwrap().remove(0);
+        assert!(matches!(
+            decide(&seen, now, true, true, true),
+            RoutineDecision::Pause(_)
+        ));
+
+        resume(&store, "r1").unwrap();
+
+        let after = store.routines().unwrap().remove(0);
+        assert_eq!(after.failures, 0, "the streak is cleared");
+        assert!(after.enabled, "and the row is switched back on");
+        // "Due on the next tick": the clock the tick uses is later than the one
+        // resume wrote, which is exactly why it reads as due there.
+        assert!(matches!(
+            decide(&after, Local::now(), true, true, true),
+            RoutineDecision::RunNow
+        ));
+        assert!(
+            resume(&store, "nope").is_err(),
+            "an unknown id has to say so rather than silently do nothing"
         );
     }
 

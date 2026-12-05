@@ -309,6 +309,8 @@
 | `report` | `doctor` 那一行：后端名，或一个都没有时点名的 apt 包 | `crates/platform/src/tts.rs::the_speech_report_matches_what_this_platform_has` |
 | `delete_routine` | 删掉之后列表为空；再删同一个 id 返回 false | `crates/core/src/store/mod.rs::a_removed_routine_is_gone_and_a_missing_one_says_so` |
 | `new_id` | 两次生成不相同且非空 | `crates/core/src/routines.rs::ids_are_unique_and_not_empty` |
+| `resume` | 三次失败暂停后能恢复：计数清零、重新启用、下一次 tick 到期；未知 id 报错 | `crates/core/src/routines.rs::a_paused_routine_can_be_brought_back` |
+| `set_routine_enabled` | 暂停与恢复只改 enabled，不动时间表 | `crates/core/src/routines.rs::a_paused_routine_can_be_brought_back` |
 | `claim` | 第一个调用者赢、第二个输；一次认领只记一次 run | `crates/core/src/routines.rs::only_one_caller_can_claim_a_slot` |
 | `tick` | 到点先认领再建任务；同一时刻不重复触发；队列满花掉一格但不算失败；两个调用者只有一个能认领到 | `crates/core/src/routines.rs::a_tick_creates_one_task_per_due_routine_and_moves_the_clock` 与 `crates/core/src/routines.rs::a_full_queue_leaves_the_routine_due_rather_than_pausing_it` |
 | `store_arms` | 四个格子：有/无钥匙串 × 文件关/已开，各自返回什么 arm；纯函数，任何机器都能断言 | `crates/platform/src/secrets.rs::the_chain_is_the_keychain_then_the_file` |
