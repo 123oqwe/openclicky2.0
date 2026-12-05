@@ -121,8 +121,8 @@ sudo apt install ./OpenClicky_2.2.0_amd64.deb
 # apt，不是 dpkg -i：后者不解析 Depends，干净机器上只会报一串缺库
 
 # 不想装进系统也可以解包，但解包不装任何依赖。
-# 窗口要的是 webkit2gtk 与 gtk，它们的包名在 linux-deps.sh 的 build 档里：
-bash scripts/linux-deps.sh build
+# 窗口链接的运行时包（Debian 12 名字）：
+sudo apt install -y libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 libsoup-3.0-0 libgtk-3-0
 dpkg-deb -x OpenClicky_2.2.0_amd64.deb /tmp/oc
 /tmp/oc/usr/bin/openclicky-desktop
 
