@@ -349,7 +349,10 @@ mod tests {
                 started + chrono::Duration::milliseconds(800),
             )
             .unwrap();
-        assert_eq!(units, 0.0, "inside three seconds is free, but it is still a row");
+        assert_eq!(
+            units, 0.0,
+            "inside three seconds is free, but it is still a row"
+        );
 
         let rows = store
             .usage_between(
@@ -361,7 +364,11 @@ mod tests {
         assert!(rows[0].waived);
         assert_eq!(rows[0].session_id.as_deref(), Some("s1"));
         assert!(
-            rows[0].meta_json.as_deref().unwrap_or("").contains("cancelled"),
+            rows[0]
+                .meta_json
+                .as_deref()
+                .unwrap_or("")
+                .contains("cancelled"),
             "the row has to say what happened: {:?}",
             rows[0].meta_json
         );
@@ -375,7 +382,10 @@ mod tests {
                 started + chrono::Duration::milliseconds(5_000),
             )
             .unwrap();
-        assert!(long > 0.0, "five seconds in is not the free case, got {long}");
+        assert!(
+            long > 0.0,
+            "five seconds in is not the free case, got {long}"
+        );
     }
     use super::*;
     use crate::clock::TestClock;

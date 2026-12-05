@@ -745,14 +745,14 @@ impl VoiceEngine {
             self.set_state(State::Idle);
             self.deps.overlay.clear().ok();
             // The ledger has to say a turn happened, or "I stopped it" means
-                    // "nothing was billed and nothing was written".
-                    let _ = self.deps.usage.record_cancelled(
-                        &self.deps.store,
-                        crate::usage::UsageKind::Voice,
-                        &session_id,
-                        started_at,
-                        self.deps.clock.now(),
-                    );
+            // "nothing was billed and nothing was written".
+            let _ = self.deps.usage.record_cancelled(
+                &self.deps.store,
+                crate::usage::UsageKind::Voice,
+                &session_id,
+                started_at,
+                self.deps.clock.now(),
+            );
             return Err(Error::State("已取消".into()));
         }
         let parsed = annotations::parse_reply(&response.text, &displays, cursor_display);
