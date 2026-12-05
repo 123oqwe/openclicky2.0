@@ -82,9 +82,13 @@ impl OsSpeech {
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| Error::Internal(e.to_string()))?;
-            if let Some(stdin) = child.stdin.as_mut() {
+            if let Some(mut stdin) = child.stdin.take() {
                 use std::io::Write;
                 let _ = stdin.write_all(text.as_bytes());
+                // Drop the pipe so the reader sees EOF. PowerShell's `ReadToEnd` waits for
+                // it forever, and while `wait` kept the child in its slot the pipe stayed
+                // open: speech never started on Windows.
+                drop(stdin);
             }
             Ok(child)
         }
