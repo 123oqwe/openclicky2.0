@@ -1,0 +1,6 @@
+platform: any
+cancel-silences-the-utterance|python3 scripts/break-one.py crates/core/src/voice.rs "            handle.cancel();
+        }
+        self.deps.overlay.clear().ok();" "            let _ = &handle;
+        }
+        self.deps.overlay.clear().ok();"|cargo test -q -p openclicky-core --test e2e_ask cancelling_silences

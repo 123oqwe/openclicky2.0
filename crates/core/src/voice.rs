@@ -616,6 +616,11 @@ impl VoiceEngine {
 
     pub fn cancel(&self) -> Result<()> {
         self.cancel.store(true, Ordering::SeqCst);
+        // A spoken answer is a child process, not a request: the flag above stops the
+        // next step, and this stops the audio the user can hear.
+        if let Some(handle) = self.speech.lock().unwrap().take() {
+            handle.cancel();
+        }
         self.deps.overlay.clear().ok();
         if self.state() != State::Idle {
             self.set_state(State::Idle);

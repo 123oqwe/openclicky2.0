@@ -201,6 +201,8 @@ ROWS = [
  ("TC-TOOL-001", "\u5de5\u5177\u4e0d\u80fd\u5199\u5e94\u7528\u81ea\u5df1\u7684\u914d\u7f6e\u4e0e\u6570\u636e", "TC-TOOL-001", "\u5df2\u5b9e\u73b0",
   "crates/core/tests/e2e_agent.rs::an_approved_outside_write_still_cannot_touch_the_apps_own_files",
   "protected_hit \u62e6\u914d\u7f6e\u3001app.db \u540c\u65cf\u3001\u7b26\u53f7\u94fe\u63a5\uff0c\u5e76\u4fdd\u7559\u666e\u901a\u8d8a\u754c\u5199"),
+ ("TC-AUDIO-004", "取消也要让正在朗读的答案停下来，而不只是停掉请求", "TC-AUDIO-004", "已实现",
+  "crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking", "退出前先叫停，app.exit 不跑析构"),
  ("TC-AUDIO-003", "播放句柄被丢弃时必须杀掉子进程，而不是等它念完", "TC-AUDIO-003", "已实现",
   "crates/platform/src/tts.rs::dropping_the_handle_stops_the_child", "退出应用后 `say` 不再变孤儿"),
  ("TC-KEY-001", "钥匙存储拒绝写入时保留原因", "TC-KEY-001", "已实现",
