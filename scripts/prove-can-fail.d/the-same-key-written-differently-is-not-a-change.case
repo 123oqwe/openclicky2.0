@@ -1,0 +1,2 @@
+platform: any
+the-same-key-written-differently-is-not-a-change|python3 scripts/break-one.py apps/desktop/src/main.rs "        (Some(prev), Ok(next)) => prev == next," "        (Some(_), Ok(_)) => false,"|cargo test -q -p openclicky-desktop the_same_key_written_differently
