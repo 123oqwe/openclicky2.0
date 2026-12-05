@@ -1138,7 +1138,14 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => reveal_main(app),
-            "quit" => app.exit(0),
+            "quit" => {
+                // `app.exit` skips destructors, so the handle that would kill `say` never
+                // runs its `Drop`. Stop the audio first, then leave.
+                if let Some(state) = app.try_state::<AppState>() {
+                    let _ = state.engine.cancel();
+                }
+                app.exit(0)
+            }
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {

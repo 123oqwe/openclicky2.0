@@ -588,6 +588,35 @@ fn a_speech_handle_can_be_cancelled_before_it_finishes() {
 }
 
 #[test]
+fn cancelling_silences_the_answer_that_is_still_speaking() {
+    // The quit path calls this before exiting, because `app.exit` skips destructors: the
+    // `Drop` that kills `say` never runs, so the cancel has to happen here.
+    let h = harness(HarnessOpts {
+        transcript: "第一问".into(),
+        chat: vec![ScriptedChat::text("第一答。")],
+        ..Default::default()
+    });
+    let engine = std::sync::Arc::new(VoiceEngine::new(h.deps.clone()));
+    let asking = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            engine.on_hotkey_down().unwrap();
+            engine.on_hotkey_up()
+        })
+    };
+    let mut waited = 0;
+    while h.speech.said().is_empty() && waited < 200 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        waited += 1;
+    }
+    // `cancel` routes through `stop_live`, which is the one place that stops a live
+    // utterance; `begin_request` (the next press) uses the same door.
+    engine.cancel().unwrap();
+    assert_eq!(h.speech.cancels(), 1, "cancel silences the utterance");
+    let _ = asking.join();
+}
+
+#[test]
 fn pressing_the_key_during_speech_stops_the_audio_first() {
     // The recording is what the next turn transcribes. If the answer is still being
     // spoken when the microphone opens, the model hears itself and answers its own

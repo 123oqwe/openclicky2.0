@@ -1,0 +1,2 @@
+platform: unix
+dropping-the-handle-stops-the-child|python3 scripts/break-one.py crates/platform/src/tts.rs "            let _ = child.kill();" "            let _ = child.id();"|cargo test -q -p openclicky-platform dropping_the_handle
