@@ -127,9 +127,7 @@ impl VoiceEngine {
         // Cut the audio off before the microphone opens. The cancel flag stops the next
         // step, but `say` is a subprocess that keeps talking, and whatever it says next
         // is what this recording captures.
-        if let Some(handle) = self.speech.lock().unwrap().take() {
-            handle.cancel();
-        }
+        self.stop_speech();
         self.deps.audio.start()?;
         *state = State::Listening;
         drop(state);
@@ -160,11 +158,17 @@ impl VoiceEngine {
         Ok(id)
     }
 
-    fn begin_request(&self) {
-        // A new press interrupts the previous answer, spoken or streaming.
+    /// Stop a live utterance. Its handle owns a child process, so dropping the slot is
+    /// not enough: the process keeps talking.
+    fn stop_speech(&self) {
         if let Some(handle) = self.speech.lock().unwrap().take() {
             handle.cancel();
         }
+    }
+
+    fn begin_request(&self) {
+        // A new press interrupts the previous answer, spoken or streaming.
+        self.stop_speech();
         self.cancel.store(false, Ordering::SeqCst);
     }
 
@@ -618,9 +622,7 @@ impl VoiceEngine {
         self.cancel.store(true, Ordering::SeqCst);
         // A spoken answer is a child process, not a request: the flag above stops the
         // next step, and this stops the audio the user can hear.
-        if let Some(handle) = self.speech.lock().unwrap().take() {
-            handle.cancel();
-        }
+        self.stop_speech();
         self.deps.overlay.clear().ok();
         if self.state() != State::Idle {
             self.set_state(State::Idle);
