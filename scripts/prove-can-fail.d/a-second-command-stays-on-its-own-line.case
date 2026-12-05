@@ -1,2 +1,2 @@
 platform: any
-a-second-command-stays-on-its-own-line|python3 scripts/break-one.py crates/core/src/security.rs "            out.push_str(&match c {" "            out.push_str(&match ' ' {"|cargo test -q -p openclicky-core --lib approval_tests
+a-second-command-stays-on-its-own-line|python3 scripts/break-one.py crates/core/src/security.rs "        if c.is_whitespace() && !c.is_control() {" "        if c.is_whitespace() && true {"|cargo test -q -p openclicky-core --lib approval_tests

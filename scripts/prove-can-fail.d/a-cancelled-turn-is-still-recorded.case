@@ -1,0 +1,2 @@
+platform: any
+a-cancelled-turn-is-still-recorded|python3 scripts/break-one.py crates/core/src/usage.rs "        let (units, waived) = self.quote(&input);" "        let (units, waived) = (self.quote(&input).0, false);"|cargo test -q -p openclicky-core --lib a_cancelled_turn
