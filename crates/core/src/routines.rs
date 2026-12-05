@@ -180,8 +180,10 @@ pub fn due_now(
 /// outcome — the two things this function deliberately does not do, because it must not
 /// wait on a task that takes minutes.
 ///
-/// A full queue is a wait, not a failure: the routine is left alone so the next tick
-/// tries again, rather than being counted as a failed run and paused after three.
+/// A full queue spends the slot rather than deferring it. The claim has to happen before
+/// the enqueue or two schedulers both read the same due row, so a queue with no room
+/// costs one run; it is still not counted as a failure, which is what would pause a
+/// healthy routine after three busy ticks.
 pub fn tick(
     store: &crate::store::Store,
     now: DateTime<Local>,
@@ -249,9 +251,7 @@ pub fn resume(store: &crate::store::Store, id: &str) -> Result<crate::store::Rou
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| Error::BadRequest(format!("no routine with id {id}")))?;
-    store.set_routine_enabled(id, true)?;
-    store.set_routine_failures(id, 0, Some("resumed by hand"))?;
-    store.advance_routine(id, chrono::Utc::now(), routine.run_count)?;
+    store.resume_routine(id)?;
     Ok(routine)
 }
 
@@ -548,6 +548,37 @@ mod tests {
         assert_eq!(
             after[0].failures, 0,
             "a busy queue is not a failure, so it must not feed the three-strike pause"
+        );
+    }
+
+    #[test]
+    fn disabling_keeps_the_schedule_and_the_streak() {
+        let store = mem();
+        let now = Local::now();
+        let mut row = due_row("r1", now);
+        row.failures = 1;
+        store.upsert_routine(&row).unwrap();
+        let before = store.routines().unwrap().remove(0);
+
+        assert!(store.set_routine_enabled("r1", false).unwrap());
+
+        let after = store.routines().unwrap().remove(0);
+        assert!(!after.enabled);
+        assert_eq!(
+            after.schedule, before.schedule,
+            "pausing is not rescheduling"
+        );
+        assert_eq!(
+            after.next_run_at, before.next_run_at,
+            "the slot it owes is unchanged"
+        );
+        assert_eq!(
+            after.failures, before.failures,
+            "pausing is not a verdict on the run"
+        );
+        assert!(
+            !store.set_routine_enabled("nope", false).unwrap(),
+            "an unknown id says so"
         );
     }
 
