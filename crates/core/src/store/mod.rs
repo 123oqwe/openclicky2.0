@@ -749,7 +749,24 @@ impl Store {
         Ok(())
     }
 
-    /// Record a run's outcome without touching its schedule.
+    /// Bring a routine back in one statement: on, streak cleared, due now.
+    ///
+    /// Three separate writes let a tick claim the row between the second and the third,
+    /// and the third would then put back the timestamp the tick had just moved — which
+    /// is a second enqueue for one slot.
+    pub fn resume_routine(&self, id: &str) -> Result<bool> {
+        let conn = self.write_guard()?;
+        let n = conn
+            .execute(
+                "UPDATE routines SET enabled = 1, failures = 0, last_result = ?1,
+                        next_run_at = ?2
+                   WHERE id = ?3",
+                params!["resumed by hand", chrono::Utc::now().to_rfc3339(), id],
+            )
+            .map_err(map_err)?;
+        Ok(n == 1)
+    }
+
     /// Turn a routine on or off without touching its schedule.
     pub fn set_routine_enabled(&self, id: &str, enabled: bool) -> Result<bool> {
         let conn = self.write_guard()?;
@@ -762,6 +779,7 @@ impl Store {
         Ok(n == 1)
     }
 
+    /// Record a run's outcome without touching its schedule.
     pub fn set_routine_failures(
         &self,
         id: &str,
