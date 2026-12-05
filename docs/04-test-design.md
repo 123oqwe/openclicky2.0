@@ -311,7 +311,7 @@
 | `delete_routine` | 删掉之后列表为空；再删同一个 id 返回 false | `crates/core/src/store/mod.rs::a_removed_routine_is_gone_and_a_missing_one_says_so` |
 | `new_id` | 两次生成不相同且非空 | `crates/core/src/routines.rs::ids_are_unique_and_not_empty` |
 | `set_routine_enabled` | 暂停只改 enabled：时间表、下一次到期、失败计数都不动；未知 id 返回 false | `crates/core/src/routines.rs::disabling_keeps_the_schedule_and_the_streak` |
-| `resume_routine` | 一条语句同时恢复启用、清空失败计数、置为到期；认领与恢复交错时不会回退时间戳 | `crates/core/src/routines.rs::a_paused_routine_can_be_brought_back` |
+| `resume_routine` | 一条语句同时恢复启用、清空失败计数、置为到期（三条写并成一条，读代码可见；与认领交错的情形没有测试） | `crates/core/src/routines.rs::a_paused_routine_can_be_brought_back` |
 | `resume` | 三次失败暂停后能恢复：计数清零、重新启用、下一次 tick 到期；未知 id 报错 | `crates/core/src/routines.rs::a_paused_routine_can_be_brought_back` |
 | `claim` | 第一个调用者赢、第二个输；一次认领只记一次 run | `crates/core/src/routines.rs::only_one_caller_can_claim_a_slot` |
 | `tick` | 到点先认领再建任务；同一时刻不重复触发；队列满花掉一格但不算失败；两个调用者只有一个能认领到 | `crates/core/src/routines.rs::a_tick_creates_one_task_per_due_routine_and_moves_the_clock` 与 `crates/core/src/routines.rs::a_full_queue_spends_the_slot_without_counting_a_failure` |
