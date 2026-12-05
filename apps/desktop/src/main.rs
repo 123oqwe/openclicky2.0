@@ -107,6 +107,8 @@ struct AppState {
     dictation_shortcut: Arc<Mutex<Option<Shortcut>>>,
     /// The talk shortcut that is registered right now, for the same reason.
     talk_shortcut: Arc<Mutex<Option<Shortcut>>>,
+    /// A key change that arrived mid-utterance, waiting for the turn to end.
+    rebind: Arc<Mutex<Rebinder>>,
     /// Every problem `Config::validate` reports, recomputed on start-up and on a
     /// reload. Held here rather than derived per request because a file that no
     /// longer parses has to be able to say so, and that failure has no config to
@@ -419,6 +421,7 @@ fn build_state(
         app: app.clone(),
         dictation_shortcut: Arc::from(Mutex::new(None)),
         talk_shortcut: Arc::from(Mutex::new(None)),
+        rebind: Arc::from(Mutex::new(Rebinder::default())),
         issues,
     })
 }
@@ -906,7 +909,10 @@ fn install_talk_shortcut(
                 let handle = handle.clone();
                 let sampled = trail.lock().unwrap().clone();
                 std::thread::spawn(move || {
-                    match engine.on_hotkey_up_with_trail(Some(sampled), false) {
+                    let outcome = engine.on_hotkey_up_with_trail(Some(sampled), false);
+                    // The turn is over, so a key change that waited for it applies now.
+                    apply_pending_talk(&handle.state::<AppState>());
+                    match outcome {
                         // 「说一句就办」: an imperative becomes a task and the
                         // answer bubble stays empty, because a sentence like
                         // that has no answer to show.
@@ -944,30 +950,45 @@ fn already_bound(previous: Option<Shortcut>, requested: &str) -> bool {
 }
 
 /// The same contract as `reregister_dictation`, for the talk key.
-fn reregister_talk(state: &AppState) {
-    let requested = state.config.read().unwrap().shortcuts.talk.clone();
-    let previous = *state.talk_shortcut.lock().unwrap();
-    if already_bound(previous, &requested) {
-        return;
+/// What to do with a key change that arrives while the engine is mid-utterance.
+///
+/// Unregistering a shortcut the user is holding drops the handler that would receive
+/// `Released`: `on_hotkey_up` never runs, the trail sampler keeps running and the
+/// microphone stays open. So the request waits, and the end of the turn applies it.
+#[derive(Default)]
+struct Rebinder {
+    pending: Option<String>,
+}
+
+impl Rebinder {
+    /// Returns the spec to apply now, or `None` when the request has to wait.
+    fn request(&mut self, spec: String, busy: bool) -> Option<String> {
+        if busy {
+            self.pending = Some(spec);
+            return None;
+        }
+        self.pending = None;
+        Some(spec)
     }
+
+    /// The spec a finished turn should apply, if a save asked for one while it ran.
+    fn release(&mut self, busy: bool) -> Option<String> {
+        if busy {
+            return None;
+        }
+        self.pending.take()
+    }
+}
+
+fn apply_talk_spec(state: &AppState, requested: String) {
+    let previous = *state.talk_shortcut.lock().unwrap();
     let (maybe_next, fell_back) = talk_shortcut(&requested);
     let Some(next) = maybe_next else { return };
-    // A spec the system does not accept falls back to the key that may already be bound;
-    // tearing down a working binding to install the same one is churn, not a change. The
-    // notice still has to go out, otherwise the save silently keeps a key the user did
-    // not ask for.
     if previous == Some(next) {
-        if fell_back {
-            let _ = state.app.emit(
-                "error",
-                format!("提问键 {requested} 系统不认，已改用 {TALK_FALLBACK}。"),
-            );
-        }
         return;
     }
-    // Install first, take the old one back second. The other order had a window where a
-    // refused key left nothing bound at all, and a key the user was holding had its
-    // `Released` handler dropped mid-utterance, so the microphone never stopped.
+    // Install first, take the old one back second: a refused key must not leave the user
+    // with no binding at all.
     match install_talk_shortcut(&state.app, next, state.engine.clone()) {
         Ok(()) => {
             if let Some(old) = previous {
@@ -982,12 +1003,30 @@ fn reregister_talk(state: &AppState) {
             }
         }
         Err(e) => {
-            // The old key is still bound and the slot still names it, so the next save
-            // compares against the truth rather than against a binding that is gone.
             let _ = state
                 .app
                 .emit("error", format!("提问键改成 {requested} 失败：{e}"));
         }
+    }
+}
+
+/// A turn just ended: apply the key change a save asked for while it was running.
+fn apply_pending_talk(state: &AppState) {
+    let busy = !matches!(state.engine.state(), openclicky_core::voice::State::Idle);
+    let pending = state.rebind.lock().unwrap().release(busy);
+    if let Some(spec) = pending {
+        apply_talk_spec(state, spec);
+    }
+}
+
+fn reregister_talk(state: &AppState) {
+    let requested = state.config.read().unwrap().shortcuts.talk.clone();
+    if already_bound(*state.talk_shortcut.lock().unwrap(), &requested) {
+        return;
+    }
+    let busy = !matches!(state.engine.state(), openclicky_core::voice::State::Idle);
+    if let Some(spec) = state.rebind.lock().unwrap().request(requested, busy) {
+        apply_talk_spec(state, spec);
     }
 }
 
@@ -1607,6 +1646,43 @@ mod config_issue_tests {
 #[cfg(test)]
 mod shortcut_tests {
     use super::*;
+
+    #[test]
+    fn a_key_change_while_speaking_waits_for_the_turn_to_end() {
+        // Unregistering a held key drops the handler that receives `Released`, so the
+        // microphone never stops. The change waits instead, and the end of the turn
+        // applies it -- the deferral is the whole point, so it is what gets tested.
+        let mut rebinder = Rebinder::default();
+        assert_eq!(
+            rebinder.request("ctrl+alt+y".into(), true),
+            None,
+            "a busy engine must not be re-bound under the user's finger"
+        );
+        assert_eq!(
+            rebinder.release(false),
+            Some("ctrl+alt+y".into()),
+            "the pending change applies once the turn is over"
+        );
+        assert_eq!(rebinder.release(false), None, "and only once");
+    }
+
+    #[test]
+    fn a_later_save_replaces_the_earlier_pending_one() {
+        let mut rebinder = Rebinder::default();
+        rebinder.request("ctrl+alt+y".into(), true);
+        rebinder.request("ctrl+alt+u".into(), true);
+        assert_eq!(rebinder.release(false), Some("ctrl+alt+u".into()));
+    }
+
+    #[test]
+    fn an_idle_engine_takes_the_change_immediately() {
+        let mut rebinder = Rebinder::default();
+        assert_eq!(
+            rebinder.request("ctrl+alt+y".into(), false),
+            Some("ctrl+alt+y".into())
+        );
+        assert_eq!(rebinder.release(false), None, "nothing was deferred");
+    }
 
     #[test]
     fn the_same_key_written_differently_is_not_a_change() {

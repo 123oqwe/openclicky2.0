@@ -1,0 +1,2 @@
+platform: any
+a-key-change-waits-for-the-turn|python3 scripts/break-one.py apps/desktop/src/main.rs "        if busy {" "        if false {"|cargo test -q -p openclicky-desktop a_key_change_while_speaking
