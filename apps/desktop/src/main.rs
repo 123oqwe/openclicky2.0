@@ -978,6 +978,12 @@ impl Rebinder {
         }
         self.pending.take()
     }
+
+    /// Drop a request that is no longer what the user wants: a save that ends up at the
+    /// key already bound supersedes whatever an earlier save queued.
+    fn forget(&mut self) {
+        self.pending = None;
+    }
 }
 
 fn apply_talk_spec(state: &AppState, requested: String) {
@@ -985,6 +991,12 @@ fn apply_talk_spec(state: &AppState, requested: String) {
     let (maybe_next, fell_back) = talk_shortcut(&requested);
     let Some(next) = maybe_next else { return };
     if previous == Some(next) {
+        if fell_back {
+            let _ = state.app.emit(
+                "error",
+                format!("提问键 {requested} 系统不认，已改用 {TALK_FALLBACK}。"),
+            );
+        }
         return;
     }
     // Install first, take the old one back second: a refused key must not leave the user
@@ -1012,8 +1024,9 @@ fn apply_talk_spec(state: &AppState, requested: String) {
 
 /// A turn just ended: apply the key change a save asked for while it was running.
 fn apply_pending_talk(state: &AppState) {
-    let busy = !matches!(state.engine.state(), openclicky_core::voice::State::Idle);
-    let pending = state.rebind.lock().unwrap().release(busy);
+    // The utterance is over: a turn that ended in an error leaves the engine in a state
+    // other than Idle, and waiting for Idle would keep the request forever.
+    let pending = state.rebind.lock().unwrap().release(false);
     if let Some(spec) = pending {
         apply_talk_spec(state, spec);
     }
@@ -1022,6 +1035,8 @@ fn apply_pending_talk(state: &AppState) {
 fn reregister_talk(state: &AppState) {
     let requested = state.config.read().unwrap().shortcuts.talk.clone();
     if already_bound(*state.talk_shortcut.lock().unwrap(), &requested) {
+        // A→B→A during one turn: the newest save wins, so the queued B is dropped.
+        state.rebind.lock().unwrap().forget();
         return;
     }
     let busy = !matches!(state.engine.state(), openclicky_core::voice::State::Idle);
@@ -1672,6 +1687,16 @@ mod shortcut_tests {
         rebinder.request("ctrl+alt+y".into(), true);
         rebinder.request("ctrl+alt+u".into(), true);
         assert_eq!(rebinder.release(false), Some("ctrl+alt+u".into()));
+    }
+
+    #[test]
+    fn a_save_that_ends_at_the_bound_key_drops_the_queued_one() {
+        // A→B→A during one turn: B was queued, then the user went back to A, which is
+        // already installed. Applying B would undo the user's last decision.
+        let mut rebinder = Rebinder::default();
+        rebinder.request("ctrl+alt+y".into(), true);
+        rebinder.forget();
+        assert_eq!(rebinder.release(false), None);
     }
 
     #[test]
