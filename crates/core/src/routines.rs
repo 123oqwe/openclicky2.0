@@ -552,6 +552,37 @@ mod tests {
     }
 
     #[test]
+    fn disabling_keeps_the_schedule_and_the_streak() {
+        let store = mem();
+        let now = Local::now();
+        let mut row = due_row("r1", now);
+        row.failures = 1;
+        store.upsert_routine(&row).unwrap();
+        let before = store.routines().unwrap().remove(0);
+
+        assert!(store.set_routine_enabled("r1", false).unwrap());
+
+        let after = store.routines().unwrap().remove(0);
+        assert!(!after.enabled);
+        assert_eq!(
+            after.schedule, before.schedule,
+            "pausing is not rescheduling"
+        );
+        assert_eq!(
+            after.next_run_at, before.next_run_at,
+            "the slot it owes is unchanged"
+        );
+        assert_eq!(
+            after.failures, before.failures,
+            "pausing is not a verdict on the run"
+        );
+        assert!(
+            !store.set_routine_enabled("nope", false).unwrap(),
+            "an unknown id says so"
+        );
+    }
+
+    #[test]
     fn a_paused_routine_can_be_brought_back() {
         let store = mem();
         let now = Local::now();
