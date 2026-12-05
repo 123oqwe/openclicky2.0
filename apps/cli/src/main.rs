@@ -130,6 +130,14 @@ enum Command {
     Forget {
         needle: String,
     },
+    /// Run the scheduler: fires the routines that are due, once a minute.
+    Daemon {
+        #[arg(long, default_value_t = 60)]
+        interval_secs: u64,
+        /// Run one pass and exit. What a test or a timer-driven setup wants.
+        #[arg(long)]
+        once: bool,
+    },
     /// Scheduled tasks: what "every Monday at 9" is stored as.
     Routine {
         #[command(subcommand)]
@@ -378,6 +386,13 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::App { wait } => open_app(wait),
+        Command::Daemon {
+            interval_secs,
+            once,
+        } => {
+            daemon(&app, interval_secs, once)?;
+            Ok(())
+        }
         Command::Routine { action } => {
             let store = openclicky_core::store::Store::open(&app.paths.db_file())?;
             match action {
@@ -633,7 +648,10 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
+/// The agent, wired the same way for `task` and for the daemon that fires routines.
+/// Two constructions of this would drift, and the second one would drift silently
+/// because nothing runs it in the same breath.
+fn runner_for(app: &App) -> anyhow::Result<TaskRunner> {
     // The task path never transcribes, so building the speech stack here would
     // demand an STT key a local-only or dry-run user does not have.
     let memory = Arc::new(Memory::load(&app.paths.memory_dir())?);
@@ -678,7 +696,11 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
             }
         })),
     });
-    let runner = TaskRunner::new(agent_deps);
+    Ok(TaskRunner::new(agent_deps))
+}
+
+fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
+    let runner = runner_for(app)?;
     let t = runner.create(goal)?;
     println!("task {} ({})", t.id, t.name);
     if dry_run {
@@ -695,6 +717,89 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
         println!("code: {e}");
     }
     Ok(())
+}
+
+/// The scheduler without a window.
+///
+/// Everything this needs already existed: `routines::tick` decides what is due and
+/// queues it, `TaskRunner` runs a task to its end. What was missing was a process that
+/// keeps doing it — the desktop shell did, and only while its window was open.
+///
+/// Each fired task is run to completion here rather than watched from a thread. A
+/// daemon has nothing else to do, and running it inline means the routine's outcome is
+/// recorded before the next tick asks what is due.
+fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
+    let runner = runner_for(app)?;
+    let cancel = CancelToken::new();
+    let interval = std::time::Duration::from_secs(interval_secs.max(1));
+    // The clamped value, not the argument: `--interval-secs 0` sleeps one second, and
+    // a status line that says 0s describes something that is not running.
+    println!(
+        "daemon: every {}s, {}",
+        interval.as_secs(),
+        if once { "one pass" } else { "until stopped" }
+    );
+    loop {
+        let now = chrono::Local::now();
+        // The budget is a real gate: passing `true` created a task with no budget left,
+        // the runner paused it, and the slot was consumed all the same.
+        let meter = UsageMeter::new(
+            app.store.clone(),
+            Arc::new(openclicky_core::clock::SystemClock),
+            app.config.budget.weights.clone(),
+            app.config.budget.daily_units,
+            app.config.budget.monthly_units,
+        );
+        let budget_ok = meter.can_start(chrono::Utc::now()).unwrap_or(false);
+        let fired = openclicky_core::routines::tick(
+            &app.store,
+            now,
+            true,
+            true,
+            budget_ok,
+            &|goal: &str| runner.create(goal).map(|t| t.id),
+        )?;
+        for (routine, task_id) in fired {
+            println!("routine {} fired as task {task_id}", routine.name);
+            match runner.run(&task_id, &cancel) {
+                Ok(done) => {
+                    // TaskState has no `Done`: a verified success is `Completed` and an
+                    // unverified one is `CompletedUnverified`. Comparing the Debug
+                    // string against "Done" marked every success as a failure, and three
+                    // of those pause a healthy routine.
+                    let failed = !matches!(
+                        done.state,
+                        openclicky_core::agent::TaskState::Completed
+                            | openclicky_core::agent::TaskState::CompletedUnverified
+                    );
+                    let outcome = done
+                        .error_code
+                        .clone()
+                        .or_else(|| done.result.clone())
+                        .unwrap_or_else(|| format!("{:?}", done.state));
+                    if failed {
+                        let _ =
+                            openclicky_core::routines::mark_failed(&app.store, &routine, &outcome);
+                    } else {
+                        let _ = openclicky_core::routines::mark_succeeded(&app.store, &routine);
+                    }
+                    println!("  {outcome}");
+                }
+                Err(e) => {
+                    let _ = openclicky_core::routines::mark_failed(
+                        &app.store,
+                        &routine,
+                        &e.user_message(),
+                    );
+                    println!("  failed: {}", e.user_message());
+                }
+            }
+        }
+        if once {
+            return Ok(());
+        }
+        std::thread::sleep(interval);
+    }
 }
 
 /// Where the desktop shell lands once installed, per platform.
