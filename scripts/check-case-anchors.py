@@ -75,22 +75,23 @@ def main() -> int:
         if found is None:
             continue
         target, old = found
-        # break-one.py reads bytes and replaces the first match, and the case file
-        # carries "\n" as two characters. Comparing decoded text would normalise a
-        # multiline anchor on a CRLF checkout and pass text that break-one cannot find.
-        needle = old.replace("\\n", "\n").encode("utf-8")
+        # Compare text with newlines normalised on both sides. Byte equality looked
+        # stricter and was wrong: on a Windows checkout the file is CRLF while the
+        # anchor in the case file is LF, so every multiline anchor read as gone. What
+        # this check is for is a refactor removing the text, and that survives
+        # normalisation; byte layout does not.
+        needle = old.replace("\\n", "\n").replace("\r\n", "\n")
         source = ROOT / target
         if not source.exists():
             problems.append(f"{path.name}: breaks {target}, which does not exist")
             continue
         checked += 1
-        count = source.read_bytes().count(needle)
+        count = source.read_text(encoding="utf-8").replace("\r\n", "\n").count(needle)
         # break-one.py replaces the first occurrence and never demands one, so more
         # than one is fine; zero is the failure this check exists for.
         if count == 0:
             problems.append(
-                f"{path.name}: anchor is gone from {target} — "
-                f"{needle.decode('utf-8', 'replace').strip()[:60]!r}"
+                f"{path.name}: anchor is gone from {target} — {needle.strip()[:60]!r}"
             )
 
     for problem in problems:
