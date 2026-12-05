@@ -61,6 +61,14 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum ModelAction {
+    /// Fetch the list and mark the one in use.
+    List,
+    /// Write this model into config.toml as the chat model.
+    Use { name: String },
+}
+
+#[derive(Subcommand)]
 enum RoutineAction {
     /// Store a routine. The desktop shell runs it while its window is open.
     Add {
@@ -137,6 +145,11 @@ enum Command {
     /// Forget every remembered line containing this text.
     Forget {
         needle: String,
+    },
+    /// What the provider offers, and which one this machine is set to use.
+    Model {
+        #[command(subcommand)]
+        action: Option<ModelAction>,
     },
     /// Run the scheduler: fires the routines that are due, once a minute.
     Daemon {
@@ -394,6 +407,77 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::App { wait } => open_app(wait),
+        Command::Model { action } => {
+            match action.unwrap_or(ModelAction::List) {
+                ModelAction::List => {
+                    let shown = |v: &str| {
+                        if v.trim().is_empty() {
+                            "(not set)".to_string()
+                        } else {
+                            v.to_string()
+                        }
+                    };
+                    println!("chat model: {}", shown(&app.config.provider.chat_model));
+                    println!("fast model: {}", shown(&app.config.provider.fast_model));
+                    println!("deep model: {}", shown(&app.config.provider.deep_model));
+                    match app.provider() {
+                        Ok(p) => match p.list_models() {
+                            Ok(models) => {
+                                println!("available ({}):", models.len());
+                                for name in models {
+                                    let mark = if name == app.config.provider.chat_model {
+                                        "  <- in use"
+                                    } else {
+                                        ""
+                                    };
+                                    println!("  {name}{mark}");
+                                }
+                            }
+                            Err(e) => println!(
+                                "could not list models: {} ({})",
+                                e.user_message(),
+                                e.code()
+                            ),
+                        },
+                        Err(e) => println!("could not reach the provider: {e}"),
+                    }
+                }
+                ModelAction::Use { name } => {
+                    let name = name.trim().to_string();
+                    // `validate` only knows the field is non-empty, so a typo would be
+                    // written down and surface as a failed request later. When the
+                    // provider answers, check the name against what it actually offers;
+                    // when it does not answer, save anyway rather than block a machine
+                    // that is offline or pointed at an endpoint that lists nothing.
+                    if let Ok(p) = app.provider() {
+                        if let Ok(models) = p.list_models() {
+                            if !models.iter().any(|m| m == &name) {
+                                eprintln!("refused: {name} is not in the provider's list");
+                                for m in models.iter().take(8) {
+                                    eprintln!("  {m}");
+                                }
+                                if models.len() > 8 {
+                                    eprintln!("  … {} more", models.len() - 8);
+                                }
+                                return Err(anyhow!("the model was not saved"));
+                            }
+                        }
+                    }
+                    let mut config = app.config.clone();
+                    config.provider.chat_model = name.clone();
+                    let issues = config.validate();
+                    if !issues.is_empty() {
+                        for issue in &issues {
+                            eprintln!("refused: {issue}");
+                        }
+                        return Err(anyhow!("the model was not saved"));
+                    }
+                    config.save(&app.paths.config_file())?;
+                    println!("chat model: {name}");
+                }
+            }
+            Ok(())
+        }
         Command::Daemon {
             interval_secs,
             once,
