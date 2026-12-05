@@ -324,6 +324,11 @@ impl ChatProvider for ScriptedChat {
 pub struct FakeSpeech {
     pub spoken: Mutex<Vec<String>>,
     pub fail: bool,
+    /// How many times a live utterance was asked to stop. A press during speech has to
+    /// reach this, or the microphone records the model's own voice.
+    pub cancels: Arc<std::sync::Mutex<usize>>,
+    /// Set when the utterance was cut off, so `wait` can return instead of spinning.
+    pub stopped: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FakeSpeech {
@@ -331,16 +336,23 @@ impl FakeSpeech {
         Arc::new(Self {
             spoken: Mutex::new(Vec::new()),
             fail: false,
+            cancels: Arc::new(std::sync::Mutex::new(0)),
+            stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
     pub fn failing() -> Arc<Self> {
         Arc::new(Self {
             spoken: Mutex::new(Vec::new()),
             fail: true,
+            cancels: Arc::new(std::sync::Mutex::new(0)),
+            stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
     pub fn said(&self) -> Vec<String> {
         self.spoken.lock().unwrap().clone()
+    }
+    pub fn cancels(&self) -> usize {
+        *self.cancels.lock().unwrap()
     }
 }
 
@@ -350,13 +362,39 @@ impl SpeechHandle for Done {
     fn wait(&self) {}
 }
 
+/// An utterance that is still playing when the handle is dropped, so a press can be
+/// seen cutting it off.
+struct Live {
+    cancels: Arc<std::sync::Mutex<usize>>,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
+}
+impl SpeechHandle for Live {
+    fn cancel(&self) {
+        *self.cancels.lock().unwrap() += 1;
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// Blocks like a real `say` process does, so a test can press the key mid-utterance.
+    fn wait(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !self.stopped.load(std::sync::atomic::Ordering::SeqCst)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
 impl SpeechOut for FakeSpeech {
-    fn speak(&self, text: &str, _o: &SpeechOptions) -> Result<Box<dyn SpeechHandle>> {
+    fn speak(&self, text: &str, _o: &SpeechOptions) -> Result<std::sync::Arc<dyn SpeechHandle>> {
         if self.fail {
             return Err(openclicky_core::Error::Internal("tts down".into()));
         }
         self.spoken.lock().unwrap().push(text.to_string());
-        Ok(Box::new(Done))
+        Ok(std::sync::Arc::new(Live {
+            cancels: self.cancels.clone(),
+            stopped: self.stopped.clone(),
+        }))
     }
 }
 
