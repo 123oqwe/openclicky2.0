@@ -565,6 +565,66 @@ fn cancelling_a_typed_answer_stops_the_stream_and_records_the_turn() {
 }
 
 #[test]
+fn a_speech_handle_can_be_cancelled_before_it_finishes() {
+    // The contract the engine relies on: `speak` hands back something that can be stopped
+    // from another thread while `wait` is in progress. When the handle was a `Box` owned
+    // by the waiting call, the press had nothing to reach.
+    let h = harness(HarnessOpts::default());
+    let handle = h
+        .deps
+        .speech
+        .speak(
+            "你好",
+            &openclicky_core::ports::SpeechOptions {
+                voice: String::new(),
+                speed: 1.0,
+                captions: false,
+            },
+        )
+        .unwrap();
+    handle.cancel();
+    handle.wait();
+    assert_eq!(h.speech.cancels(), 1, "cancelling reaches the handle");
+}
+
+#[test]
+fn pressing_the_key_during_speech_stops_the_audio_first() {
+    // The recording is what the next turn transcribes. If the answer is still being
+    // spoken when the microphone opens, the model hears itself and answers its own
+    // question.
+    let h = harness(HarnessOpts {
+        transcript: "第一问".into(),
+        chat: vec![ScriptedChat::text("第一答。")],
+        ..Default::default()
+    });
+    let engine = std::sync::Arc::new(VoiceEngine::new(h.deps.clone()));
+
+    // The first turn runs on its own thread: the fake `say` blocks in `wait` the way a
+    // real one does, so the press below lands while the answer is still playing.
+    let asking = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            engine.on_hotkey_down().unwrap();
+            engine.on_hotkey_up()
+        })
+    };
+    let mut waited = 0;
+    while h.speech.said().is_empty() && waited < 200 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        waited += 1;
+    }
+    assert_eq!(h.speech.said().len(), 1, "the answer was spoken");
+
+    engine.on_hotkey_down().unwrap();
+    assert_eq!(
+        h.speech.cancels(),
+        1,
+        "the press has to stop the audio before it starts listening"
+    );
+    let _ = asking.join();
+}
+
+#[test]
 fn a_follow_up_shares_the_session_and_sees_the_earlier_turn() {
     let h = harness(HarnessOpts {
         transcript: "把那个框做大一点".into(),

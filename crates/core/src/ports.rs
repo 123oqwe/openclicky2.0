@@ -447,7 +447,7 @@ pub trait SpeechHandle: Send + Sync {
 }
 
 pub trait SpeechOut: Send + Sync {
-    fn speak(&self, text: &str, opts: &SpeechOptions) -> Result<Box<dyn SpeechHandle>>;
+    fn speak(&self, text: &str, opts: &SpeechOptions) -> Result<std::sync::Arc<dyn SpeechHandle>>;
 }
 
 // ---------------------------------------------------------------- overlay
