@@ -78,6 +78,14 @@ struct Conversation {
     started: chrono::DateTime<chrono::Utc>,
 }
 
+/// Stop a live utterance. Its handle owns a child process, so dropping the slot is not
+/// enough: the process keeps talking.
+fn stop_live(slot: &std::sync::Mutex<Option<std::sync::Arc<dyn crate::ports::SpeechHandle>>>) {
+    if let Some(handle) = slot.lock().unwrap().take() {
+        handle.cancel();
+    }
+}
+
 pub struct VoiceEngine {
     deps: Arc<Deps>,
     state: Mutex<State>,
@@ -127,9 +135,7 @@ impl VoiceEngine {
         // Cut the audio off before the microphone opens. The cancel flag stops the next
         // step, but `say` is a subprocess that keeps talking, and whatever it says next
         // is what this recording captures.
-        if let Some(handle) = self.speech.lock().unwrap().take() {
-            handle.cancel();
-        }
+        stop_live(&self.speech);
         self.deps.audio.start()?;
         *state = State::Listening;
         drop(state);
@@ -162,9 +168,7 @@ impl VoiceEngine {
 
     fn begin_request(&self) {
         // A new press interrupts the previous answer, spoken or streaming.
-        if let Some(handle) = self.speech.lock().unwrap().take() {
-            handle.cancel();
-        }
+        stop_live(&self.speech);
         self.cancel.store(false, Ordering::SeqCst);
     }
 
@@ -616,6 +620,9 @@ impl VoiceEngine {
 
     pub fn cancel(&self) -> Result<()> {
         self.cancel.store(true, Ordering::SeqCst);
+        // A spoken answer is a child process, not a request: the flag above stops the
+        // next step, and this stops the audio the user can hear.
+        stop_live(&self.speech);
         self.deps.overlay.clear().ok();
         if self.state() != State::Idle {
             self.set_state(State::Idle);
