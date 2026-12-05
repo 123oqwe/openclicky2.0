@@ -138,6 +138,17 @@ impl ChildHandle {
     }
 }
 
+impl Drop for ChildHandle {
+    /// Nobody is waiting any more, so the child must not outlive us. Quitting the app
+    /// while an answer is being read used to leave `say` talking to an empty room.
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 impl SpeechHandle for ChildHandle {
     fn cancel(&self) {
         if let Some(mut child) = self.child.lock().unwrap().take() {
@@ -175,6 +186,64 @@ impl SpeechHandle for ChildHandle {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_handle_stops_the_child() {
+        // A real process, because the point is what the kernel does: an orphaned `say`
+        // keeps talking after the window is gone.
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        let handle = ChildHandle::new(child);
+        // Dropping must not wait the utterance out: `say` would keep talking for its
+        // whole length before the handle let go.
+        let began = std::time::Instant::now();
+        drop(handle);
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(1),
+            "drop waited {:?} instead of stopping the child",
+            began.elapsed()
+        );
+        let mut waited = 0;
+        while alive(pid) && waited < 200 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            waited += 1;
+        }
+        assert!(!alive(pid), "the child outlived the handle");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_finished_is_not_an_error_to_drop() {
+        let child = Command::new("true")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn true");
+        let handle = ChildHandle::new(child);
+        handle.wait();
+        // Dropping after `wait` has nothing left to kill, and must not panic or hang.
+        drop(handle);
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: u32) -> bool {
+        Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
     use super::*;
 
     #[test]
