@@ -548,7 +548,11 @@ fn cancelling_a_typed_answer_stops_the_stream_and_records_the_turn() {
     // that cost invisible: the user pressed again to save money and nothing moved.
     assert_eq!(rows.len(), 1, "a cancelled turn is still a turn: {rows:?}");
     assert!(rows[0].waived, "an abandoned question is not charged");
-    assert_eq!(rows[0].units, 0.0);
+    assert!(
+        rows[0].units > 0.0,
+        "a waived row keeps its nominal units, like every other waived row: {}",
+        rows[0].units
+    );
     assert!(
         rows[0]
             .meta_json

@@ -223,7 +223,9 @@ impl UsageMeter {
         let (units, waived) = self.quote(&input);
         store.insert_usage(&UsageRow {
             kind: kind.as_str().to_string(),
-            units,
+            // A waived row keeps its nominal units and says it was waived, which is what
+            // `meter` does: a zero here would read as "this kind costs nothing".
+            units: if waived { self.units_for(kind) } else { units },
             task_id: None,
             session_id: Some(session_id.to_string()),
             waived,
@@ -362,6 +364,11 @@ mod tests {
             .unwrap();
         assert_eq!(rows.len(), 1, "one row per cancelled turn");
         assert!(rows[0].waived);
+        assert!(
+            rows[0].units > 0.0,
+            "waived keeps the nominal units, which is what `meter` writes: {}",
+            rows[0].units
+        );
         assert_eq!(rows[0].session_id.as_deref(), Some("s1"));
         assert!(
             rows[0]

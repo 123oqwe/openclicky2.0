@@ -135,38 +135,57 @@ const DECIDING_KEYS: [&str; 5] = ["path", "command", "url", "target", "mode"];
 /// Render a value as the shell will read it, without ever deleting a byte.
 ///
 /// Controls become `\n`, `\t`, `\x08` — the notation a debugger uses, because a glyph
-/// like ⏎ in the input would be indistinguishable from an escaped newline. A literal
-/// backslash is doubled for the same reason. Each control also ends a token, so a secret
-/// that follows one is still redacted: `redact` only finds tokens after whitespace, and a
-/// backspace is a boundary the shell honours too.
+/// like ⏎ in the input would be indistinguishable from an escaped newline — and a literal
+/// backslash is doubled for the same reason.
+///
+/// A token is a run of non-whitespace, controls included, because that is what the shell
+/// sees. It is masked whole when *any* reading of it looks like a secret: joined, with
+/// controls as spaces, or as its pieces. Each reading alone misses a case — joined misses
+/// `echo\x08sk-...` because the token starts with `echo`, and pieces miss a key an
+/// attacker split with a control character.
 fn render_value(raw: &str) -> String {
-    let mut out = String::new();
-    let mut segment = String::new();
+    let mut out = String::with_capacity(raw.len());
+    let mut token = String::new();
     for c in raw.chars() {
-        if c.is_control() {
-            out.push_str(&render_segment(&segment));
-            segment.clear();
-            out.push_str(&match c {
-                '\n' => "\\n".to_string(),
-                '\t' => "\\t".to_string(),
-                c => format!("\\x{:02x}", c as u32),
-            });
+        // A control character is not a separator here: the shell keeps reading inside it,
+        // and splitting there is what let a key be hidden across the split.
+        if c.is_whitespace() && !c.is_control() {
+            out.push_str(&render_token(&token));
+            token.clear();
+            out.push(c);
         } else {
-            segment.push(c);
+            token.push(c);
         }
     }
-    out.push_str(&render_segment(&segment));
+    out.push_str(&render_token(&token));
     out
 }
 
-/// One run between two control characters: escaped first, redacted second, so a token is
-/// still recognised as a token.
-fn render_segment(input: &str) -> String {
-    redact(&escape_backslashes(input))
-}
-
-fn escape_backslashes(input: &str) -> String {
-    input.replace('\\', "\\\\")
+fn render_token(token: &str) -> String {
+    if token.is_empty() {
+        return String::new();
+    }
+    let joined = token.replace(|c: char| c.is_control(), "");
+    let spaced = token.replace(|c: char| c.is_control(), " ");
+    let pieces: Vec<&str> = token.split(|c: char| c.is_control()).collect();
+    let secret = [joined.as_str(), spaced.as_str()]
+        .into_iter()
+        .any(|view| redact(view) != view)
+        || pieces.iter().any(|piece| redact(piece) != *piece);
+    if secret {
+        return "***".to_string();
+    }
+    let mut out = String::with_capacity(token.len());
+    for c in token.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 pub fn approval_fields(args: &serde_json::Value, budget: usize) -> (String, usize) {
@@ -268,8 +287,8 @@ mod approval_tests {
         let (shown, _) = approval_fields(&args, 200);
         assert!(!shown.contains(&key), "the token must not survive: {shown}");
         assert!(
-            shown.contains("echo"),
-            "the rest is still readable: {shown}"
+            shown.contains("***"),
+            "the token it hides in is masked whole: {shown}"
         );
     }
 
@@ -283,8 +302,8 @@ mod approval_tests {
             "the whole token must be recognised: {shown}"
         );
         assert!(
-            shown.contains("echo done"),
-            "and the rest still readable: {shown}"
+            shown.contains("done"),
+            "the rest is still readable: {shown}"
         );
     }
 
