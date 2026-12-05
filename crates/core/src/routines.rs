@@ -180,8 +180,10 @@ pub fn due_now(
 /// outcome — the two things this function deliberately does not do, because it must not
 /// wait on a task that takes minutes.
 ///
-/// A full queue is a wait, not a failure: the routine is left alone so the next tick
-/// tries again, rather than being counted as a failed run and paused after three.
+/// A full queue spends the slot rather than deferring it. The claim has to happen before
+/// the enqueue or two schedulers both read the same due row, so a queue with no room
+/// costs one run; it is still not counted as a failure, which is what would pause a
+/// healthy routine after three busy ticks.
 pub fn tick(
     store: &crate::store::Store,
     now: DateTime<Local>,
@@ -249,9 +251,7 @@ pub fn resume(store: &crate::store::Store, id: &str) -> Result<crate::store::Rou
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| Error::BadRequest(format!("no routine with id {id}")))?;
-    store.set_routine_enabled(id, true)?;
-    store.set_routine_failures(id, 0, Some("resumed by hand"))?;
-    store.advance_routine(id, chrono::Utc::now(), routine.run_count)?;
+    store.resume_routine(id)?;
     Ok(routine)
 }
 
