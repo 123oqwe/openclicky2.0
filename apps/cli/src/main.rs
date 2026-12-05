@@ -130,13 +130,12 @@ enum Command {
     Forget {
         needle: String,
     },
-    /// Permanently delete all local OpenClicky data (8 ordered steps).
     /// Scheduled tasks: what "every Monday at 9" is stored as.
     Routine {
         #[command(subcommand)]
         action: RoutineAction,
     },
-    /// Permanently delete all local OpenClicky data.
+    /// Permanently delete all local OpenClicky data (8 ordered steps).
     Delete {
         #[arg(long)]
         yes: bool,
