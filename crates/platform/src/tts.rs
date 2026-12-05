@@ -244,8 +244,6 @@ mod tests {
             .unwrap_or(false)
     }
 
-    use super::*;
-
     #[test]
     fn the_speech_report_matches_what_this_platform_has() {
         let line = report();
