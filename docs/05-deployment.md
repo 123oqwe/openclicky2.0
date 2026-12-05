@@ -117,8 +117,12 @@ CI 预留：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_
 ### 5.1 安装
 ```bash
 # .deb（不再提供 AppImage）
-sudo dpkg -i OpenClicky_2.2.0_amd64.deb
-# 或者不解到系统里：dpkg-deb -x 到任意目录，直接跑其中的 openclicky-desktop
+sudo dpkg -i OpenClicky_2.2.0_amd64.deb     # 会一并装好它声明的运行库
+
+# 不想装进系统也可以解包，但解包不会装依赖：
+bash scripts/linux-deps.sh smoke             # 先装窗口需要的库
+dpkg-deb -x OpenClicky_2.2.0_amd64.deb /tmp/oc
+/tmp/oc/usr/bin/openclicky-desktop
 
 # deb
 sudo dpkg -i openclicky_2.0.0_amd64.deb || sudo apt-get -f install
