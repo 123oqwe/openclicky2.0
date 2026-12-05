@@ -105,6 +105,8 @@ struct AppState {
     /// The dictation shortcut that is registered right now, so a save can take
     /// it back before installing the new one.
     dictation_shortcut: Arc<Mutex<Option<Shortcut>>>,
+    /// The talk shortcut that is registered right now, for the same reason.
+    talk_shortcut: Arc<Mutex<Option<Shortcut>>>,
     /// Every problem `Config::validate` reports, recomputed on start-up and on a
     /// reload. Held here rather than derived per request because a file that no
     /// longer parses has to be able to say so, and that failure has no config to
@@ -416,6 +418,7 @@ fn build_state(
         dictation,
         app: app.clone(),
         dictation_shortcut: Arc::from(Mutex::new(None)),
+        talk_shortcut: Arc::from(Mutex::new(None)),
         issues,
     })
 }
@@ -552,6 +555,10 @@ fn reload_config(state: TauriState<'_, AppState>) {
     let issues = reload_from_disk(&state.paths.config_file(), &mut next);
     *state.config.write().unwrap() = next;
     *state.issues.write().unwrap() = issues;
+    // The file is the source of truth for shortcuts whichever way it changed: an edit
+    // picked up by a reload has to reach the keyboard just like a save does.
+    reregister_dictation(&state, "");
+    reregister_talk(&state);
 }
 
 /// Where a save or a model list goes.
@@ -619,6 +626,7 @@ fn save_provider(
     .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))?;
     *state.config.write().unwrap() = cfg;
     reregister_dictation(&state, &model);
+    reregister_talk(&state);
     Ok(())
 }
 
@@ -843,6 +851,141 @@ fn configured_talk_shortcut(config: &Config) -> (Option<Shortcut>, bool) {
     talk_shortcut(&config.shortcuts.talk)
 }
 
+/// Bind the talk key. Extracted from the builder so a save can take the old binding
+/// back and install the new one: the config file is the source of truth for
+/// shortcuts, and a change that only takes effect after a restart breaks that.
+fn install_talk_shortcut(
+    app: &tauri::AppHandle,
+    shortcut: Shortcut,
+    engine: Arc<VoiceEngine>,
+) -> Result<(), String> {
+    let release_engine = engine.clone();
+    let handle = app.clone();
+    let recording = Arc::from(AtomicBool::default());
+    let trail = Arc::from(Mutex::from(openclicky_core::geom::Trail::default()));
+    app.global_shortcut()
+        .on_shortcut(shortcut, move |app, _s, event| match event.state() {
+            ShortcutState::Pressed => {
+                trail.lock().unwrap().points.clear();
+                recording.store(true, Ordering::SeqCst);
+                let flag = recording.clone();
+                let points = trail.clone();
+                let app_handle = app.clone();
+                std::thread::spawn(move || {
+                    while flag.load(Ordering::SeqCst) {
+                        if let Ok(p) = app_handle.cursor_position() {
+                            let scale = app_handle
+                                .primary_monitor()
+                                .ok()
+                                .flatten()
+                                .map(|m| m.scale_factor())
+                                .unwrap_or(1.0);
+                            points.lock().unwrap().push(openclicky_core::geom::Point {
+                                x: p.x / scale,
+                                y: p.y / scale,
+                            });
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                    }
+                });
+                match release_engine.on_hotkey_down() {
+                    Ok(()) => {
+                        let _ = app.emit("recording", true);
+                    }
+                    Err(e) => {
+                        recording.store(false, Ordering::SeqCst);
+                        let _ = app.emit("recording", false);
+                        let _ = app.emit("error", e.user_message());
+                    }
+                }
+            }
+            ShortcutState::Released => {
+                recording.store(false, Ordering::SeqCst);
+                let _ = app.emit("recording", false);
+                let engine = release_engine.clone();
+                let handle = handle.clone();
+                let sampled = trail.lock().unwrap().clone();
+                std::thread::spawn(move || {
+                    match engine.on_hotkey_up_with_trail(Some(sampled), false) {
+                        // 「说一句就办」: an imperative becomes a task and the
+                        // answer bubble stays empty, because a sentence like
+                        // that has no answer to show.
+                        Ok(o) if router::looks_like_task(&o.transcript) => {
+                            let state = handle.state::<AppState>();
+                            match state.runner.create(&o.transcript) {
+                                Ok(task) => spawn_run(&state, task.id.clone()),
+                                Err(e) => {
+                                    let _ = handle.emit("error", e.user_message());
+                                }
+                            }
+                        }
+                        Ok(o) => {
+                            let _ = handle.emit("answer", o.answer_text);
+                        }
+                        Err(e) => {
+                            let _ = handle.emit("error", e.user_message());
+                        }
+                    }
+                });
+            }
+        })
+        .map_err(|e| format!("registering {shortcut:?} failed: {e}"))
+}
+
+/// Whether the key in the config is the one already bound. Compared after parsing
+/// both sides, so `Ctrl+Alt+T` and `ctrl+alt+t` are the same binding rather than a
+/// change that tears down a working key and reinstalls it.
+fn already_bound(previous: Option<Shortcut>, requested: &str) -> bool {
+    match (previous, requested.parse::<Shortcut>()) {
+        (Some(prev), Ok(next)) => prev == next,
+        // A spec the system cannot parse is not what is bound, whatever the string says.
+        _ => false,
+    }
+}
+
+/// The same contract as `reregister_dictation`, for the talk key.
+fn reregister_talk(state: &AppState) {
+    let requested = state.config.read().unwrap().shortcuts.talk.clone();
+    let previous = *state.talk_shortcut.lock().unwrap();
+    if already_bound(previous, &requested) {
+        return;
+    }
+    let (maybe_next, fell_back) = talk_shortcut(&requested);
+    let Some(next) = maybe_next else { return };
+    // A spec the system does not accept falls back to the key that may already be bound;
+    // tearing down a working binding to install the same one is churn, not a change. The
+    // notice still has to go out, otherwise the save silently keeps a key the user did
+    // not ask for.
+    if previous == Some(next) {
+        if fell_back {
+            let _ = state.app.emit(
+                "error",
+                format!("提问键 {requested} 系统不认，已改用 {TALK_FALLBACK}。"),
+            );
+        }
+        return;
+    }
+    if let Some(old) = previous {
+        let _ = state.app.global_shortcut().unregister(old);
+    }
+    match install_talk_shortcut(&state.app, next, state.engine.clone()) {
+        Ok(()) => {
+            *state.talk_shortcut.lock().unwrap() = Some(next);
+            if fell_back {
+                let _ = state.app.emit(
+                    "error",
+                    format!("提问键 {requested} 系统不认，已改用 {TALK_FALLBACK}。"),
+                );
+            }
+        }
+        Err(e) => {
+            let _ = state
+                .app
+                .emit("error", format!("提问键改成 {requested} 失败：{e}"));
+        }
+    }
+}
+
 fn talk_shortcut(spec: &str) -> (Option<Shortcut>, bool) {
     if let Some(text) = Binding::parse(spec).ok().as_ref().and_then(tauri_binding) {
         if let Ok(shortcut) = text.parse::<Shortcut>() {
@@ -1031,6 +1174,7 @@ fn main() {
             let tasks = state.runner.clone();
             let dictation = state.dictation.clone();
             let registered_dictation = state.dictation_shortcut.clone();
+            let state_talk_slot = state.talk_shortcut.clone();
             let config = state.config.clone();
             app.manage(state);
 
@@ -1131,6 +1275,7 @@ fn main() {
                     ShortcutState::Released => {}
                 })?;
 
+            let talk_slot = state_talk_slot.clone();
             let (maybe_talk, talk_fell_back) = configured_talk_shortcut(&config.read().unwrap());
             let talk_spec = config.read().unwrap().shortcuts.talk.clone();
             let shortcut: Shortcut = maybe_talk
@@ -1141,76 +1286,9 @@ fn main() {
                     format!("提问键 {talk_spec} 系统不认，已改用 {TALK_FALLBACK}。"),
                 );
             }
-            let release_engine = engine.clone();
-            let handle = app.handle().clone();
-            let recording = Arc::from(AtomicBool::default());
-            let trail = Arc::from(Mutex::from(openclicky_core::geom::Trail::default()));
-            app.global_shortcut()
-                .on_shortcut(shortcut, move |app, _s, event| match event.state() {
-                    ShortcutState::Pressed => {
-                        trail.lock().unwrap().points.clear();
-                        recording.store(true, Ordering::SeqCst);
-                        let flag = recording.clone();
-                        let points = trail.clone();
-                        let app_handle = app.clone();
-                        std::thread::spawn(move || {
-                            while flag.load(Ordering::SeqCst) {
-                                if let Ok(p) = app_handle.cursor_position() {
-                                    let scale = app_handle
-                                        .primary_monitor()
-                                        .ok()
-                                        .flatten()
-                                        .map(|m| m.scale_factor())
-                                        .unwrap_or(1.0);
-                                    points.lock().unwrap().push(openclicky_core::geom::Point {
-                                        x: p.x / scale,
-                                        y: p.y / scale,
-                                    });
-                                }
-                                std::thread::sleep(std::time::Duration::from_millis(30));
-                            }
-                        });
-                        match release_engine.on_hotkey_down() {
-                            Ok(()) => {
-                                let _ = app.emit("recording", true);
-                            }
-                            Err(e) => {
-                                recording.store(false, Ordering::SeqCst);
-                                let _ = app.emit("recording", false);
-                                let _ = app.emit("error", e.user_message());
-                            }
-                        }
-                    }
-                    ShortcutState::Released => {
-                        recording.store(false, Ordering::SeqCst);
-                        let _ = app.emit("recording", false);
-                        let engine = release_engine.clone();
-                        let handle = handle.clone();
-                        let sampled = trail.lock().unwrap().clone();
-                        std::thread::spawn(move || {
-                            match engine.on_hotkey_up_with_trail(Some(sampled), false) {
-                                // 「说一句就办」: an imperative becomes a task and the
-                                // answer bubble stays empty, because a sentence like
-                                // that has no answer to show.
-                                Ok(o) if router::looks_like_task(&o.transcript) => {
-                                    let state = handle.state::<AppState>();
-                                    match state.runner.create(&o.transcript) {
-                                        Ok(task) => spawn_run(&state, task.id.clone()),
-                                        Err(e) => {
-                                            let _ = handle.emit("error", e.user_message());
-                                        }
-                                    }
-                                }
-                                Ok(o) => {
-                                    let _ = handle.emit("answer", o.answer_text);
-                                }
-                                Err(e) => {
-                                    let _ = handle.emit("error", e.user_message());
-                                }
-                            }
-                        });
-                    }
-                })?;
+            install_talk_shortcut(app.handle(), shortcut, engine.clone())?;
+            // Recorded so a later save can take it back before installing the new one.
+            *talk_slot.lock().unwrap() = Some(shortcut);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1524,6 +1602,29 @@ mod config_issue_tests {
 #[cfg(test)]
 mod shortcut_tests {
     use super::*;
+
+    #[test]
+    fn the_same_key_written_differently_is_not_a_change() {
+        // A save used to compare the canonical `Shortcut` with the raw config string, so
+        // `Ctrl+Alt+T` looked like a new binding: the working key was unregistered and
+        // installed again under a new name. Parsing both sides makes the comparison mean
+        // what it says, and this is the reason `reregister_talk` can run on every save.
+        let bound: Shortcut = "ctrl+alt+t".parse().unwrap();
+        assert!(already_bound(Some(bound), "Ctrl+Alt+T"));
+        assert!(already_bound(Some(bound), " ctrl+alt+t "));
+        assert!(
+            !already_bound(Some(bound), "ctrl+alt+y"),
+            "a different key is a change"
+        );
+        assert!(
+            !already_bound(Some(bound), "not a shortcut"),
+            "a spec the system cannot parse is not what is bound"
+        );
+        assert!(
+            !already_bound(None, "ctrl+alt+t"),
+            "nothing bound is a change"
+        );
+    }
 
     #[test]
     fn the_talk_binding_comes_from_the_config_file() {

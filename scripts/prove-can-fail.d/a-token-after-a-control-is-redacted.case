@@ -1,0 +1,2 @@
+platform: any
+a-token-after-a-control-is-redacted|python3 scripts/break-one.py crates/core/src/security.rs "    redact(&escape_backslashes(input))" "    escape_backslashes(input)"|cargo test -q -p openclicky-core --lib approval_tests
