@@ -18,7 +18,7 @@
 |---|---|---|---|
 | macOS 14.2+（arm64；Intel 需 universal 构建，尚未产出） | CLI 可执行文件 + `OpenClicky.app` / `.dmg` | CI `release.yml`（desktop job） | 本机已产出 `.app`（6.95MiB）；`.dmg` 与 universal 未验证 |
 | Windows 10 1809+ / 11（x64，**需 WebView2 运行时**） | CLI `.exe` + NSIS 安装器 | CI `release.yml`（desktop job） | CLI 可构建；NSIS 未运行 |
-| Linux x86_64（X11；CLI 产物的 glibc 上限 2.36，见 §5.1.1） | CLI（`build-linux` job）+ `.AppImage` / `.deb`（`desktop` job） | CI `release.yml` | CLI 带 2.36 断言；AppImage/deb 无断言覆盖、未运行 |
+| Linux x86_64（X11；CLI 与窗口的 glibc 上限都是 2.36，见 §5.1.1） | CLI（`build-linux` job）+ `.deb`（`desktop-linux` job） | CI `release.yml` | 两者都在 bookworm 里构建，都带 2.36 断言；`smoke` 对 `.deb` 装出的二进制再断言一次 |
 
 版本号规则：`vMAJOR.MINOR.PATCH`；tag 即发布触发条件，`main` 合并不等于发布。
 
@@ -116,8 +116,9 @@ CI 预留：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_
 
 ### 5.1 安装
 ```bash
-# AppImage
-chmod +x OpenClicky-2.0.0-x86_64.AppImage && ./OpenClicky-2.0.0-x86_64.AppImage
+# .deb（不再提供 AppImage）
+sudo dpkg -i OpenClicky_2.2.0_amd64.deb
+# 或者不解到系统里：dpkg-deb -x 到任意目录，直接跑其中的 openclicky-desktop
 
 # deb
 sudo dpkg -i openclicky_2.0.0_amd64.deb || sudo apt-get -f install
@@ -147,7 +148,9 @@ bash scripts/check-glibc-floor.sh --binary target/release/openclicky            
 objdump -T target/release/openclicky | bash scripts/check-glibc-floor.sh        # 也可以喂 stdin
 ```
 
-**这条 2.36 保证目前只覆盖 CLI 二进制。** `.AppImage` 与 `.deb` 由 `release.yml` 的 `desktop` job 在 `ubuntu-latest`（glibc 2.39）上构建，没有任何 glibc 断言跑在它们上面，它们能否装到 Debian 12 上未经验证。边界写在这里，不留给"以后补"。
+**这条 2.36 保证覆盖两个产物。** CLI 在 `build-linux` 里构建并断言；窗口在 `desktop-linux`（同一个 bookworm 容器）里构建，构建时对 `.deb` 里的二进制断言一次，`smoke` 装完之后再断言一次。
+
+`.AppImage` 不再发布：它需要 `/dev/fuse`（#188 换掉它的理由），而 `install.sh` 解包的是 `.deb`。
 
 上限默认 2.36，用 `GLIBC_FLOOR_MAX=<x.y>`（或 `x.y.z`）覆盖；值不合这个形状就报 VIOLATION 并以 2 退出，不取前缀凑一个上限。`--binary` 指向的文件不存在时报 VIOLATION 并以 1 退出——没人读过的产物不算通过。只有两种情况打 `skipped:` 并以 0 退出：输入不是 ELF，或本机没有 GNU `objdump`。守卫本身有一条会红的用例：`scripts/prove-can-fail.d/glibc-floor.case` 把上限改成 9.99，再跑 `bash scripts/check-glibc-floor.sh --self-test`；self-test 喂 `scripts/fixtures/objdump-T-glibc-2.39.txt` 这个已知是 2.39 的输入，要求退出码为 1、且输出正好是那条点名 `GLIBC_2.39` 的 VIOLATION。上限解析不了之类的失败方式不算自检通过。
 
@@ -174,9 +177,9 @@ DESK
 ```
 
 ### 5.4 升级 / 回滚 / 卸载
-- 升级：替换 AppImage / `dpkg -i` 新包；任务检查点同 3.4。
+- 升级：`sudo dpkg -i` 新包；任务检查点同 3.4。
 - 回滚：安装上一版包；DB 版本更高时只读。
-- 卸载：`sudo dpkg -r openclicky`（deb）或删除 AppImage；数据手动删除 §2。
+- 卸载：`sudo dpkg -r openclicky`；数据手动删除 §2。
 - 密钥：无 secret-service 时使用本地加密文件，删除账号会一并删除。
 
 ### 5.5 故障排查
