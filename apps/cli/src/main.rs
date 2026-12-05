@@ -732,8 +732,11 @@ fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
     let runner = runner_for(app)?;
     let cancel = CancelToken::new();
     let interval = std::time::Duration::from_secs(interval_secs.max(1));
+    // The clamped value, not the argument: `--interval-secs 0` sleeps one second, and
+    // a status line that says 0s describes something that is not running.
     println!(
-        "daemon: every {interval_secs}s, {}",
+        "daemon: every {}s, {}",
+        interval.as_secs(),
         if once { "one pass" } else { "until stopped" }
     );
     loop {
@@ -760,7 +763,15 @@ fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
             println!("routine {} fired as task {task_id}", routine.name);
             match runner.run(&task_id, &cancel) {
                 Ok(done) => {
-                    let failed = format!("{:?}", done.state) != "Done";
+                    // TaskState has no `Done`: a verified success is `Completed` and an
+                    // unverified one is `CompletedUnverified`. Comparing the Debug
+                    // string against "Done" marked every success as a failure, and three
+                    // of those pause a healthy routine.
+                    let failed = !matches!(
+                        done.state,
+                        openclicky_core::agent::TaskState::Completed
+                            | openclicky_core::agent::TaskState::CompletedUnverified
+                    );
                     let outcome = done
                         .error_code
                         .clone()

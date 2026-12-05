@@ -309,7 +309,7 @@
 | `report` | `doctor` 那一行：后端名，或一个都没有时点名的 apt 包 | `crates/platform/src/tts.rs::the_speech_report_matches_what_this_platform_has` |
 | `delete_routine` | 删掉之后列表为空；再删同一个 id 返回 false | `crates/core/src/store/mod.rs::a_removed_routine_is_gone_and_a_missing_one_says_so` |
 | `new_id` | 两次生成不相同且非空 | `crates/core/src/routines.rs::ids_are_unique_and_not_empty` |
-| `tick` | 到点就建任务并把时钟推进一格；同一时刻不重复触发；队列满不算失败也不算跑 | `crates/core/src/routines.rs::a_tick_creates_one_task_per_due_routine_and_moves_the_clock` |
+| `tick` | 到点就建任务并把时钟推进一格；同一时刻不重复触发；队列满不算失败也不算跑 | `crates/core/src/routines.rs::a_tick_creates_one_task_per_due_routine_and_moves_the_clock` 与 `crates/core/src/routines.rs::a_full_queue_leaves_the_routine_due_rather_than_pausing_it` |
 | `store_arms` | 四个格子：有/无钥匙串 × 文件关/已开，各自返回什么 arm；纯函数，任何机器都能断言 | `crates/platform/src/secrets.rs::the_chain_is_the_keychain_then_the_file` |
 | `arms` | 当前链条按顺序，供诊断指名（不再从磁盘上有什么去猜） | `crates/platform/src/secrets.rs::the_chain_is_the_keychain_then_the_file`（顺序策略在此断言；getter 只是返回它） |
 | `crates/platform/src/secrets.rs::drop_keychain` | 第一个失败原因不被后来的覆盖（**退链本身未断言**：该测试从无钥匙串 arm 起手，`drop_keychain` 摘不掉任何 arm） | `crates/platform/src/secrets.rs::a_refusal_keeps_the_backends_own_words` |

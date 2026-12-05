@@ -194,12 +194,17 @@ pub fn tick(
     for routine in due_now(store, now, online, awake, budget_ok)? {
         match enqueue(&routine.task_template) {
             Ok(task_id) => {
+                // Push before advancing the clock: the task exists either way, and
+                // returning on a `mark_ran` error would hand the caller a success with
+                // no id, leaving a task nothing ever watches.
+                fired.push((routine.clone(), task_id));
                 mark_ran(store, &routine, now)?;
-                fired.push((routine, task_id));
             }
             Err(e) if e.code() == "E_QUEUE" => continue,
             Err(e) => {
-                let _ = mark_failed(store, &routine, &e.user_message());
+                // Not discarded: a strike that fails to record leaves the routine due,
+                // so it is retried and the three-strike pause never arrives.
+                mark_failed(store, &routine, &e.user_message())?;
             }
         }
     }
