@@ -156,6 +156,7 @@ fn signal(_pid: u32, _sig: &str) {}
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]
