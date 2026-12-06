@@ -628,6 +628,37 @@ fn a_press_during_playback_records_a_cancelled_turn() {
 }
 
 #[test]
+fn the_ledger_keeps_the_tokens_the_provider_reported() {
+    // Both providers parse a token count and nothing read it, so a one-word answer and a
+    // long one were the same line in the ledger.
+    let h = harness(HarnessOpts {
+        transcript: "第一问".into(),
+        chat: vec![ScriptedChat::priced("第一答。", 1_200, 340)],
+        ..Default::default()
+    });
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    engine.on_hotkey_up().unwrap();
+
+    let rows = h
+        .store
+        .usage_between(
+            chrono::Utc::now() - chrono::Duration::hours(1),
+            chrono::Utc::now() + chrono::Duration::hours(1),
+        )
+        .unwrap();
+    let meta = rows[0].meta_json.as_deref().unwrap_or("{}");
+    assert!(
+        meta.contains("\"input_tokens\":1200"),
+        "the prompt tokens are recorded: {meta}"
+    );
+    assert!(
+        meta.contains("\"output_tokens\":340"),
+        "the completion tokens are recorded: {meta}"
+    );
+}
+
+#[test]
 fn cancelling_silences_the_answer_that_is_still_speaking() {
     // The quit path calls this before exiting, because `app.exit` skips destructors: the
     // `Drop` that kills `say` never runs, so the cancel has to happen here.

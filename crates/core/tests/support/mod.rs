@@ -263,6 +263,18 @@ impl ScriptedChat {
             finish: FinishReason::Stop,
         }
     }
+    /// An answer that says what it cost, the way a real provider does.
+    pub fn priced(text: &str, input_tokens: u32, output_tokens: u32) -> ChatResponse {
+        ChatResponse {
+            text: text.into(),
+            tool_calls: Vec::new(),
+            usage: Spend {
+                input_tokens,
+                output_tokens,
+            },
+            finish: FinishReason::Stop,
+        }
+    }
     pub fn tools(calls: Vec<ToolCall>) -> ChatResponse {
         ChatResponse {
             text: String::new(),
