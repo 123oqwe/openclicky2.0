@@ -711,6 +711,37 @@ impl Store {
     ///
     /// A plain `advance_routine` cannot do this, and is kept for the paths that are
     /// not competing for a row (a completion, a pause).
+    /// Give back a slot this caller claimed and could not use.
+    ///
+    /// Only if nobody moved the row since: `next_run_at` has to still read what the claim
+    /// wrote, or the previous holder has already been overtaken and the slot belongs to
+    /// someone else. Returns whether the row went back.
+    pub fn release_claim(
+        &self,
+        id: &str,
+        written_next_run_at: DateTime<Utc>,
+        restore_next_run_at: Option<DateTime<Utc>>,
+        restore_run_count: i64,
+    ) -> Result<bool> {
+        let conn = self.write_guard()?;
+        // Parameter numbers differ from `claim_routine` on purpose: the two statements
+        // are otherwise textually identical, and the mutation case that guards the claim
+        // anchors on that fragment, so it would land in whichever came first.
+        let n = conn
+            .execute(
+                "UPDATE routines SET next_run_at = ?3, run_count = ?4
+                   WHERE id = ?1 AND next_run_at IS ?2",
+                params![
+                    id,
+                    written_next_run_at.to_rfc3339(),
+                    restore_next_run_at.map(|t| t.to_rfc3339()),
+                    restore_run_count
+                ],
+            )
+            .map_err(map_err)?;
+        Ok(n == 1)
+    }
+
     pub fn claim_routine(
         &self,
         id: &str,
