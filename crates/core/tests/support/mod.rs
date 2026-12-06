@@ -360,12 +360,18 @@ impl FakeSpeech {
         *self.cancels.lock().unwrap()
     }
     /// Block until the fake has a live handle, so a test can press at the right moment.
+    /// Fails rather than returning: a silent timeout would let the test carry on and
+    /// assert against a turn that never reached playback.
     pub fn wait_until_speaking(&self) {
         let mut waited = 0;
         while !self.active.load(std::sync::atomic::Ordering::SeqCst) && waited < 400 {
             std::thread::sleep(std::time::Duration::from_millis(5));
             waited += 1;
         }
+        assert!(
+            self.active.load(std::sync::atomic::Ordering::SeqCst),
+            "speech never became active, so this test proved nothing"
+        );
     }
 }
 

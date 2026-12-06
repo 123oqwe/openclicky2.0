@@ -525,6 +525,7 @@ impl VoiceEngine {
                 self.deps.clock.now(),
             );
             self.set_state(State::Idle);
+            self.deps.overlay.clear().ok();
             return Err(Error::State("已取消".into()));
         }
 
