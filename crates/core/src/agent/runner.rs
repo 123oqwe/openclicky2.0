@@ -274,6 +274,7 @@ impl TaskRunner {
                 now: start_now,
                 outcome: UsageOutcome::Completed,
                 task_already_charged: false,
+                tokens: None,
             })?;
             task.units += units;
         } else if task.state == TaskState::Paused {
@@ -340,6 +341,7 @@ impl TaskRunner {
             now,
             outcome: UsageOutcome::Completed,
             task_already_charged: elapsed_long && task.units > 0.0,
+            tokens: Some((response.usage.input_tokens, response.usage.output_tokens)),
         })?;
         task.units += units;
         task.steps_done += 1;

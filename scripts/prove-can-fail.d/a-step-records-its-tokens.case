@@ -1,0 +1,2 @@
+platform: any
+a-step-records-its-tokens|python3 scripts/break-one.py crates/core/src/agent/runner.rs "tokens: Some((response.usage.input_tokens, response.usage.output_tokens))," "tokens: None,"|cargo test -q -p openclicky-core --test e2e_agent a_step_records_the_tokens
