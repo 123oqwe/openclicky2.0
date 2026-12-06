@@ -158,6 +158,7 @@ fn signal(_pid: u32, _sig: &str) {}
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn limits(timeout_ms: u64) -> CommandLimits<'static> {
         CommandLimits {
             timeout: Duration::from_millis(timeout_ms),
