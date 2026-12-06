@@ -366,9 +366,6 @@ fn cancelled_meta(tokens: Option<(u32, u32)>) -> String {
 /// a zero object would claim the call was free.
 fn token_meta(tokens: Option<(u32, u32)>) -> Option<String> {
     let (input, output) = tokens?;
-    if input == 0 && output == 0 {
-        return None;
-    }
     let mut meta = serde_json::Map::new();
     meta.insert("input_tokens".into(), input.into());
     meta.insert("output_tokens".into(), output.into());
@@ -423,9 +420,16 @@ pub fn day_bounds(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
         .single()
         .unwrap_or(local);
     let start = start_local.with_timezone(&Utc);
+    // Next local midnight, not start plus a day: on the autumn transition the local day is
+    // 25 hours long, and a fixed interval drops its last hour from the budget and the count.
+    let next = local.date_naive() + chrono::Days::new(1);
+    let end_local = Local
+        .with_ymd_and_hms(next.year(), next.month(), next.day(), 0, 0, 0)
+        .single()
+        .unwrap_or(start_local + chrono::Duration::days(1));
     (
         start,
-        start + chrono::Duration::days(1) - chrono::Duration::milliseconds(1),
+        end_local.with_timezone(&Utc) - chrono::Duration::milliseconds(1),
     )
 }
 
@@ -672,6 +676,47 @@ mod tests {
         assert!(m.state(clock.now()).unwrap().blocked);
         m.grant_temporary(clock.now(), 50.0).unwrap();
         assert!(!m.state(clock.now()).unwrap().blocked);
+    }
+
+    #[test]
+    fn a_reported_zero_is_a_row_and_not_a_silence() {
+        let store = std::sync::Arc::new(Store::open_memory().unwrap());
+        let clock = std::sync::Arc::new(TestClock::new());
+        let m = UsageMeter::new(
+            store.clone(),
+            clock.clone(),
+            Weights::default(),
+            10.0,
+            100.0,
+        );
+        let now = clock.now();
+        let counted = MeterInput {
+            kind: UsageKind::Voice,
+            task_id: None,
+            session_id: Some("s1".into()),
+            started_at: now,
+            now,
+            outcome: UsageOutcome::Completed,
+            task_already_charged: false,
+            tokens: Some((0, 0)),
+        };
+        m.meter(&counted).unwrap();
+        let rows = store
+            .usage_between(
+                now - chrono::Duration::hours(1),
+                now + chrono::Duration::hours(1),
+            )
+            .unwrap();
+        assert!(
+            rows[0]
+                .meta_json
+                .as_deref()
+                .unwrap_or("")
+                .contains("input_tokens"),
+            "a provider that reported zero said something: {:?}",
+            rows[0].meta_json
+        );
+        assert_eq!(token_totals(&rows), (0, 0), "and it adds nothing");
     }
 
     #[test]
