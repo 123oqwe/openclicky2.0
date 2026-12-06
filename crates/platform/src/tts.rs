@@ -194,7 +194,7 @@ mod tests {
         // A real process, because the point is what the kernel does: an orphaned `say`
         // keeps talking after the window is gone.
         let child = Command::new("sleep")
-            .arg("30")
+            .arg("2")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

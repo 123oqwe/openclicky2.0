@@ -588,6 +588,46 @@ fn a_speech_handle_can_be_cancelled_before_it_finishes() {
 }
 
 #[test]
+fn a_press_during_playback_records_a_cancelled_turn() {
+    // The answer was produced and spoken, then interrupted. Billing it as completed
+    // charges a turn the user stopped; leaving no row hides it.
+    let h = harness(HarnessOpts {
+        transcript: "第一问".into(),
+        chat: vec![ScriptedChat::text("第一答。")],
+        ..Default::default()
+    });
+    let engine = std::sync::Arc::new(VoiceEngine::new(h.deps.clone()));
+    let asking = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            engine.on_hotkey_down().unwrap();
+            engine.on_hotkey_up()
+        })
+    };
+    h.speech.wait_until_speaking();
+    engine.cancel().unwrap();
+    assert!(asking.join().unwrap().is_err(), "the turn ended cancelled");
+
+    let rows = h
+        .store
+        .usage_between(
+            chrono::Utc::now() - chrono::Duration::hours(1),
+            chrono::Utc::now() + chrono::Duration::hours(1),
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 1, "one row, not zero and not two: {rows:?}");
+    assert!(
+        rows[0]
+            .meta_json
+            .as_deref()
+            .unwrap_or("")
+            .contains("cancelled"),
+        "the row says the turn was stopped: {:?}",
+        rows[0].meta_json
+    );
+}
+
+#[test]
 fn cancelling_silences_the_answer_that_is_still_speaking() {
     // The quit path calls this before exiting, because `app.exit` skips destructors: the
     // `Drop` that kills `say` never runs, so the cancel has to happen here.
@@ -637,11 +677,7 @@ fn pressing_the_key_during_speech_stops_the_audio_first() {
             engine.on_hotkey_up()
         })
     };
-    let mut waited = 0;
-    while h.speech.said().is_empty() && waited < 200 {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        waited += 1;
-    }
+    h.speech.wait_until_speaking();
     assert_eq!(h.speech.said().len(), 1, "the answer was spoken");
 
     engine.on_hotkey_down().unwrap();
