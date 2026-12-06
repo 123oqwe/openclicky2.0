@@ -724,15 +724,18 @@ impl Store {
         restore_run_count: i64,
     ) -> Result<bool> {
         let conn = self.write_guard()?;
+        // Parameter numbers differ from `claim_routine` on purpose: the two statements
+        // are otherwise textually identical, and the mutation case that guards the claim
+        // anchors on that fragment, so it would land in whichever came first.
         let n = conn
             .execute(
-                "UPDATE routines SET next_run_at = ?1, run_count = ?2
-                   WHERE id = ?3 AND next_run_at IS ?4",
+                "UPDATE routines SET next_run_at = ?3, run_count = ?4
+                   WHERE id = ?1 AND next_run_at IS ?2",
                 params![
-                    restore_next_run_at.map(|t| t.to_rfc3339()),
-                    restore_run_count,
                     id,
-                    written_next_run_at.to_rfc3339()
+                    written_next_run_at.to_rfc3339(),
+                    restore_next_run_at.map(|t| t.to_rfc3339()),
+                    restore_run_count
                 ],
             )
             .map_err(map_err)?;
