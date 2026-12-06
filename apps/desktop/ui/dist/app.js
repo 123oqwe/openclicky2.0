@@ -340,9 +340,16 @@ const T = window.__TAURI__;
         $('chat').style.opacity = s.ready ? '1' : '.5';
 
         const u = await invoke('usage');
+        // The token count is only shown once a provider has reported one: an empty
+        // "0 in, 0 out" reads as a free day rather than a silent provider.
+        // The token count is only shown once a provider has reported one: an empty
+        // "0 in, 0 out" reads as a free day rather than a silent provider.
+        const tokens = (u.input_tokens || u.output_tokens)
+          ? t('today_tokens', { input: u.input_tokens, output: u.output_tokens })
+          : '';
         $('usage').textContent =
           t('today_usage', { used: u.daily_used.toFixed(1), limit: u.daily_limit, percent: u.percent.toFixed(0) }) +
-          t('about_questions', { n: u.about_questions }) + (u.blocked ? ' ' + t('blocked') : '');
+          tokens + t('about_questions', { n: u.about_questions }) + (u.blocked ? ' ' + t('blocked') : '');
 
         renderTasks(await invoke('tasks'));
       } catch (e) { showError(e); }
