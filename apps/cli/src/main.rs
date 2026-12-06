@@ -54,6 +54,12 @@ const LONG_VERSION: &str = concat!(
     about = "an ai buddy that lives on your computer"
 )]
 struct Cli {
+    /// Root to keep `config/` and `data/` under, instead of the platform default.
+    ///
+    /// Not the data directory itself: `--data-dir /tmp/x` reads `/tmp/x/config/config.toml`
+    /// and writes `/tmp/x/data/`. Pointing it at `~/Library/Application Support/openclicky`
+    /// therefore finds nothing, because that directory already holds `config.toml` at the
+    /// top. Useful for an isolated run; not a way to inspect the real installation.
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     #[command(subcommand)]
