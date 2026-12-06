@@ -659,6 +659,46 @@ fn the_ledger_keeps_the_tokens_the_provider_reported() {
 }
 
 #[test]
+fn a_press_during_playback_keeps_the_tokens_it_cost() {
+    // The answer was generated and spoken before it was interrupted, so the provider
+    // billed those tokens. The cancelled row has to carry the count or the cost vanishes.
+    let h = harness(HarnessOpts {
+        transcript: "第一问".into(),
+        chat: vec![ScriptedChat::priced("第一答。", 800, 90)],
+        ..Default::default()
+    });
+    let engine = std::sync::Arc::new(VoiceEngine::new(h.deps.clone()));
+    let asking = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            engine.on_hotkey_down().unwrap();
+            engine.on_hotkey_up()
+        })
+    };
+    h.speech.wait_until_speaking();
+    engine.cancel().unwrap();
+    let _ = asking.join();
+
+    let rows = h
+        .store
+        .usage_between(
+            chrono::Utc::now() - chrono::Duration::hours(1),
+            chrono::Utc::now() + chrono::Duration::hours(1),
+        )
+        .unwrap();
+    let meta = rows[0].meta_json.as_deref().unwrap_or("{}");
+    assert!(meta.contains("cancelled"), "it says what happened: {meta}");
+    assert!(
+        meta.contains("\"input_tokens\":800"),
+        "and what it cost: {meta}"
+    );
+    assert!(
+        meta.contains("\"output_tokens\":90"),
+        "and what it cost: {meta}"
+    );
+}
+
+#[test]
 fn cancelling_silences_the_answer_that_is_still_speaking() {
     // The quit path calls this before exiting, because `app.exit` skips destructors: the
     // `Drop` that kills `say` never runs, so the cancel has to happen here.

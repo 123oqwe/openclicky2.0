@@ -115,7 +115,7 @@
 
 | 证据 | 位置 |
 |---|---|
-| 单元/集成测试 | `cargo test --workspace`；源码中带 `#[test]` 的用例共 392 条，由 `scripts/check-test-counts.py` 校验（这不是某一次运行的数字：平台门控的用例会在别的平台上被过滤） |
+| 单元/集成测试 | `cargo test --workspace`；源码中带 `#[test]` 的用例共 393 条，由 `scripts/check-test-counts.py` 校验（这不是某一次运行的数字：平台门控的用例会在别的平台上被过滤） |
 | 文档检查 | `scripts/doc-audit.py`、`criteria-coverage.py`、`ref-check.py`、`tds-evidence.py` |
 | 结构不变量 | `scripts/check-invariants.sh` |
 | 复核原始数据 | `docs/reviews/audit/findings-2026-11-23.json` |

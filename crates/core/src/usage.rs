@@ -213,6 +213,20 @@ impl UsageMeter {
         started_at: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<f64> {
+        self.record_cancelled_with(store, kind, session_id, started_at, now, None)
+    }
+
+    /// A cancelled turn that still cost something: the answer was generated (and paid
+    /// for) before the user stopped it, so its token count belongs on the row.
+    pub fn record_cancelled_with(
+        &self,
+        store: &Store,
+        kind: UsageKind,
+        session_id: &str,
+        started_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+        tokens: Option<(u32, u32)>,
+    ) -> Result<f64> {
         let input = MeterInput {
             kind,
             task_id: None,
@@ -233,9 +247,7 @@ impl UsageMeter {
             session_id: Some(session_id.to_string()),
             waived,
             created_at: now,
-            meta_json: Some(
-                serde_json::json!({ "outcome": UsageOutcome::Cancelled.as_str() }).to_string(),
-            ),
+            meta_json: Some(cancelled_meta(tokens)),
         })?;
         Ok(units)
     }
@@ -334,6 +346,20 @@ fn grant_is_today(row: &UsageRow, today: &str) -> bool {
                 .map(str::to_string)
         })
         .is_some_and(|date| date == today)
+}
+
+/// The cancelled row's meta: always says what happened, and carries the token count when
+/// there is one.
+fn cancelled_meta(tokens: Option<(u32, u32)>) -> String {
+    let mut meta = serde_json::Map::new();
+    meta.insert("outcome".into(), UsageOutcome::Cancelled.as_str().into());
+    if let Some((input, output)) = tokens {
+        if input > 0 || output > 0 {
+            meta.insert("input_tokens".into(), input.into());
+            meta.insert("output_tokens".into(), output.into());
+        }
+    }
+    serde_json::Value::Object(meta).to_string()
 }
 
 /// `{"input_tokens": n, "output_tokens": m}`, or nothing when the provider reported none:

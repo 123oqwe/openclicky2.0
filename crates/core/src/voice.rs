@@ -436,12 +436,13 @@ impl VoiceEngine {
         if self.cancel.load(Ordering::SeqCst) {
             self.set_state(State::Idle);
             self.deps.overlay.clear().ok();
-            let _ = self.deps.usage.record_cancelled(
+            let _ = self.deps.usage.record_cancelled_with(
                 &self.deps.store,
                 crate::usage::UsageKind::Voice,
                 &session_id,
                 started_at,
                 self.deps.clock.now(),
+                Some((response.usage.input_tokens, response.usage.output_tokens)),
             );
             return Err(Error::State("已取消".into()));
         }
@@ -529,12 +530,13 @@ impl VoiceEngine {
             self.deps.emit(AppEvent::Subtitle {
                 text: spoken.clone(),
             });
-            let _ = self.deps.usage.record_cancelled(
+            let _ = self.deps.usage.record_cancelled_with(
                 &self.deps.store,
                 UsageKind::Voice,
                 &session_id,
                 started_at,
                 self.deps.clock.now(),
+                Some((response.usage.input_tokens, response.usage.output_tokens)),
             );
             self.set_state(State::Idle);
             return Err(Error::State("已取消".into()));
