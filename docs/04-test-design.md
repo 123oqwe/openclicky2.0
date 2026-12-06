@@ -317,6 +317,7 @@
 | `resume_routine` | 一条语句同时恢复启用、清空失败计数、置为到期（三条写并成一条，读代码可见；与认领交错的情形没有测试） | `crates/core/src/routines.rs::a_paused_routine_can_be_brought_back` |
 | `resume` | 三次失败暂停后能恢复：计数清零、重新启用、下一次 tick 到期；未知 id 报错 | `crates/core/src/routines.rs::a_paused_routine_can_be_brought_back` |
 | `release_claim` | 认领后建任务失败时把槽位退回：时间表与计数复原、失败计数保留、下一次 tick 会重试 | `crates/core/src/routines.rs::a_failed_enqueue_gives_the_slot_back` |
+| `claim` 与 pause 的顺序 | 读到行之后、认领之前被暂停的 routine 不会被认领，槽位不动 | `crates/core/src/routines.rs::a_row_paused_between_the_read_and_the_claim_is_not_claimed` |
 | `claim` | 第一个调用者赢、第二个输；一次认领只记一次 run | `crates/core/src/routines.rs::only_one_caller_can_claim_a_slot` |
 | `tick` | 到点先认领再建任务；同一时刻不重复触发；队列满花掉一格但不算失败；建任务失败会把槽位退回并记一次失败；两个调用者只有一个能认领到 | `crates/core/src/routines.rs::a_tick_creates_one_task_per_due_routine_and_moves_the_clock` 与 `crates/core/src/routines.rs::a_full_queue_spends_the_slot_without_counting_a_failure` |
 | `store_arms` | 四个格子：有/无钥匙串 × 文件关/已开，各自返回什么 arm；纯函数，任何机器都能断言 | `crates/platform/src/secrets.rs::the_chain_is_the_keychain_then_the_file` |

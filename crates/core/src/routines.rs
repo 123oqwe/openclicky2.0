@@ -594,6 +594,25 @@ mod tests {
     }
 
     #[test]
+    fn a_row_paused_between_the_read_and_the_claim_is_not_claimed() {
+        let store = mem();
+        let now = Local::now();
+        store.upsert_routine(&due_row("r1", now)).unwrap();
+        // The tick reads this snapshot, `routine pause` lands, and only then does the
+        // claim run. The snapshot still says enabled, so the claim has to ask the row.
+        let seen = store.routines().unwrap().remove(0);
+        assert!(seen.enabled, "the snapshot the tick is holding");
+        store.set_routine_enabled("r1", false).unwrap();
+
+        assert!(
+            claim(&store, &seen, now).unwrap().is_none(),
+            "a routine paused after the read must not be claimed"
+        );
+        let after = store.routines().unwrap().remove(0);
+        assert_eq!(after.run_count, 0, "and its slot is untouched");
+    }
+
+    #[test]
     fn a_failed_enqueue_gives_the_slot_back() {
         let store = mem();
         let now = Local::now();
