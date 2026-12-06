@@ -106,7 +106,14 @@ displays: 1
 
 - 失败：`Error: empty key on stdin`，说明输入是空的。
 
-**2. 选模型 + 给权限。** 桌面端首次启动有向导，选模型、存 key、给权限都在里面。如果只用 CLI，模型要写进 `config.toml` 的 `[provider]`（`chat_model` 默认是空的，空着会被拒）。
+**2. 选模型 + 给权限。** 桌面端首次启动有向导，选模型、存 key、给权限都在里面。只用 CLI 也够：
+
+```bash
+./target/release/openclicky model              # 列出 provider 提供的模型，标出在用的那个
+./target/release/openclicky model use gpt-4o   # 写进 config.toml 的 chat_model
+```
+
+`model` 在没有 key 时会说 `密钥被拒绝了`，而不是打印一个空列表；`model use` 在能问到时先对一遍 provider 的列表，名字打错会被拒绝并列出前几个真实名字。
 
 给了权限之后 `doctor` 应显示 `screen recording: ok` / `accessibility: ok`。
 
