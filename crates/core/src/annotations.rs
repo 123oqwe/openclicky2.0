@@ -784,7 +784,9 @@ mod tests {
 
         // The box that spans the same picture pixels: its width is the circle's diameter.
         let box_ = parse_reply("[DRAW:0:rect(460,460,80,80)]", &d, 0);
-        let box_plan = plan_from(&box_, &d, "t").expect("a plan");
+        // The plan is not needed for the measurement, but building it proves the box
+        // parses the same way the circle does.
+        plan_from(&box_, &d, "t").expect("a plan");
         let tl = to_global(retina, 460.0, 460.0);
         let br = to_global(retina, 540.0, 540.0);
         let diameter = (br.x - tl.x).abs();
