@@ -378,6 +378,12 @@ impl FakeSpeech {
             std::thread::sleep(std::time::Duration::from_millis(5));
             waited += 1;
         }
+        // Returning quietly let a caller assert against a turn that never reached
+        // playback, so the test exercised a different cancellation path than it named.
+        assert!(
+            self.active.load(std::sync::atomic::Ordering::SeqCst),
+            "speech never became active, so this test proved nothing"
+        );
     }
 }
 
