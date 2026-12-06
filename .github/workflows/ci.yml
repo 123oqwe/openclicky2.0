@@ -119,6 +119,13 @@ jobs:
           echo "--- installer output ---"
           cat /tmp/install.log
           echo "--- end ---"
+          # A container that cannot reach the archive never reaches the installer, and
+          # the next assertion then reports "the installer accepted a binary that cannot
+          # run" about a run that tested nothing. #211.
+          if grep -qE "Failed to fetch|Network is unreachable|Temporary failure resolving" /tmp/install.log; then
+            echo "::error::the container could not reach the package archive, so this run proves nothing about the installer"
+            exit 1
+          fi
           grep -q "does not run on this system" /tmp/install.log || {
             echo "::error::the installer accepted a binary that cannot run"
             exit 1
