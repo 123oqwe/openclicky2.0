@@ -197,9 +197,9 @@ pub fn tick(
         // Claim the slot before doing anything with it. Two schedulers can read the
         // same due row; only the one whose UPDATE touches a row goes on to create a
         // task, and the other skips it rather than enqueueing a duplicate.
-        if !claim(store, &routine, now)? {
+        let Some(written) = claim(store, &routine, now)? else {
             continue;
-        }
+        };
         match enqueue(&routine.task_template) {
             Ok(task_id) => fired.push((routine, task_id)),
             // The slot is spent and the queue had no room: a wait that cost one run.
@@ -209,6 +209,15 @@ pub fn tick(
                 // Not discarded: a strike that fails to record leaves the routine due,
                 // so it is retried and the three-strike pause never arrives.
                 mark_failed(store, &routine, &e.user_message())?;
+                // And the slot goes back. A transient failure to create the task is
+                // not a reason to skip the run; the claim only exists to stop two
+                // schedulers enqueueing the same slot, and this one created nothing.
+                let _ = store.release_claim(
+                    &routine.id,
+                    written,
+                    routine.next_run_at,
+                    routine.run_count,
+                );
             }
         }
     }
@@ -224,16 +233,18 @@ pub fn claim(
     store: &crate::store::Store,
     routine: &crate::store::RoutineRow,
     now: DateTime<Local>,
-) -> Result<bool> {
+) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
     let next = parse(&routine.schedule)
         .map(|s| next_run(&s, now))
-        .unwrap_or_else(|_| now + Duration::days(1));
-    store.claim_routine(
+        .unwrap_or_else(|_| now + Duration::days(1))
+        .with_timezone(&chrono::Utc);
+    let won = store.claim_routine(
         &routine.id,
         routine.next_run_at,
-        next.with_timezone(&chrono::Utc),
+        next,
         routine.run_count + 1,
-    )
+    )?;
+    Ok(if won { Some(next) } else { None })
 }
 
 /// Bring a paused routine back.
@@ -583,6 +594,31 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_enqueue_gives_the_slot_back() {
+        let store = mem();
+        let now = Local::now();
+        store.upsert_routine(&due_row("r1", now)).unwrap();
+        let before = store.routines().unwrap().remove(0);
+
+        // Not QueueFull: a transient refusal to create the task. The run did not happen,
+        // so the slot must not be spent, or the routine silently skips it.
+        let fired = tick(&store, now, true, true, true, &|_| {
+            Err(Error::State("store is busy".into()))
+        })
+        .unwrap();
+        assert!(fired.is_empty(), "nothing was created");
+
+        let after = store.routines().unwrap().remove(0);
+        assert_eq!(after.run_count, before.run_count, "the slot came back");
+        assert_eq!(after.next_run_at, before.next_run_at);
+        assert_eq!(after.failures, 1, "but the failure is still counted");
+
+        // And the next tick tries again rather than waiting for the following slot.
+        let again = tick(&store, now, true, true, true, &|_| Ok("t1".to_string())).unwrap();
+        assert_eq!(again.len(), 1, "the retry enqueues");
+    }
+
+    #[test]
     fn a_paused_routine_can_be_brought_back() {
         let store = mem();
         let now = Local::now();
@@ -622,11 +658,14 @@ mod tests {
         store.upsert_routine(&due_row("r1", now)).unwrap();
         let seen = store.routines().unwrap().remove(0);
 
-        assert!(claim(&store, &seen, now).unwrap(), "the first caller wins");
+        assert!(
+            claim(&store, &seen, now).unwrap().is_some(),
+            "the first caller wins"
+        );
         // The second caller still holds the row it read a moment ago: same id, same
         // next_run_at. That is exactly the desktop-plus-daemon case.
         assert!(
-            !claim(&store, &seen, now).unwrap(),
+            claim(&store, &seen, now).unwrap().is_none(),
             "the second caller must lose, or both create a task for one slot"
         );
         assert_eq!(
