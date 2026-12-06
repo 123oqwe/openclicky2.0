@@ -329,6 +329,9 @@ pub struct FakeSpeech {
     pub cancels: Arc<std::sync::Mutex<usize>>,
     /// Set when the utterance was cut off, so `wait` can return instead of spinning.
     pub stopped: Arc<std::sync::atomic::AtomicBool>,
+    /// Set once the handle is in the engine's slot and `wait` is in progress. Polling the
+    /// speech log instead races the publication: `cancel` could arrive too early.
+    pub active: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FakeSpeech {
@@ -338,6 +341,7 @@ impl FakeSpeech {
             fail: false,
             cancels: Arc::new(std::sync::Mutex::new(0)),
             stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
     pub fn failing() -> Arc<Self> {
@@ -346,6 +350,7 @@ impl FakeSpeech {
             fail: true,
             cancels: Arc::new(std::sync::Mutex::new(0)),
             stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
     pub fn said(&self) -> Vec<String> {
@@ -353,6 +358,14 @@ impl FakeSpeech {
     }
     pub fn cancels(&self) -> usize {
         *self.cancels.lock().unwrap()
+    }
+    /// Block until the fake has a live handle, so a test can press at the right moment.
+    pub fn wait_until_speaking(&self) {
+        let mut waited = 0;
+        while !self.active.load(std::sync::atomic::Ordering::SeqCst) && waited < 400 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            waited += 1;
+        }
     }
 }
 
@@ -367,6 +380,7 @@ impl SpeechHandle for Done {
 struct Live {
     cancels: Arc<std::sync::Mutex<usize>>,
     stopped: Arc<std::sync::atomic::AtomicBool>,
+    active: Arc<std::sync::atomic::AtomicBool>,
 }
 impl SpeechHandle for Live {
     fn cancel(&self) {
@@ -376,6 +390,7 @@ impl SpeechHandle for Live {
     }
     /// Blocks like a real `say` process does, so a test can press the key mid-utterance.
     fn wait(&self) {
+        self.active.store(true, std::sync::atomic::Ordering::SeqCst);
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
         while !self.stopped.load(std::sync::atomic::Ordering::SeqCst)
             && std::time::Instant::now() < deadline
@@ -394,6 +409,7 @@ impl SpeechOut for FakeSpeech {
         Ok(std::sync::Arc::new(Live {
             cancels: self.cancels.clone(),
             stopped: self.stopped.clone(),
+            active: self.active.clone(),
         }))
     }
 }

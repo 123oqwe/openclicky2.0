@@ -509,6 +509,25 @@ impl VoiceEngine {
             }
         }
 
+        // A press during playback sets the flag and stops the audio, and the answer it
+        // was reading has already been produced and paid for. Recording it as completed
+        // would bill a turn the user interrupted, so the cancelled row goes in here and
+        // the turn ends without being typed.
+        if self.cancel.load(Ordering::SeqCst) {
+            self.deps.emit(AppEvent::Subtitle {
+                text: spoken.clone(),
+            });
+            let _ = self.deps.usage.record_cancelled(
+                &self.deps.store,
+                UsageKind::Voice,
+                &session_id,
+                started_at,
+                self.deps.clock.now(),
+            );
+            self.set_state(State::Idle);
+            return Err(Error::State("已取消".into()));
+        }
+
         // Expose the answer on the clipboard only when we could not speak.
         if speech_fallback {
             self.deps.emit(AppEvent::Subtitle {
