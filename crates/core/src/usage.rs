@@ -378,6 +378,35 @@ fn token_meta(tokens: Option<(u32, u32)>) -> Option<String> {
 /// The ledger kind a temporary raise is written under.
 pub const GRANT_KIND: &str = "grant";
 
+/// Tokens the provider reported over these rows, as (input, output).
+///
+/// Only rows that recorded a count contribute: a provider that said nothing is not a
+/// zero, and adding it as one would make "no answer" and "a free answer" look the same.
+pub fn token_totals(rows: &[UsageRow]) -> (u32, u32) {
+    let mut input = 0u64;
+    let mut output = 0u64;
+    for row in rows {
+        let Some(meta) = row.meta_json.as_deref() else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(meta) else {
+            continue;
+        };
+        input += value
+            .get("input_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        output += value
+            .get("output_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+    }
+    (
+        input.min(u32::MAX as u64) as u32,
+        output.min(u32::MAX as u64) as u32,
+    )
+}
+
 pub fn unpaid_units(rows: &[UsageRow]) -> f64 {
     let total: f64 = rows.iter().filter(|r| !r.waived).map(|r| r.units).sum();
     if total == 0.0 {
@@ -643,6 +672,47 @@ mod tests {
         assert!(m.state(clock.now()).unwrap().blocked);
         m.grant_temporary(clock.now(), 50.0).unwrap();
         assert!(!m.state(clock.now()).unwrap().blocked);
+    }
+
+    #[test]
+    fn the_token_total_only_adds_what_was_reported() {
+        let store = std::sync::Arc::new(Store::open_memory().unwrap());
+        let clock = std::sync::Arc::new(TestClock::new());
+        let m = UsageMeter::new(
+            store.clone(),
+            clock.clone(),
+            Weights::default(),
+            10.0,
+            100.0,
+        );
+        let now = clock.now();
+
+        let priced = MeterInput {
+            kind: UsageKind::Voice,
+            task_id: None,
+            session_id: Some("s1".into()),
+            started_at: now,
+            now,
+            outcome: UsageOutcome::Completed,
+            task_already_charged: false,
+            tokens: Some((1_000, 250)),
+        };
+        m.meter(&priced).unwrap();
+        // A provider that reported nothing contributes nothing, rather than a zero
+        // that would make "no answer" and "a free answer" look the same.
+        let silent = MeterInput {
+            tokens: None,
+            ..priced.clone()
+        };
+        m.meter(&silent).unwrap();
+
+        let rows = store
+            .usage_between(
+                now - chrono::Duration::hours(1),
+                now + chrono::Duration::hours(1),
+            )
+            .unwrap();
+        assert_eq!(token_totals(&rows), (1_000, 250));
     }
 
     #[test]
