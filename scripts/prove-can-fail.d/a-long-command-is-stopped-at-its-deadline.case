@@ -1,0 +1,2 @@
+platform: unix
+a-long-command-is-stopped-at-its-deadline|python3 scripts/break-one.py crates/platform/src/commands.rs "            if Instant::now() >= deadline {" "            if false {"|cargo test -q -p openclicky-platform a_command_that_runs_too_long

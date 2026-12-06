@@ -2,7 +2,7 @@
 
 pub mod runner;
 
-pub use runner::{AgentDeps, StepOutcome, TaskRunner};
+pub use runner::{AgentDeps, CancelToken, StepOutcome, TaskRunner};
 
 use serde::{Deserialize, Serialize};
 
