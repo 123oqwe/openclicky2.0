@@ -171,6 +171,7 @@ impl ChatProvider for OpenAi {
                 on_delta(d);
             }
             if let Some(u) = v.get("usage") {
+                usage.reported = true;
                 usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(0) as u32;
                 usage.output_tokens = u["completion_tokens"].as_u64().unwrap_or(0) as u32;
             }
@@ -254,6 +255,7 @@ pub fn parse_chat(body: &str) -> Result<ChatResponse> {
         text,
         tool_calls,
         usage: Spend {
+            reported: v.get("usage").is_some(),
             input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32,
             output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32,
         },

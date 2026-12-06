@@ -628,6 +628,34 @@ fn a_press_during_playback_records_a_cancelled_turn() {
 }
 
 #[test]
+fn a_provider_that_says_nothing_leaves_no_zero_behind() {
+    // `Spend` is all zeros when a provider sends no usage, so writing a row from the
+    // numbers alone would claim "counted, free" for an endpoint that said nothing.
+    let h = harness(HarnessOpts {
+        transcript: "第一问".into(),
+        chat: vec![ScriptedChat::text("第一答。")],
+        ..Default::default()
+    });
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    engine.on_hotkey_up().unwrap();
+
+    let rows = h
+        .store
+        .usage_between(
+            chrono::Utc::now() - chrono::Duration::hours(1),
+            chrono::Utc::now() + chrono::Duration::hours(1),
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 1, "the turn is still recorded");
+    assert!(
+        rows[0].meta_json.is_none(),
+        "silence is not a count: {:?}",
+        rows[0].meta_json
+    );
+}
+
+#[test]
 fn the_ledger_keeps_the_tokens_the_provider_reported() {
     // Both providers parse a token count and nothing read it, so a one-word answer and a
     // long one were the same line in the ledger.

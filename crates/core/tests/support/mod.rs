@@ -269,6 +269,7 @@ impl ScriptedChat {
             text: text.into(),
             tool_calls: Vec::new(),
             usage: Spend {
+                reported: true,
                 input_tokens,
                 output_tokens,
             },

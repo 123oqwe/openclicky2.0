@@ -383,8 +383,11 @@ pub struct ToolCall {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Spend {
+    /// True when the provider sent usage at all: a reported zero and a silent
+    /// endpoint both give 0, and the ledger must not confuse them.
     pub input_tokens: u32,
     pub output_tokens: u32,
+    pub reported: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
