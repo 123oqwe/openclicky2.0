@@ -263,6 +263,18 @@ impl ScriptedChat {
             finish: FinishReason::Stop,
         }
     }
+    /// An answer that says what it cost, the way a real provider does.
+    pub fn priced(text: &str, input_tokens: u32, output_tokens: u32) -> ChatResponse {
+        ChatResponse {
+            text: text.into(),
+            tool_calls: Vec::new(),
+            usage: Spend {
+                input_tokens,
+                output_tokens,
+            },
+            finish: FinishReason::Stop,
+        }
+    }
     pub fn tools(calls: Vec<ToolCall>) -> ChatResponse {
         ChatResponse {
             text: String::new(),
@@ -366,6 +378,12 @@ impl FakeSpeech {
             std::thread::sleep(std::time::Duration::from_millis(5));
             waited += 1;
         }
+        // Returning quietly let a caller assert against a turn that never reached
+        // playback, so the test exercised a different cancellation path than it named.
+        assert!(
+            self.active.load(std::sync::atomic::Ordering::SeqCst),
+            "speech never became active, so this test proved nothing"
+        );
     }
 }
 

@@ -86,6 +86,18 @@ fn stop_live(slot: &std::sync::Mutex<Option<std::sync::Arc<dyn crate::ports::Spe
     }
 }
 
+/// What the provider said the turn cost, as the ledger records it. Zero tokens means the
+/// provider reported none, and an empty object would claim otherwise.
+fn token_meta(usage: crate::ports::Spend) -> Option<String> {
+    if usage.input_tokens == 0 && usage.output_tokens == 0 {
+        return None;
+    }
+    let mut meta = serde_json::Map::new();
+    meta.insert("input_tokens".into(), usage.input_tokens.into());
+    meta.insert("output_tokens".into(), usage.output_tokens.into());
+    Some(serde_json::Value::Object(meta).to_string())
+}
+
 pub struct VoiceEngine {
     deps: Arc<Deps>,
     state: Mutex<State>,
@@ -424,12 +436,13 @@ impl VoiceEngine {
         if self.cancel.load(Ordering::SeqCst) {
             self.set_state(State::Idle);
             self.deps.overlay.clear().ok();
-            let _ = self.deps.usage.record_cancelled(
+            let _ = self.deps.usage.record_cancelled_with(
                 &self.deps.store,
                 crate::usage::UsageKind::Voice,
                 &session_id,
                 started_at,
                 self.deps.clock.now(),
+                Some((response.usage.input_tokens, response.usage.output_tokens)),
             );
             return Err(Error::State("已取消".into()));
         }
@@ -517,12 +530,13 @@ impl VoiceEngine {
             self.deps.emit(AppEvent::Subtitle {
                 text: spoken.clone(),
             });
-            let _ = self.deps.usage.record_cancelled(
+            let _ = self.deps.usage.record_cancelled_with(
                 &self.deps.store,
                 UsageKind::Voice,
                 &session_id,
                 started_at,
                 self.deps.clock.now(),
+                Some((response.usage.input_tokens, response.usage.output_tokens)),
             );
             self.set_state(State::Idle);
             return Err(Error::State("已取消".into()));
@@ -550,6 +564,7 @@ impl VoiceEngine {
             now: self.deps.clock.now(),
             outcome: UsageOutcome::Completed,
             task_already_charged: false,
+            tokens: None,
         });
 
         let now = Utc::now();
@@ -584,7 +599,9 @@ impl VoiceEngine {
                 session_id: Some(session_id.clone()),
                 waived,
                 created_at: now,
-                meta_json: None,
+                // The provider's own count, so a cheap answer and an expensive one are
+                // not the same line in the ledger.
+                meta_json: token_meta(response.usage),
             }),
             task_update: None,
         })?;
@@ -832,6 +849,7 @@ impl VoiceEngine {
             now: self.deps.clock.now(),
             outcome: UsageOutcome::Completed,
             task_already_charged: false,
+            tokens: None,
         });
         let now = Utc::now();
         self.deps.store.commit_turn(&Turn {
@@ -863,7 +881,9 @@ impl VoiceEngine {
                 session_id: Some(session_id.clone()),
                 waived,
                 created_at: now,
-                meta_json: None,
+                // The provider's own count, so a cheap answer and an expensive one are
+                // not the same line in the ledger.
+                meta_json: token_meta(response.usage),
             }),
             task_update: None,
         })?;

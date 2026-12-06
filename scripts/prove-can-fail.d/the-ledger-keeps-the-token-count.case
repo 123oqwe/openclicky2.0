@@ -1,0 +1,2 @@
+platform: any
+the-ledger-keeps-the-token-count|python3 scripts/break-one.py crates/core/src/voice.rs "                meta_json: token_meta(response.usage)," "                meta_json: None,"|cargo test -q -p openclicky-core --test e2e_ask the_ledger_keeps
