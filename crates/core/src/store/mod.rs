@@ -752,8 +752,12 @@ impl Store {
         let conn = self.write_guard()?;
         let n = conn
             .execute(
+                // `enabled = 1` is part of the claim, not just of the due-list read:
+                // `routine pause` can land between a tick reading the row and claiming
+                // it, and a claim that ignored the flag would enqueue a routine the user
+                // had just switched off.
                 "UPDATE routines SET next_run_at = ?1, run_count = ?2
-                   WHERE id = ?3 AND next_run_at IS ?4",
+                   WHERE id = ?3 AND next_run_at IS ?4 AND enabled = 1",
                 params![
                     next_run_at.to_rfc3339(),
                     run_count,
