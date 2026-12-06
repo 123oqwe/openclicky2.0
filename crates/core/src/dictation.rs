@@ -388,6 +388,7 @@ impl DictationEngine {
                 now: Utc::now(),
                 outcome: crate::usage::UsageOutcome::Completed,
                 task_already_charged: false,
+                tokens: None,
             })?;
             return Ok(DictationResult {
                 final_text,
@@ -429,6 +430,7 @@ impl DictationEngine {
             now: Utc::now(),
             outcome: crate::usage::UsageOutcome::Completed,
             task_already_charged: false,
+            tokens: None,
         })?;
 
         Ok(DictationResult {

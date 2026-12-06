@@ -224,6 +224,36 @@ fn a_directory_is_not_evidence() {
 }
 
 #[test]
+fn a_step_records_the_tokens_the_provider_reported() {
+    // The agent path parsed a token count and dropped it, so a step that read a big file
+    // and one that answered from memory were the same line in the ledger.
+    let c = script(vec![ScriptedChat::priced("done", 900, 120)]);
+    let task = c.runner.create("做点什么").unwrap();
+    c.runner.step(&task.id).unwrap();
+
+    let rows = c
+        .store
+        .usage_between(
+            chrono::Utc::now() - chrono::Duration::hours(1),
+            chrono::Utc::now() + chrono::Duration::hours(1),
+        )
+        .unwrap();
+    let step = rows
+        .iter()
+        .find(|r| r.kind == "agent_step")
+        .expect("a step row");
+    let meta = step.meta_json.as_deref().unwrap_or("{}");
+    assert!(
+        meta.contains("\"input_tokens\":900"),
+        "prompt tokens: {meta}"
+    );
+    assert!(
+        meta.contains("\"output_tokens\":120"),
+        "completion tokens: {meta}"
+    );
+}
+
+#[test]
 fn destructive_tool_waits_for_approval_and_denial_prevents_execution() {
     let c = script(vec![
         tool_call("fs_write", json!({"path":"a.txt","content":"x"})),

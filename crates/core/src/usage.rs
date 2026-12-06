@@ -60,6 +60,9 @@ pub enum UsageOutcome {
 #[derive(Debug, Clone)]
 pub struct MeterInput {
     pub kind: UsageKind,
+    /// What the provider said the call cost, when it said anything. Recorded on the row
+    /// so a cheap answer and an expensive one stop looking identical.
+    pub tokens: Option<(u32, u32)>,
     pub task_id: Option<String>,
     pub session_id: Option<String>,
     pub started_at: DateTime<Utc>,
@@ -79,6 +82,7 @@ impl MeterInput {
             now,
             outcome: UsageOutcome::Completed,
             task_already_charged: false,
+            tokens: None,
         }
     }
 }
@@ -190,7 +194,7 @@ impl UsageMeter {
             session_id: input.session_id.clone(),
             waived,
             created_at: input.now,
-            meta_json: None,
+            meta_json: token_meta(input.tokens),
         };
         self.store.insert_usage(&row)?;
         Ok(units)
@@ -217,6 +221,7 @@ impl UsageMeter {
             now,
             outcome: UsageOutcome::Cancelled,
             task_already_charged: false,
+            tokens: None,
         };
         let (units, waived) = self.quote(&input);
         store.insert_usage(&UsageRow {
@@ -329,6 +334,19 @@ fn grant_is_today(row: &UsageRow, today: &str) -> bool {
                 .map(str::to_string)
         })
         .is_some_and(|date| date == today)
+}
+
+/// `{"input_tokens": n, "output_tokens": m}`, or nothing when the provider reported none:
+/// a zero object would claim the call was free.
+fn token_meta(tokens: Option<(u32, u32)>) -> Option<String> {
+    let (input, output) = tokens?;
+    if input == 0 && output == 0 {
+        return None;
+    }
+    let mut meta = serde_json::Map::new();
+    meta.insert("input_tokens".into(), input.into());
+    meta.insert("output_tokens".into(), output.into());
+    Some(serde_json::Value::Object(meta).to_string())
 }
 
 /// The ledger kind a temporary raise is written under.
@@ -465,6 +483,7 @@ mod tests {
             now,
             outcome,
             task_already_charged: false,
+            tokens: None,
         })
     }
 
@@ -511,6 +530,7 @@ mod tests {
             now: clock.now(),
             outcome: UsageOutcome::Completed,
             task_already_charged: false,
+            tokens: None,
         };
         assert_eq!(m.meter(&input).unwrap(), 0.0);
         let rows = store
@@ -537,6 +557,7 @@ mod tests {
             now: clock.now(),
             outcome: UsageOutcome::Completed,
             task_already_charged: true,
+            tokens: None,
         };
         assert!(m.meter(&input).unwrap() > 0.0);
     }
@@ -554,6 +575,7 @@ mod tests {
             now: clock.now(),
             outcome: UsageOutcome::Completed,
             task_already_charged: true,
+            tokens: None,
         };
         assert_eq!(m.meter(&input).unwrap(), 0.0);
     }

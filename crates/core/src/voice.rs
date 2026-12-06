@@ -562,6 +562,7 @@ impl VoiceEngine {
             now: self.deps.clock.now(),
             outcome: UsageOutcome::Completed,
             task_already_charged: false,
+            tokens: None,
         });
 
         let now = Utc::now();
@@ -846,6 +847,7 @@ impl VoiceEngine {
             now: self.deps.clock.now(),
             outcome: UsageOutcome::Completed,
             task_already_charged: false,
+            tokens: None,
         });
         let now = Utc::now();
         self.deps.store.commit_turn(&Turn {
