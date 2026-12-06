@@ -71,7 +71,13 @@ enum ModelAction {
     /// Fetch the list and mark the one in use.
     List,
     /// Write this model into config.toml as the chat model.
-    Use { name: String },
+    Use {
+        name: String,
+        /// Point the provider here instead of the default. Any OpenAI-compatible
+        /// endpoint works: LiteLLM, OpenRouter, vLLM, LM Studio, or a local stub.
+        #[arg(long)]
+        base_url: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -448,7 +454,7 @@ fn main() -> anyhow::Result<()> {
                         Err(e) => println!("could not reach the provider: {e}"),
                     }
                 }
-                ModelAction::Use { name } => {
+                ModelAction::Use { name, base_url } => {
                     let name = name.trim().to_string();
                     // `validate` only knows the field is non-empty, so a typo would be
                     // written down and surface as a failed request later. When the
@@ -471,6 +477,9 @@ fn main() -> anyhow::Result<()> {
                     }
                     let mut config = app.config.clone();
                     config.provider.chat_model = name.clone();
+                    if let Some(url) = base_url {
+                        config.provider.base_url = url;
+                    }
                     let issues = config.validate();
                     if !issues.is_empty() {
                         for issue in &issues {
