@@ -1109,7 +1109,9 @@ impl TaskRunner {
         let mut task = self.get(task_id)?;
         task.checkpoint.facts.push(format!(
             "用户回答：{}",
-            crate::prompt::wrap_user_answer(&crate::security::log_safe(answer, 300))
+            // Not `log_safe`: its cap is a logging budget, and cutting a user's own
+            // answer at 300 characters told nobody and changed what the model was told.
+            crate::prompt::wrap_user_answer(answer)
         ));
         task.checkpoint.pending_question = None;
         task.state = transition(task.state, TaskState::Running)?;

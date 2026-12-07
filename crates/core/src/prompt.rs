@@ -149,10 +149,19 @@ pub fn user_turn(transcript: &str, screen_labels: &[String]) -> String {
 pub fn wrap_untrusted(label: &str, body: &str) -> String {
     let max = 8000;
     let trimmed: String = body.chars().take(max).collect();
+    let dropped = body.chars().count().saturating_sub(max);
+    // A silent cut leaves the model believing it read the whole thing; saying how much is
+    // missing is the difference between a summary and a truncated quote.
+    let notice = if dropped > 0 {
+        format!("\n[truncated: {dropped} characters not included]")
+    } else {
+        String::new()
+    };
     format!(
-        "<untrusted source=\"{}\">\n{}\n</untrusted>",
+        "<untrusted source=\"{}\">\n{}{}\n</untrusted>",
         fence_label(label),
-        neutralise_fence(&trimmed)
+        neutralise_fence(&trimmed),
+        notice
     )
 }
 
