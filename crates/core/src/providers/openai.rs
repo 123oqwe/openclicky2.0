@@ -33,6 +33,14 @@ fn is_reasoning_model(model: &str) -> bool {
     })
 }
 
+const USAGE_FIELD: &str = "usage";
+
+/// The usage object, or nothing when the field is absent or null. A streamed response
+/// carries `usage: null` until its last chunk, and an interrupted one never gets there.
+fn usage_of(v: &serde_json::Value) -> Option<&serde_json::Value> {
+    v.get(USAGE_FIELD).filter(|u| u.is_object())
+}
+
 pub struct OpenAi {
     http: Arc<dyn HttpTransport>,
     config: Config,
@@ -172,7 +180,7 @@ impl ChatProvider for OpenAi {
             }
             // Stream chunks carry `usage: null` until the final one, and an interrupted
             // stream never sends it: a null must not count as a report.
-            if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+            if let Some(u) = usage_of(&v) {
                 usage.reported = true;
                 usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(0) as u32;
                 usage.output_tokens = u["completion_tokens"].as_u64().unwrap_or(0) as u32;
