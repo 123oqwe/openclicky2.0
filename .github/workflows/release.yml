@@ -76,6 +76,12 @@ jobs:
         run: |
           set -o pipefail
           cargo build --release -p openclicky-cli 2>&1 | tee /tmp/build.log
+      # A tag decided the tests were green by trusting the pull request that merged
+      # once. This is the cheapest place to ask again: the workspace is already
+      # compiled here, so the cost is running them, not building them.
+      - name: The tests are green at the tag, not just at the merge
+        shell: bash
+        run: cargo test --workspace
       # The build failed twice inside this container and the log kept only
       # "failed to run custom build command" with an empty stderr. This prints the
       # facts the failure was about, so the next run answers instead of guessing.
