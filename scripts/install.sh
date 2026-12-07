@@ -259,9 +259,15 @@ install_desktop() {
         # flag: the first launch then says "damaged and can't be opened" and the only
         # way past it is a System Settings trip the user has to discover. Clearing the
         # attribute is what the user would do by hand.
+        # `-d`, not `-cr`: the recursive form removes every extended attribute, which
+        # would undo the resource forks `ditto` just preserved. And the result is
+        # checked, because "said it cleared" and "it is clear" are different claims.
         if xattr -p com.apple.quarantine "$mac_app" >/dev/null 2>&1; then
-            xattr -cr "$mac_app" 2>/dev/null || true
-            say "  cleared the download quarantine flag (the bundle is ad-hoc signed, not notarized)"
+            if xattr -dr com.apple.quarantine "$mac_app" 2>/dev/null; then
+                say "  cleared the download quarantine flag (the bundle is ad-hoc signed, not notarized)"
+            else
+                say "  could not clear the download quarantine flag; if macOS refuses the app, run: xattr -dr com.apple.quarantine \"$mac_app\""
+            fi
         fi
         say "installed the desktop app at ${mac_app}"
     else

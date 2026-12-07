@@ -22,7 +22,7 @@ xattr -p com.apple.quarantine "$app" >/dev/null 2>&1 || {
 }
 
 # The same two lines the installer runs, against this stand-in.
-sh -c 'if xattr -p com.apple.quarantine "$1" >/dev/null 2>&1; then xattr -cr "$1"; fi' _ "$app"
+sh -c 'if xattr -p com.apple.quarantine "$1" >/dev/null 2>&1; then xattr -dr com.apple.quarantine "$1"; fi' _ "$app"
 
 if xattr -p com.apple.quarantine "$app" >/dev/null 2>&1; then
     echo "VIOLATION: a quarantine flag survives the clear, so a downloaded app would still be refused"
