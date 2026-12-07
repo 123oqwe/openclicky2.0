@@ -1,0 +1,2 @@
+platform: any
+silence-is-not-a-count|python3 scripts/break-one.py crates/core/src/voice.rs "    if !usage.reported {" "    if false {"|cargo test -q -p openclicky-core --test e2e_ask a_provider_that_says_nothing

@@ -89,7 +89,9 @@ fn stop_live(slot: &std::sync::Mutex<Option<std::sync::Arc<dyn crate::ports::Spe
 /// What the provider said the turn cost, as the ledger records it. Zero tokens means the
 /// provider reported none, and an empty object would claim otherwise.
 fn token_meta(usage: crate::ports::Spend) -> Option<String> {
-    if usage.input_tokens == 0 && usage.output_tokens == 0 {
+    // A provider that sent no usage leaves `reported` false, and a reported zero is a
+    // real answer: the ledger keeps both apart instead of writing 0/0 for silence.
+    if !usage.reported {
         return None;
     }
     let mut meta = serde_json::Map::new();
