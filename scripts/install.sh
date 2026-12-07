@@ -180,10 +180,12 @@ install_cli() {
             *libasound.so.2*)         pkg="libasound2" ;;
         esac
         rm -f /tmp/cli-loader.err
-        if [ -n "$pkg" ]; then
-            die "the downloaded binary does not run on this system, so nothing was installed. The line above is what it said. Install ${pkg} (sudo apt-get install ${pkg}) and run this again."
-        fi
-        die "the downloaded binary does not run on this system, so nothing was installed. The line above is what it said."
+        # One `die`, with the advice appended when there is any: two of them meant the
+        # mutation case that disables the first still left the second in force, so the
+        # guard reported "still green after the break".
+        local advice=""
+        [ -n "$pkg" ] && advice=" Install ${pkg} (apt-get install ${pkg}) and run this again."
+        die "the downloaded binary does not run on this system, so nothing was installed. The line above is what it said.${advice}"
     fi
     say "installed ${version}"
     say "  at ${PREFIX}/openclicky"
