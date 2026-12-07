@@ -422,6 +422,22 @@ fn a_model_that_only_starts_with_the_family_is_not_reasoning() {
 }
 
 #[test]
+fn a_stream_that_ends_before_its_usage_chunk_reports_nothing() {
+    // OpenAI sends `usage: null` on every chunk until the last one. An interrupted stream
+    // therefore ends holding a null, and counting that as "reported zero" would write a row
+    // claiming the call was measured and free.
+    let http = FakeHttp::sse(vec![
+        r#"data: {"choices":[{"delta":{"content":"half"}}],"usage":null}"#,
+        "data: [DONE]",
+    ]);
+    let p = openai::OpenAi::new(http, cfg(ProviderKind::Openai), key());
+    let resp = p
+        .complete_stream(&ChatRequest::simple("m", "s", "u"), &mut |_| {}, &|| false)
+        .unwrap();
+    assert!(!resp.usage.reported, "a null usage is not a report");
+}
+
+#[test]
 fn a_stream_that_is_stopped_returns_cancelled_and_reads_no_further() {
     // Without this, `stop` is a parameter nobody proves anything about: the voice
     // test cannot see the transport, and the loop would keep reading to [DONE].

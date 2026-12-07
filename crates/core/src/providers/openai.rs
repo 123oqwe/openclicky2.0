@@ -170,7 +170,9 @@ impl ChatProvider for OpenAi {
                 text.push_str(d);
                 on_delta(d);
             }
-            if let Some(u) = v.get("usage") {
+            // Stream chunks carry `usage: null` until the final one, and an interrupted
+            // stream never sends it: a null must not count as a report.
+            if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
                 usage.reported = true;
                 usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(0) as u32;
                 usage.output_tokens = u["completion_tokens"].as_u64().unwrap_or(0) as u32;
@@ -255,7 +257,7 @@ pub fn parse_chat(body: &str) -> Result<ChatResponse> {
         text,
         tool_calls,
         usage: Spend {
-            reported: v.get("usage").is_some(),
+            reported: v["usage"].is_object(),
             input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32,
             output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32,
         },

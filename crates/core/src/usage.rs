@@ -423,10 +423,14 @@ pub fn day_bounds(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
     // Next local midnight, not start plus a day: on the autumn transition the local day is
     // 25 hours long, and a fixed interval drops its last hour from the budget and the count.
     let next = local.date_naive() + chrono::Days::new(1);
-    let end_local = Local
-        .with_ymd_and_hms(next.year(), next.month(), next.day(), 0, 0, 0)
-        .single()
-        .unwrap_or(start_local + chrono::Duration::days(1));
+    let end_local = match Local.with_ymd_and_hms(next.year(), next.month(), next.day(), 0, 0, 0) {
+        chrono::LocalResult::Single(t) => t,
+        // The repeated hour: the day ends at its first midnight.
+        chrono::LocalResult::Ambiguous(earliest, _) => earliest,
+        // A midnight that does not exist (a spring-forward gap): the local day is one
+        // hour shorter than a fixed 24, and using 24 would spill into the next one.
+        chrono::LocalResult::None => start_local + chrono::Duration::hours(23),
+    };
     (
         start,
         end_local.with_timezone(&Utc) - chrono::Duration::milliseconds(1),

@@ -216,7 +216,7 @@ pub fn parse_messages(body: &str) -> Result<ChatResponse> {
         text,
         tool_calls,
         usage: Spend {
-            reported: v.get("usage").is_some(),
+            reported: v["usage"].is_object(),
             input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0) as u32,
             output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32,
         },
