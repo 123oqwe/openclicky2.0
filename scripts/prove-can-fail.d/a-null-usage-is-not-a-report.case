@@ -1,2 +1,2 @@
 platform: any
-a-null-usage-is-not-a-report|python3 scripts/break-one.py crates/core/src/providers/openai.rs '    v.get(USAGE_FIELD).filter(|u| u.is_object())' '    v.get(USAGE_FIELD)'|cargo test -q -p openclicky-core --test providers a_stream_that_ends_before
+a-null-usage-is-not-a-report|python3 scripts/break-one.py crates/core/src/providers/openai.rs "            if let Some(u) = usage_of(&v) {" "            if let Some(u) = v.get(USAGE_FIELD) {"|cargo test -q -p openclicky-core --test providers a_stream_that_ends_before
