@@ -204,7 +204,7 @@ bash scripts/check-invariants.sh  rules: 16, invariants: OK
 | 主张 | 由谁证明 | 结论 |
 |---|---|---|
 | 缺库时安装器拒绝，并说出缺哪个包 | `install-smoke`（`ubuntu:24.04` 容器，本地起 http 服务） | 通过；断言的是「拒绝 + 转述 loader 报错」。裸容器没有桌面库是刻意的 |
-| 库都在时能一次装成功 | 无 | **未被 CI 证明**。同一个 job 里的容器刻意让安装失败，它不覆盖成功那一支 |
+| 库都在时能一次装成功 | 发布产物 + `debian:12 --platform linux/amd64` 容器（2026-12-06 手工） | **通过**：`apt-get install ./OpenClicky_2.2.0_amd64.deb` 返回 0，`Setting up open-clicky (2.2.0)`，`/usr/bin/openclicky-desktop` 就位。CI 里那个容器仍然刻意让安装失败，所以这一支要靠这次手工记录 |
 | key 在 Linux 上跨进程存活 | `keystore-restart`（两个进程，同一个数据目录） | 通过；单测做不到这件事——同进程内内存里的 map 还热着 |
 | Linux 产物不要求高于 2.36 的 GLIBC | 构建在 `buildpack-deps:bookworm-scm` 里做，构建时断言最高 GLIBC 符号 ≤ 2.36 | 通过。**它断言的是符号版本上限，不是「在 Debian 12 上启动过」**；`.deb` 与 `.AppImage` 不在覆盖范围内，见 8.3 |
 | 三个平台的 clippy / test | `rust-{macos,ubuntu,windows}-latest` | 通过 |
