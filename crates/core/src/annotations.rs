@@ -198,20 +198,6 @@ fn parse_shape(name: &str, args: &str) -> Option<Shape> {
     }
 }
 
-fn shape_bounds_px(shape: &Shape) -> (f64, f64) {
-    match shape {
-        Shape::Circle { cx, cy, r } => (cx + r, cy + r),
-        Shape::Rect { x, y, w, h } => (x + w, y + h),
-        Shape::Arrow { x1, y1, x2, y2 } | Shape::Line { x1, y1, x2, y2 } => {
-            (x1.max(*x2), y1.max(*y2))
-        }
-        Shape::Poly { points } => points
-            .iter()
-            .fold((0.0, 0.0), |acc, p| (acc.0.max(p.0), acc.1.max(p.1))),
-        Shape::Text { x, y, .. } => (*x, *y),
-    }
-}
-
 /// Split a raw model reply into speakable text and annotation tags.
 pub fn parse_reply(raw: &str, displays: &[DisplayInfo], cursor_display: usize) -> ParsedReply {
     let mut out = ParsedReply::default();
