@@ -48,13 +48,6 @@ pub struct Annotation {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct StepSpec {
-    pub n: u8,
-    pub label: String,
-    pub target: Rect,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct DroppedTag {
     pub raw: String,
     pub reason: String,
@@ -64,7 +57,6 @@ pub struct DroppedTag {
 pub struct ParsedReply {
     pub plain_text: String,
     pub annotations: Vec<Annotation>,
-    pub steps: Vec<StepSpec>,
     pub dropped: Vec<DroppedTag>,
     pub points_to_none: bool,
 }
@@ -206,20 +198,6 @@ fn parse_shape(name: &str, args: &str) -> Option<Shape> {
     }
 }
 
-fn shape_bounds_px(shape: &Shape) -> (f64, f64) {
-    match shape {
-        Shape::Circle { cx, cy, r } => (cx + r, cy + r),
-        Shape::Rect { x, y, w, h } => (x + w, y + h),
-        Shape::Arrow { x1, y1, x2, y2 } | Shape::Line { x1, y1, x2, y2 } => {
-            (x1.max(*x2), y1.max(*y2))
-        }
-        Shape::Poly { points } => points
-            .iter()
-            .fold((0.0, 0.0), |acc, p| (acc.0.max(p.0), acc.1.max(p.1))),
-        Shape::Text { x, y, .. } => (*x, *y),
-    }
-}
-
 /// Split a raw model reply into speakable text and annotation tags.
 pub fn parse_reply(raw: &str, displays: &[DisplayInfo], cursor_display: usize) -> ParsedReply {
     let mut out = ParsedReply::default();
@@ -248,13 +226,17 @@ pub fn parse_reply(raw: &str, displays: &[DisplayInfo], cursor_display: usize) -
                 out.points_to_none = true;
             }
             TagResult::Point(Some(ann)) => {
-                if out.annotations.len() < MAX_ANNOTATIONS {
+                // Steps had their own cap of fifteen; routing them through the shared list
+                // raised it to `MAX_ANNOTATIONS`, which is a rendering budget, not a
+                // teaching one.
+                let steps = out
+                    .annotations
+                    .iter()
+                    .filter(|a| matches!(a.kind, AnnotationKind::Step { .. }))
+                    .count();
+                let over_steps = matches!(ann.kind, AnnotationKind::Step { .. }) && steps >= 15;
+                if out.annotations.len() < MAX_ANNOTATIONS && !over_steps {
                     out.annotations.push(ann);
-                }
-            }
-            TagResult::Step(step) => {
-                if out.steps.len() < 15 {
-                    out.steps.push(step);
                 }
             }
             TagResult::Unknown => plain.push_str(consumed),
@@ -273,7 +255,6 @@ pub fn parse_reply(raw: &str, displays: &[DisplayInfo], cursor_display: usize) -
 
 enum TagResult {
     Point(Option<Annotation>),
-    Step(StepSpec),
     Unknown,
     Invalid(String),
 }
@@ -367,33 +348,21 @@ fn parse_tag(tag: &str, displays: &[DisplayInfo], cursor: usize) -> TagResult {
             return TagResult::Invalid("unknown step shape".into());
         };
         let (screen, _) = resolve_screen(None, displays, cursor);
-        if let Some(d) = displays.get(screen) {
-            let (mx, my) = shape_bounds_px(&shape);
-            let origin = match &shape {
-                Shape::Rect { x, y, .. } => (*x, *y),
-                Shape::Circle { cx, cy, r } => (cx - r, cy - r),
-                _ => (0.0, 0.0),
-            };
-            let shrink = picture_shrink(d);
-            let tl = to_global(
-                d,
-                clamp_px(origin.0, d.width_px() as f64 * shrink),
-                clamp_px(origin.1, d.height_px() as f64 * shrink),
-            );
-            let br = to_global(
-                d,
-                clamp_px(mx, d.width_px() as f64 * shrink),
-                clamp_px(my, d.height_px() as f64 * shrink),
-            );
-            let target = Rect::new(
-                tl.x,
-                tl.y,
-                (br.x - tl.x).abs().max(4.0),
-                (br.y - tl.y).abs().max(4.0),
-            );
-            return TagResult::Step(StepSpec { n, label, target });
-        }
-        return TagResult::Invalid("no display".into());
+        let Some(display) = displays.get(screen) else {
+            return TagResult::Invalid("no display".into());
+        };
+        // Clamp to the picture before anything is drawn: the target rect used to be
+        // clamped and the shape was not, so a step with a coordinate outside the image
+        // drew off-screen.
+        let shape = clamp_shape_to_picture(shape, display);
+        // A step is an annotation: the renderer already knows how to draw one with a
+        // label and a target, and a second list nothing reads is how STEP tags ended up
+        // parsed and never drawn.
+        return TagResult::Point(Some(Annotation {
+            screen,
+            kind: AnnotationKind::Step { n, label, shape },
+            global: None,
+        }));
     }
 
     TagResult::Unknown
@@ -539,7 +508,7 @@ pub fn plan_from(
     displays: &[DisplayInfo],
     plan_id: &str,
 ) -> Option<PointerPlan> {
-    if parsed.annotations.is_empty() && parsed.steps.is_empty() {
+    if parsed.annotations.is_empty() {
         return None;
     }
     let mut seed = Lcg::new(hash_seed(plan_id));
@@ -622,6 +591,44 @@ fn shape_focus(shape: &Shape, d: &DisplayInfo) -> Point {
             to_global(d, p.0, p.1)
         }
         Shape::Text { x, y, .. } => to_global(d, *x, *y),
+    }
+}
+
+/// Keep a shape's coordinates inside the picture the model was shown.
+fn clamp_shape_to_picture(shape: Shape, d: &DisplayInfo) -> Shape {
+    let shrink = picture_shrink(d);
+    let max_x = d.width_px() as f64 * shrink;
+    let max_y = d.height_px() as f64 * shrink;
+    let cx = |v: f64| clamp_px(v, max_x);
+    let cy = |v: f64| clamp_px(v, max_y);
+    match shape {
+        Shape::Rect { x, y, w, h } => Shape::Rect {
+            x: cx(x),
+            y: cy(y),
+            w: clamp_px(w, max_x),
+            h: clamp_px(h, max_y),
+        },
+        Shape::Circle { cx: x, cy: y, r } => Shape::Circle {
+            cx: cx(x),
+            cy: cy(y),
+            r,
+        },
+        Shape::Arrow { x1, y1, x2, y2 } => Shape::Arrow {
+            x1: cx(x1),
+            y1: cy(y1),
+            x2: cx(x2),
+            y2: cy(y2),
+        },
+        Shape::Line { x1, y1, x2, y2 } => Shape::Line {
+            x1: cx(x1),
+            y1: cy(y1),
+            x2: cx(x2),
+            y2: cy(y2),
+        },
+        Shape::Poly { points } => Shape::Poly {
+            points: points.into_iter().map(|(x, y)| (cx(x), cy(y))).collect(),
+        },
+        other => other,
     }
 }
 
@@ -873,16 +880,67 @@ mod tests {
     }
 
     #[test]
-    fn parses_step_with_target_rect() {
+    fn a_step_reaches_the_plan_with_its_label_and_target() {
+        // STEP tags were parsed into a list nothing rendered: the user asked "how do I",
+        // the model answered with five steps, and the screen stayed empty.
         let d = displays();
         let p = parse_reply("first [STEP:1:open menu:rect(100,200,80,40)]", &d, 0);
-        assert_eq!(p.steps.len(), 1);
-        let s = &p.steps[0];
-        assert_eq!(s.n, 1);
-        assert_eq!(s.label, "open menu");
-        // 2880x1800 -> 1280x800 (shrink .4444) at scale 2 => *1.125
-        assert!((s.target.x - 112.5).abs() < 0.6, "x {}", s.target.x);
-        assert!((s.target.w - 90.0).abs() < 0.6, "w {}", s.target.w);
+        assert_eq!(p.annotations.len(), 1, "a step is an annotation");
+        match &p.annotations[0].kind {
+            AnnotationKind::Step { n, label, .. } => {
+                assert_eq!(*n, 1);
+                assert_eq!(label, "open menu");
+            }
+            other => panic!("expected a step, got {other:?}"),
+        }
+
+        let plan = plan_from(&p, &d, "t").expect("a plan is produced for a step");
+        let item = &plan.items[0];
+        assert_eq!(item.label.as_deref(), Some("open menu"));
+        // The target is the centre of the rect, in logical points: 2880x1800 -> 1280x800
+        // (shrink .4444) at scale 2 gives 1.125 per picture pixel, and the rect centre is
+        // (140, 220) in picture pixels.
+        let target = item.target.expect("the step carries its target");
+        assert!((target.x - 157.5).abs() < 0.6, "x {}", target.x);
+        assert!((target.y - 247.5).abs() < 0.6, "y {}", target.y);
+        assert!(!item.strokes.is_empty(), "and it draws something");
+    }
+
+    #[test]
+    fn a_step_stays_inside_the_picture() {
+        // The target rect used to be clamped; the shape never was, so a coordinate the
+        // model invented outside the image drew somewhere off the display.
+        let d = displays();
+        let p = parse_reply("[STEP:1:far away:rect(99999,99999,80,40)]", &d, 0);
+        match &p.annotations[0].kind {
+            AnnotationKind::Step { shape, .. } => match shape {
+                Shape::Rect { x, y, .. } => {
+                    let max_x = d[0].width_px() as f64 * picture_shrink(&d[0]);
+                    let max_y = d[0].height_px() as f64 * picture_shrink(&d[0]);
+                    assert!(*x <= max_x + 0.001, "x {x} beyond {max_x}");
+                    assert!(*y <= max_y + 0.001, "y {y} beyond {max_y}");
+                }
+                other => panic!("expected a rect, got {other:?}"),
+            },
+            other => panic!("expected a step, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_reply_carries_fifteen_steps_at_most() {
+        // The shared annotation list allows more, and it is a rendering budget rather than
+        // a teaching one: twelve steps in a row teach nothing.
+        let d = displays();
+        let tags: String = (1..=20)
+            .map(|i| format!("[STEP:{i}:step {i}:rect({},{},40,20)]", i * 10, i * 10))
+            .collect();
+        let p = parse_reply(&tags, &d, 0);
+        let steps = p
+            .annotations
+            .iter()
+            .filter(|a| matches!(a.kind, AnnotationKind::Step { .. }))
+            .count();
+        assert_eq!(steps, 15, "the step ceiling is fifteen");
     }
 
     #[test]
