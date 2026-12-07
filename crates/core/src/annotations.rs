@@ -226,7 +226,16 @@ pub fn parse_reply(raw: &str, displays: &[DisplayInfo], cursor_display: usize) -
                 out.points_to_none = true;
             }
             TagResult::Point(Some(ann)) => {
-                if out.annotations.len() < MAX_ANNOTATIONS {
+                // Steps had their own cap of fifteen; routing them through the shared list
+                // raised it to `MAX_ANNOTATIONS`, which is a rendering budget, not a
+                // teaching one.
+                let steps = out
+                    .annotations
+                    .iter()
+                    .filter(|a| matches!(a.kind, AnnotationKind::Step { .. }))
+                    .count();
+                let over_steps = matches!(ann.kind, AnnotationKind::Step { .. }) && steps >= 15;
+                if out.annotations.len() < MAX_ANNOTATIONS && !over_steps {
                     out.annotations.push(ann);
                 }
             }
@@ -339,9 +348,13 @@ fn parse_tag(tag: &str, displays: &[DisplayInfo], cursor: usize) -> TagResult {
             return TagResult::Invalid("unknown step shape".into());
         };
         let (screen, _) = resolve_screen(None, displays, cursor);
-        if displays.get(screen).is_none() {
+        let Some(display) = displays.get(screen) else {
             return TagResult::Invalid("no display".into());
-        }
+        };
+        // Clamp to the picture before anything is drawn: the target rect used to be
+        // clamped and the shape was not, so a step with a coordinate outside the image
+        // drew off-screen.
+        let shape = clamp_shape_to_picture(shape, display);
         // A step is an annotation: the renderer already knows how to draw one with a
         // label and a target, and a second list nothing reads is how STEP tags ended up
         // parsed and never drawn.
@@ -578,6 +591,44 @@ fn shape_focus(shape: &Shape, d: &DisplayInfo) -> Point {
             to_global(d, p.0, p.1)
         }
         Shape::Text { x, y, .. } => to_global(d, *x, *y),
+    }
+}
+
+/// Keep a shape's coordinates inside the picture the model was shown.
+fn clamp_shape_to_picture(shape: Shape, d: &DisplayInfo) -> Shape {
+    let shrink = picture_shrink(d);
+    let max_x = d.width_px() as f64 * shrink;
+    let max_y = d.height_px() as f64 * shrink;
+    let cx = |v: f64| clamp_px(v, max_x);
+    let cy = |v: f64| clamp_px(v, max_y);
+    match shape {
+        Shape::Rect { x, y, w, h } => Shape::Rect {
+            x: cx(x),
+            y: cy(y),
+            w: clamp_px(w, max_x),
+            h: clamp_px(h, max_y),
+        },
+        Shape::Circle { cx: x, cy: y, r } => Shape::Circle {
+            cx: cx(x),
+            cy: cy(y),
+            r,
+        },
+        Shape::Arrow { x1, y1, x2, y2 } => Shape::Arrow {
+            x1: cx(x1),
+            y1: cy(y1),
+            x2: cx(x2),
+            y2: cy(y2),
+        },
+        Shape::Line { x1, y1, x2, y2 } => Shape::Line {
+            x1: cx(x1),
+            y1: cy(y1),
+            x2: cx(x2),
+            y2: cy(y2),
+        },
+        Shape::Poly { points } => Shape::Poly {
+            points: points.into_iter().map(|(x, y)| (cx(x), cy(y))).collect(),
+        },
+        other => other,
     }
 }
 
@@ -853,6 +904,43 @@ mod tests {
         assert!((target.x - 157.5).abs() < 0.6, "x {}", target.x);
         assert!((target.y - 247.5).abs() < 0.6, "y {}", target.y);
         assert!(!item.strokes.is_empty(), "and it draws something");
+    }
+
+    #[test]
+    fn a_step_stays_inside_the_picture() {
+        // The target rect used to be clamped; the shape never was, so a coordinate the
+        // model invented outside the image drew somewhere off the display.
+        let d = displays();
+        let p = parse_reply("[STEP:1:far away:rect(99999,99999,80,40)]", &d, 0);
+        match &p.annotations[0].kind {
+            AnnotationKind::Step { shape, .. } => match shape {
+                Shape::Rect { x, y, .. } => {
+                    let max_x = d[0].width_px() as f64 * picture_shrink(&d[0]);
+                    let max_y = d[0].height_px() as f64 * picture_shrink(&d[0]);
+                    assert!(*x <= max_x + 0.001, "x {x} beyond {max_x}");
+                    assert!(*y <= max_y + 0.001, "y {y} beyond {max_y}");
+                }
+                other => panic!("expected a rect, got {other:?}"),
+            },
+            other => panic!("expected a step, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_reply_carries_fifteen_steps_at_most() {
+        // The shared annotation list allows more, and it is a rendering budget rather than
+        // a teaching one: twelve steps in a row teach nothing.
+        let d = displays();
+        let tags: String = (1..=20)
+            .map(|i| format!("[STEP:{i}:step {i}:rect({},{},40,20)]", i * 10, i * 10))
+            .collect();
+        let p = parse_reply(&tags, &d, 0);
+        let steps = p
+            .annotations
+            .iter()
+            .filter(|a| matches!(a.kind, AnnotationKind::Step { .. }))
+            .count();
+        assert_eq!(steps, 15, "the step ceiling is fifteen");
     }
 
     #[test]

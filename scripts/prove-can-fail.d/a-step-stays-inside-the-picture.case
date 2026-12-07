@@ -1,0 +1,2 @@
+platform: any
+a-step-stays-inside-the-picture|python3 scripts/break-one.py crates/core/src/annotations.rs "        let shape = clamp_shape_to_picture(shape, display);" "        let shape = shape;"|cargo test -q -p openclicky-core --lib a_step_stays_inside
