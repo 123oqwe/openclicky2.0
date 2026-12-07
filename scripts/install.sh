@@ -165,6 +165,9 @@ install_cli() {
     if ! version="$(require_runnable "$PREFIX/openclicky" 2>/tmp/cli-loader.err)"; then
         local loader
         loader="$(cat /tmp/cli-loader.err 2>/dev/null)"
+        # Back to the user, unchanged: the loader's own line is the evidence, and
+        # capturing it to read must not swallow it.
+        [ -n "$loader" ] && printf '%s\n' "$loader" >&2
         rm -f "$PREFIX/openclicky"
         # The line above names a soname and never the package that provides it. The
         # desktop path has `check-linux-deps.sh` to translate; the command has no
