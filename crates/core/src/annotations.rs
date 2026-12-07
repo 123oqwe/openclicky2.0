@@ -99,17 +99,24 @@ pub fn to_picture(display: &DisplayInfo, p: Point) -> Point {
     )
 }
 
-pub fn to_global(display: &DisplayInfo, x_picture: f64, y_picture: f64) -> Point {
+/// Picture pixels -> logical points: undo the screen scale and the picture shrink.
+///
+/// A length and a coordinate need the same factor, and the radius used to compute its own
+/// (`r / scale`), which is why a circle came out `1 / picture_shrink` too big — about 2.4x
+/// on a Retina display.
+pub fn to_logical(display: &DisplayInfo, v_picture: f64) -> f64 {
     let scale = if display.scale > 0.0 {
         display.scale
     } else {
         1.0
     };
-    // picture px -> physical px -> logical px
-    let to_logical = |v: f64| v / (scale * picture_shrink(display));
+    v_picture / (scale * picture_shrink(display))
+}
+
+pub fn to_global(display: &DisplayInfo, x_picture: f64, y_picture: f64) -> Point {
     Point::new(
-        display.origin_x + to_logical(x_picture),
-        display.origin_y + to_logical(y_picture),
+        display.origin_x + to_logical(display, x_picture),
+        display.origin_y + to_logical(display, y_picture),
     )
 }
 
@@ -626,7 +633,8 @@ fn shape_to_strokes(
     match shape {
         Shape::Circle { cx, cy, r } => {
             let c = to_global(d, *cx, *cy);
-            let rr = r / d.scale.max(0.01);
+            // The same factor the centre uses: a radius is a length on the same picture.
+            let rr = to_logical(d, *r);
             (
                 vec![Stroke {
                     kind: StrokeKind::Circle,
@@ -745,6 +753,57 @@ mod tests {
                 is_cursor_display: false,
             },
         ]
+    }
+
+    /// Distance of the farthest stroke point from the circle's centre, in logical points.
+    fn drawn_radius(plan: &PointerPlan, d: &DisplayInfo, cx: f64, cy: f64) -> f64 {
+        let c = to_global(d, cx, cy);
+        plan.items[0]
+            .strokes
+            .iter()
+            .flat_map(|s| s.points.iter())
+            .map(|p| ((p.x - c.x).powi(2) + (p.y - c.y).powi(2)).sqrt())
+            .fold(0.0_f64, f64::max)
+    }
+
+    #[test]
+    fn a_circle_and_the_box_around_it_measure_the_same() {
+        // The radius used to divide only by `scale`, while every other shape went through
+        // `to_global`, which divides by `scale * picture_shrink`. A circle therefore came
+        // out 1/picture_shrink too big - 2.4x on this Retina display.
+        let d = displays();
+        let retina = &d[0];
+        assert!(
+            picture_shrink(retina) < 0.6,
+            "the fixture is a shrunken picture"
+        );
+
+        let circle = parse_reply("[DRAW:0:circle(500,500,40)]", &d, 0);
+        let plan = plan_from(&circle, &d, "t").expect("a plan");
+        let drawn = drawn_radius(&plan, retina, 500.0, 500.0);
+
+        // The box that spans the same picture pixels: its width is the circle's diameter.
+        let box_ = parse_reply("[DRAW:0:rect(460,460,80,80)]", &d, 0);
+        // The plan is not needed for the measurement, but building it proves the box
+        // parses the same way the circle does.
+        plan_from(&box_, &d, "t").expect("a plan");
+        let tl = to_global(retina, 460.0, 460.0);
+        let br = to_global(retina, 540.0, 540.0);
+        let diameter = (br.x - tl.x).abs();
+
+        // `arc_points` overshoots a little on purpose, so compare with that headroom and
+        // not with equality.
+        let expected = diameter / 2.0;
+        assert!(
+            (drawn - expected).abs() <= expected * 0.35,
+            "the circle was drawn at {drawn:.1} points, the box says {expected:.1}"
+        );
+        // And the old factor is far outside that: it is the bug this pins.
+        let old = 40.0 / retina.scale;
+        assert!(
+            (drawn - old).abs() > old * 0.5,
+            "the drawn radius still matches the unscaled factor ({old:.1})"
+        );
     }
 
     #[test]
