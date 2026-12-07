@@ -28,9 +28,13 @@ def rust_sources():
 def reference_counts(sources):
     texts = {f: open(f, encoding="utf-8", errors="replace").read() for f in sources}
     rows = []
-    for path in sorted(glob.glob(os.path.join(CORE, "*.rs"))):
+    # Every module, not just the top level: `agent/`, `providers/`, `store/` and
+    # `tools/` were never checked, so a file there could be added and never referenced.
+    # `mod.rs` is skipped because it is the module itself — nothing writes `mod::` —
+    # and an unwired module root shows up through its children.
+    for path in sorted(glob.glob(os.path.join(CORE, "**", "*.rs"), recursive=True)):
         name = os.path.basename(path)[:-3]
-        if name in SKIP:
+        if name in SKIP or name == "mod":
             continue
         hits = 0
         for f, text in texts.items():
