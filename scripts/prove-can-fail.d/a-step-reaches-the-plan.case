@@ -1,0 +1,2 @@
+platform: any
+a-step-reaches-the-plan|python3 scripts/break-one.py crates/core/src/annotations.rs "            kind: AnnotationKind::Step { n, label, shape }," "            kind: AnnotationKind::Draw(shape),"|cargo test -q -p openclicky-core --lib a_step_reaches_the_plan

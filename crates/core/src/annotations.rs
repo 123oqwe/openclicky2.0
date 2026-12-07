@@ -48,13 +48,6 @@ pub struct Annotation {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct StepSpec {
-    pub n: u8,
-    pub label: String,
-    pub target: Rect,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct DroppedTag {
     pub raw: String,
     pub reason: String,
@@ -64,7 +57,6 @@ pub struct DroppedTag {
 pub struct ParsedReply {
     pub plain_text: String,
     pub annotations: Vec<Annotation>,
-    pub steps: Vec<StepSpec>,
     pub dropped: Vec<DroppedTag>,
     pub points_to_none: bool,
 }
@@ -252,11 +244,6 @@ pub fn parse_reply(raw: &str, displays: &[DisplayInfo], cursor_display: usize) -
                     out.annotations.push(ann);
                 }
             }
-            TagResult::Step(step) => {
-                if out.steps.len() < 15 {
-                    out.steps.push(step);
-                }
-            }
             TagResult::Unknown => plain.push_str(consumed),
             TagResult::Invalid(reason) => out.dropped.push(DroppedTag {
                 raw: sanitize_label(tag),
@@ -273,7 +260,6 @@ pub fn parse_reply(raw: &str, displays: &[DisplayInfo], cursor_display: usize) -
 
 enum TagResult {
     Point(Option<Annotation>),
-    Step(StepSpec),
     Unknown,
     Invalid(String),
 }
@@ -367,33 +353,17 @@ fn parse_tag(tag: &str, displays: &[DisplayInfo], cursor: usize) -> TagResult {
             return TagResult::Invalid("unknown step shape".into());
         };
         let (screen, _) = resolve_screen(None, displays, cursor);
-        if let Some(d) = displays.get(screen) {
-            let (mx, my) = shape_bounds_px(&shape);
-            let origin = match &shape {
-                Shape::Rect { x, y, .. } => (*x, *y),
-                Shape::Circle { cx, cy, r } => (cx - r, cy - r),
-                _ => (0.0, 0.0),
-            };
-            let shrink = picture_shrink(d);
-            let tl = to_global(
-                d,
-                clamp_px(origin.0, d.width_px() as f64 * shrink),
-                clamp_px(origin.1, d.height_px() as f64 * shrink),
-            );
-            let br = to_global(
-                d,
-                clamp_px(mx, d.width_px() as f64 * shrink),
-                clamp_px(my, d.height_px() as f64 * shrink),
-            );
-            let target = Rect::new(
-                tl.x,
-                tl.y,
-                (br.x - tl.x).abs().max(4.0),
-                (br.y - tl.y).abs().max(4.0),
-            );
-            return TagResult::Step(StepSpec { n, label, target });
+        if displays.get(screen).is_none() {
+            return TagResult::Invalid("no display".into());
         }
-        return TagResult::Invalid("no display".into());
+        // A step is an annotation: the renderer already knows how to draw one with a
+        // label and a target, and a second list nothing reads is how STEP tags ended up
+        // parsed and never drawn.
+        return TagResult::Point(Some(Annotation {
+            screen,
+            kind: AnnotationKind::Step { n, label, shape },
+            global: None,
+        }));
     }
 
     TagResult::Unknown
@@ -539,7 +509,7 @@ pub fn plan_from(
     displays: &[DisplayInfo],
     plan_id: &str,
 ) -> Option<PointerPlan> {
-    if parsed.annotations.is_empty() && parsed.steps.is_empty() {
+    if parsed.annotations.is_empty() {
         return None;
     }
     let mut seed = Lcg::new(hash_seed(plan_id));
@@ -873,16 +843,30 @@ mod tests {
     }
 
     #[test]
-    fn parses_step_with_target_rect() {
+    fn a_step_reaches_the_plan_with_its_label_and_target() {
+        // STEP tags were parsed into a list nothing rendered: the user asked "how do I",
+        // the model answered with five steps, and the screen stayed empty.
         let d = displays();
         let p = parse_reply("first [STEP:1:open menu:rect(100,200,80,40)]", &d, 0);
-        assert_eq!(p.steps.len(), 1);
-        let s = &p.steps[0];
-        assert_eq!(s.n, 1);
-        assert_eq!(s.label, "open menu");
-        // 2880x1800 -> 1280x800 (shrink .4444) at scale 2 => *1.125
-        assert!((s.target.x - 112.5).abs() < 0.6, "x {}", s.target.x);
-        assert!((s.target.w - 90.0).abs() < 0.6, "w {}", s.target.w);
+        assert_eq!(p.annotations.len(), 1, "a step is an annotation");
+        match &p.annotations[0].kind {
+            AnnotationKind::Step { n, label, .. } => {
+                assert_eq!(*n, 1);
+                assert_eq!(label, "open menu");
+            }
+            other => panic!("expected a step, got {other:?}"),
+        }
+
+        let plan = plan_from(&p, &d, "t").expect("a plan is produced for a step");
+        let item = &plan.items[0];
+        assert_eq!(item.label.as_deref(), Some("open menu"));
+        // The target is the centre of the rect, in logical points: 2880x1800 -> 1280x800
+        // (shrink .4444) at scale 2 gives 1.125 per picture pixel, and the rect centre is
+        // (140, 220) in picture pixels.
+        let target = item.target.expect("the step carries its target");
+        assert!((target.x - 157.5).abs() < 0.6, "x {}", target.x);
+        assert!((target.y - 247.5).abs() < 0.6, "y {}", target.y);
+        assert!(!item.strokes.is_empty(), "and it draws something");
     }
 
     #[test]
