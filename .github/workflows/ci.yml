@@ -153,8 +153,9 @@ jobs:
           # check-new-tests.py compares against docs/.surface-baseline, which a
           # depth-1 clone cannot resolve. This repo is small.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.95.0"
           components: rustfmt, clippy
       - name: System deps (Linux)
         if: runner.os == 'Linux'
@@ -214,7 +215,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
       # The same list every Linux job uses. A narrower one was tried and it cannot
       # build the CLI: openclicky-platform pulls wayland-sys, which needs the dev
       # headers. The flakiness that motivated narrowing was the mirror, not the list.
