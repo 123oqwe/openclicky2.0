@@ -144,10 +144,12 @@ impl ChatProvider for Anthropic {
             // the answer rather than the whole of it.
             if v["type"] == "message_start" {
                 let u = &v["message"]["usage"];
+                usage.reported = true;
                 usage.input_tokens = u["input_tokens"].as_u64().unwrap_or(0) as u32;
                 usage.output_tokens = u["output_tokens"].as_u64().unwrap_or(0) as u32;
             }
             if v["type"] == "message_delta" {
+                usage.reported = true;
                 if let Some(o) = v["usage"]["output_tokens"].as_u64() {
                     usage.output_tokens = o as u32;
                 }
@@ -214,6 +216,7 @@ pub fn parse_messages(body: &str) -> Result<ChatResponse> {
         text,
         tool_calls,
         usage: Spend {
+            reported: v["usage"].is_object(),
             input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0) as u32,
             output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32,
         },
