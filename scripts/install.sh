@@ -162,9 +162,30 @@ install_cli() {
     mv "$tmp/openclicky" "$PREFIX/openclicky"
     chmod +x "$PREFIX/openclicky"
     local version
-    if ! version="$(require_runnable "$PREFIX/openclicky")"; then
+    if ! version="$(require_runnable "$PREFIX/openclicky" 2>/tmp/cli-loader.err)"; then
+        local loader
+        loader="$(cat /tmp/cli-loader.err 2>/dev/null)"
+        # Back to the user, unchanged: the loader's own line is the evidence, and
+        # capturing it to read must not swallow it.
+        [ -n "$loader" ] && printf '%s\n' "$loader" >&2
         rm -f "$PREFIX/openclicky"
-        die "the downloaded binary does not run on this system, so nothing was installed. The line above is what it said."
+        # The line above names a soname and never the package that provides it. The
+        # desktop path has `check-linux-deps.sh` to translate; the command has no
+        # equivalent, so on a machine without them the documented one-liner ends here
+        # with no way forward. Translate the two the command links.
+        local pkg=""
+        case "$loader" in
+            *libwayland-client.so.0*) pkg="libwayland-client0" ;;
+            *libxkbcommon.so.0*)      pkg="libxkbcommon0" ;;
+            *libasound.so.2*)         pkg="libasound2" ;;
+        esac
+        rm -f /tmp/cli-loader.err
+        # One `die`, with the advice appended when there is any: two of them meant the
+        # mutation case that disables the first still left the second in force, so the
+        # guard reported "still green after the break".
+        local advice=""
+        [ -n "$pkg" ] && advice=" Install ${pkg} (apt-get install ${pkg}) and run this again."
+        die "the downloaded binary does not run on this system, so nothing was installed. The line above is what it said.${advice}"
     fi
     say "installed ${version}"
     say "  at ${PREFIX}/openclicky"
