@@ -759,6 +759,14 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
                             app.config.provider.chat_model
                         );
                     }
+                    // Listing models says nothing about whether the chosen one can
+                    // see. A user whose key is DeepSeek finds out by pressing the
+                    // hotkey and watching nothing happen; one tiny image here says so
+                    // first.
+                    println!(
+                        "vision: {}",
+                        vision_probe(p.as_ref(), &app.config.provider.chat_model)
+                    );
                 }
                 Err(e) => println!("models: {} ({})", e.user_message(), e.code()),
             },
@@ -771,6 +779,38 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
 /// The agent, wired the same way for `task` and for the daemon that fires routines.
 /// Two constructions of this would drift, and the second one would drift silently
 /// because nothing runs it in the same breath.
+/// A 16x16 PNG: enough to be an image, small enough to cost nothing.
+/// An 8 by 8 solid PNG, embedded rather than generated. The probe needs an image a
+/// provider will actually decode, and 99 bytes costs nothing to carry.
+const PROBE_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x20, 0x08, 0x02, 0x00, 0x00, 0x00, 0xFC, 0x18, 0xED,
+    0xA3, 0x00, 0x00, 0x00, 0x2A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0xED, 0xCD, 0x41, 0x09, 0x00,
+    0x00, 0x08, 0x04, 0xB0, 0x8B, 0x6D, 0x30, 0x83, 0x19, 0xC1, 0x14, 0x3E, 0x84, 0xC1, 0xFE, 0x4B,
+    0xF5, 0x9C, 0x8A, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x81, 0x40, 0x20, 0xF8, 0x12, 0x2C, 0x2B,
+    0x78, 0x70, 0x79, 0xE5, 0x7D, 0xBD, 0xC3, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+/// Ask the configured model to look at one tiny image. Listing models says nothing
+/// about whether the chosen one can see: a user whose key only does text finds out by
+/// pressing the hotkey and watching nothing happen.
+fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str) -> String {
+    use openclicky_core::ports::ImageInput;
+    let mut req = ChatRequest::simple(model, "You answer with one word.", "ok");
+    req.images.push(ImageInput {
+        screen_index: 0,
+        png: PROBE_PNG.to_vec(),
+        width_px: 8,
+        height_px: 8,
+    });
+    match provider.complete(&req) {
+        Ok(r) if !r.text.trim().is_empty() => "ok, the model accepted an image".to_string(),
+        Ok(_) => "the model accepted an image but answered with nothing".to_string(),
+        Err(e) => format!("refused: {} ({})", e.user_message(), e.code()),
+    }
+}
+
 fn runner_for(app: &App) -> anyhow::Result<TaskRunner> {
     // The task path never transcribes, so building the speech stack here would
     // demand an STT key a local-only or dry-run user does not have.
