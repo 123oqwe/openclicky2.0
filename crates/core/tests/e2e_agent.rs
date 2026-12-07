@@ -105,6 +105,7 @@ fn tool_call(name: &str, args: serde_json::Value) -> ChatResponse {
             arguments: args,
         }],
         usage: Spend {
+            reported: true,
             input_tokens: 10,
             output_tokens: 5,
         },

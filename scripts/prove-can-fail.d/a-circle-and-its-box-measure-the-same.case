@@ -1,0 +1,2 @@
+platform: any
+a-circle-and-its-box-measure-the-same|python3 scripts/break-one.py crates/core/src/annotations.rs "            let rr = to_logical(d, *r);" "            let rr = r / d.scale.max(0.01);"|cargo test -q -p openclicky-core --lib a_circle_and_the_box
