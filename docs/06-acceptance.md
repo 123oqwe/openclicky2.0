@@ -171,7 +171,7 @@
 |---|---|
 | `ask_typed` 不支持“先画再问” | 截图与指画已经在打字通道里（`voice.rs` 走同一个 `CaptureReason::TypedQuestion` 闸门，`annotations::parse_reply` 出坐标）；缺的只是用户先圈一块再打字，那需要按住热键，属于热键通道 |
 | 应用自有命令未走 Tauri ACL | `withGlobalTauri: true` 是无打包步骤（ADR-0014）的前提；关掉它要先给 UI 加模块加载，属于 UI 工程改造 |
-| 多屏覆盖层（U9） | 需要每屏一个窗口，窗口管理要重写 |
+| 多屏覆盖层（U9） | 需要每屏一个窗口，窗口管理要重写；截哪一块屏已经按光标所在屏判断（`capture::mark_cursor_display`），剩下的只是同时覆盖多块 |
 | 单修饰键长按（T2）、macOS 15.1 屏幕探测（T3） | 平台级重写，需真机验证 |
 | `usage_events.task_id` 无外键（D5） | SQLite 加外键要重建表；现有索引已覆盖查询，风险大于收益 |
 | 读写连接分离（D10） | 单进程单写者 + 2s busy_timeout 已覆盖当前负载 |
