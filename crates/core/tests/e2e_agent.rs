@@ -353,8 +353,10 @@ fn a_task_that_never_started_stops_holding_a_slot() {
         "the limit is reached, which is the state the bug wedges"
     );
 
-    // Ten minutes later, nothing was ever started: the queue must not stay full.
-    let later = chrono::Utc::now() + chrono::Duration::minutes(11);
+    // Ten minutes later, nothing was ever started: the queue must not stay full. The
+    // harness clock moves only when a test moves it.
+    c.clock.advance(chrono::Duration::minutes(11));
+    let later = c.clock.now_utc();
     let expired = c.runner.expire_stale_queued(later).unwrap();
     assert_eq!(expired.len(), ids.len(), "every wedged row is released");
     assert!(
@@ -370,11 +372,53 @@ fn a_task_that_never_started_stops_holding_a_slot() {
 }
 
 #[test]
+fn a_sweep_holding_a_stale_epoch_cannot_park_the_row() {
+    // The sweep reads a row and then writes it. The write is conditioned on the epoch and
+    // the state it read, so a runner that took the task in between is not overwritten.
+    let c = script(vec![tool_call("finish", json!({"result": "done"}))]);
+    let task = c.runner.create("do the thing").unwrap();
+    let row = c.store.task(&task.id).unwrap().expect("a row");
+    assert_eq!(row.state, "queued");
+
+    // A sweep that read the row before someone else bumped the epoch.
+    let parked = c
+        .store
+        .park_queued(
+            &task.id,
+            row.epoch + 5,
+            "never_started",
+            "stale",
+            c.clock.now_utc(),
+        )
+        .unwrap();
+    assert!(!parked, "a stale epoch must not win");
+    assert_eq!(
+        c.runner.get(&task.id).unwrap().state,
+        TaskState::Queued,
+        "and the row is untouched"
+    );
+
+    // The same write with the epoch it read does park it.
+    let parked = c
+        .store
+        .park_queued(
+            &task.id,
+            row.epoch,
+            "never_started",
+            "parked",
+            c.clock.now_utc(),
+        )
+        .unwrap();
+    assert!(parked, "the current epoch parks");
+    assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Paused);
+}
+
+#[test]
 fn a_task_created_just_now_keeps_its_slot() {
     // The sweep must not eat a task whose thread has simply not reached its first write.
     let c = script(vec![tool_call("finish", json!({"result": "done"}))]);
     let task = c.runner.create("fresh").unwrap();
-    let expired = c.runner.expire_stale_queued(chrono::Utc::now()).unwrap();
+    let expired = c.runner.expire_stale_queued(c.clock.now_utc()).unwrap();
     assert!(expired.is_empty(), "a fresh queue row is not stale");
     assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Queued);
 }

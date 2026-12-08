@@ -1006,9 +1006,9 @@ impl TaskRunner {
     /// Startup recovery: any running task without a recent heartbeat is paused.
     pub fn recover_interrupted(&self, now: DateTime<Utc>) -> Result<usize> {
         let mut recovered = 0;
-        // Nothing can be running a task that never left the queue, so this is the one
-        // state that is certainly abandoned at startup.
-        recovered += self.expire_stale_queued(now)?.len();
+        // No thread survived the restart, so every queued row is abandoned here, whatever
+        // its age: the live sweep's ten-minute rule is for a window that is still open.
+        recovered += self.expire_all_queued(now)?.len();
         // A row that will not parse still holds a queue slot, and every other
         // release path needs `from_row`. Park it here so the queue cannot wedge,
         // but only when it may be holding a slot: a finished task keeps its
@@ -1057,22 +1057,37 @@ impl TaskRunner {
     /// The task is parked rather than deleted: its goal and history stay, and the user can
     /// retry it. What it must not do is keep counting against the concurrency limit.
     pub fn expire_stale_queued(&self, now: DateTime<Utc>) -> Result<Vec<String>> {
-        let cutoff = now - QUEUE_TIMEOUT;
+        self.park_queued_older_than(now, Some(now - QUEUE_TIMEOUT))
+    }
+
+    /// At startup every queue row is abandoned: no thread survived the restart, so the
+    /// age of the row says nothing about whether something is still working on it.
+    fn expire_all_queued(&self, now: DateTime<Utc>) -> Result<Vec<String>> {
+        self.park_queued_older_than(now, None)
+    }
+
+    fn park_queued_older_than(
+        &self,
+        now: DateTime<Utc>,
+        cutoff: Option<DateTime<Utc>>,
+    ) -> Result<Vec<String>> {
         let mut expired = Vec::new();
         for row in self.deps.store.list_tasks(Some("queued"))? {
-            if row.updated_at > cutoff {
+            if cutoff.is_some_and(|c| row.updated_at > c) {
                 continue;
             }
-            let Ok(mut task) = from_row(row) else {
-                continue;
-            };
-            task.epoch += 1;
-            task.state = TaskState::Paused;
-            task.error_code = Some("never_started".into());
-            task.result = Some("这个任务从未开始，已释放队列名额，可以重试".into());
-            task.updated_at = now;
-            self.deps.store.upsert_task(&to_row(&task)?)?;
-            expired.push(task.id);
+            // Conditioned on the row still being queued at the epoch we read: a worker
+            // that moved it to `Running` in between must not be parked.
+            let parked = self.deps.store.park_queued(
+                &row.id,
+                row.epoch,
+                "never_started",
+                "这个任务从未开始，已释放队列名额，可以重试",
+                now,
+            )?;
+            if parked {
+                expired.push(row.id);
+            }
         }
         Ok(expired)
     }
