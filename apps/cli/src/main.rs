@@ -463,7 +463,7 @@ fn main() -> anyhow::Result<()> {
                     // that is offline or pointed at an endpoint that lists nothing.
                     if let Ok(p) = app.provider() {
                         if let Ok(models) = p.list_models() {
-                            if !models.iter().any(|m| m == &name) {
+                            if !models.iter().any(|m| same_model(m, &name)) {
                                 eprintln!("refused: {name} is not in the provider's list");
                                 for m in models.iter().take(8) {
                                     eprintln!("  {m}");
@@ -753,7 +753,8 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
                     for m in models.iter().take(8) {
                         println!("  {m}");
                     }
-                    if !models.contains(&app.config.provider.chat_model) {
+                    let configured = &app.config.provider.chat_model;
+                    if !models.iter().any(|m| same_model(m, configured)) {
                         println!(
                             "warning: configured model {} not in the list",
                             app.config.provider.chat_model
@@ -802,6 +803,19 @@ const PROBE_COLOUR_WORDS: &[&str] = &["blue", "藍", "蓝", "青"];
 ///
 /// Listing models says nothing about whether the chosen one can see: a user whose key
 /// only does text finds out by pressing the hotkey and watching nothing happen.
+/// Whether the name a person typed means the model the provider listed.
+///
+/// Gemini's compatible endpoint lists `models/gemini-3.5-flash-lite` and refuses
+/// `gemini-3.5-flash-lite` by name in a doc, then 404s when it is called. Comparing
+/// the tails makes a listed model usable under either spelling, which is what a
+/// person copying the name from a page has.
+fn same_model(listed: &str, typed: &str) -> bool {
+    fn tail(name: &str) -> &str {
+        name.rsplit('/').next().unwrap_or(name)
+    }
+    listed == typed || tail(listed) == tail(typed)
+}
+
 fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str) -> String {
     use openclicky_core::ports::ImageInput;
     let mut req = ChatRequest::simple(
@@ -1108,6 +1122,30 @@ fn selftest(app: &App, out: Option<PathBuf>) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::same_model;
+
+    #[test]
+    fn a_model_is_the_same_with_or_without_its_prefix() {
+        assert!(same_model(
+            "models/gemini-3.5-flash-lite",
+            "gemini-3.5-flash-lite"
+        ));
+        assert!(same_model(
+            "gemini-3.5-flash-lite",
+            "models/gemini-3.5-flash-lite"
+        ));
+        assert!(same_model("gpt-4o-mini", "gpt-4o-mini"));
+    }
+
+    #[test]
+    fn a_different_model_is_still_refused() {
+        assert!(!same_model(
+            "models/gemini-3.5-flash-lite",
+            "gemini-2.5-flash"
+        ));
+        assert!(!same_model("gpt-4o-mini", "gpt-4o"));
+    }
+
     use super::*;
 
     #[test]
