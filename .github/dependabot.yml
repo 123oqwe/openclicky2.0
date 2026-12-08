@@ -1,0 +1,27 @@
+# Two ecosystems, because they fail differently: a crate advisory is a shipped
+# vulnerability, and an action pin is arbitrary code running with a token.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # One PR for a group keeps the queue readable; a workspace this size would
+    # otherwise open a dozen at once and none of them would be read.
+    groups:
+      cargo-minor:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["dependencies"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci(deps)"
+    labels: ["dependencies", "ci"]
