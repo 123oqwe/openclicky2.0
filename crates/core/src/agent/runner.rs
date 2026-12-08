@@ -135,7 +135,7 @@ impl TaskRunner {
             result: None,
             error_code: None,
         };
-        self.deps.store.upsert_task(&to_row(&task))?;
+        self.deps.store.upsert_task(&to_row(&task)?)?;
         let ws = self.deps.workspace.join("tasks").join(&task.id);
         std::fs::create_dir_all(&ws).ok();
         self.emit(crate::AppEvent::TaskUpdated {
@@ -198,7 +198,7 @@ impl TaskRunner {
         if code.is_some() {
             task.error_code = code;
         }
-        let row = to_row(task);
+        let row = to_row(task)?;
         let update = TaskStateUpdate {
             task_id: row.id.clone(),
             state: row.state.clone(),
@@ -921,7 +921,7 @@ impl TaskRunner {
             task.state = transitioned(TaskState::WaitingApproval, TaskState::Running);
         }
         task.updated_at = self.deps.clock.now();
-        self.deps.store.upsert_task(&to_row(&task))?;
+        self.deps.store.upsert_task(&to_row(&task)?)?;
         Ok(())
     }
 
@@ -941,7 +941,7 @@ impl TaskRunner {
             task.error_code = Some("denied".into());
         }
         task.updated_at = self.deps.clock.now();
-        self.deps.store.upsert_task(&to_row(&task))?;
+        self.deps.store.upsert_task(&to_row(&task)?)?;
         Ok(())
     }
 
@@ -974,7 +974,7 @@ impl TaskRunner {
         };
         task.state = next;
         task.updated_at = self.deps.clock.now();
-        self.deps.store.upsert_task(&to_row(&task))?;
+        self.deps.store.upsert_task(&to_row(&task)?)?;
         Ok(task)
     }
 
@@ -992,7 +992,7 @@ impl TaskRunner {
             task.error_code = Some("waiting_timeout".into());
             task.result = Some("等太久了，任务已暂停。需要的话重新开始。".into());
             task.updated_at = now;
-            self.deps.store.upsert_task(&to_row(&task))?;
+            self.deps.store.upsert_task(&to_row(&task)?)?;
             self.deps.store.clear_waiting(&task.id)?;
             self.emit(crate::AppEvent::TaskUpdated {
                 id: task.id.clone(),
@@ -1043,7 +1043,7 @@ impl TaskRunner {
                 task.error_code = Some("interrupted".into());
                 task.result = Some("上次运行被中断，可以重试".into());
                 task.updated_at = now;
-                self.deps.store.upsert_task(&to_row(&task))?;
+                self.deps.store.upsert_task(&to_row(&task)?)?;
                 recovered += 1;
             }
         }
@@ -1123,7 +1123,7 @@ impl TaskRunner {
         task.checkpoint.pending_question = None;
         task.state = transition(task.state, TaskState::Running)?;
         task.updated_at = self.deps.clock.now();
-        self.deps.store.upsert_task(&to_row(&task))?;
+        self.deps.store.upsert_task(&to_row(&task)?)?;
         Ok(())
     }
 }
@@ -1147,13 +1147,16 @@ fn transitioned(from: TaskState, to: TaskState) -> TaskState {
     transition(from, to).unwrap_or(from)
 }
 
-pub fn to_row(t: &Task) -> TaskRow {
-    TaskRow {
+pub fn to_row(t: &Task) -> Result<TaskRow> {
+    Ok(TaskRow {
         id: t.id.clone(),
         name: t.name.clone(),
         goal: t.goal.clone(),
         state: t.state.as_str().to_string(),
-        checkpoint_json: serde_json::to_string(&t.checkpoint).unwrap_or_else(|_| "{}".into()),
+        // Writing `{}` on failure would restart the task believing no external action
+        // was ever taken, and drop the one-shot grants with it.
+        checkpoint_json: serde_json::to_string(&t.checkpoint)
+            .map_err(|e| Error::State(format!("任务检查点无法写出：{e}")))?,
         created_at: t.created_at,
         updated_at: t.updated_at,
         heartbeat_at: Some(t.updated_at),
@@ -1167,7 +1170,7 @@ pub fn to_row(t: &Task) -> TaskRow {
         prompt_version: Some(crate::prompt::PROMPT_VERSION.to_string()),
         tool_schema_version: Some("tools-1".to_string()),
         waiting_since: None,
-    }
+    })
 }
 
 /// A row that cannot be read is an error, not a guess. Swallowing the parse

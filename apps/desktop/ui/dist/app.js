@@ -171,13 +171,16 @@ const T = window.__TAURI__;
       title.append(name, document.createTextNode(' '), pill);
       const msg = el('div', { class: 'muted' });
       const code = el('div', { class: 'notice' });
+      // A checkpoint that would not parse: the card must say the state is unknown rather
+      // than look like a task with nothing waiting.
+      const broken = el('div', { class: 'notice' });
       const pending = el('div');
       const detail = el('div', { class: 'muted' });
       detail.hidden = true;
       const actions = el('div', { class: 'actions' });
-      body.append(title, msg, code, pending, detail);
+      body.append(title, msg, broken, code, pending, detail);
       node.append(body, actions);
-      const card = { node, parts: { name, pill, msg, code, pending, detail, actions }, pendingSig: null, actionsSig: null };
+      const card = { node, parts: { name, pill, msg, broken, code, pending, detail, actions }, pendingSig: null, actionsSig: null };
       cards.set(t.id, card);
       return card;
     }
@@ -194,6 +197,9 @@ const T = window.__TAURI__;
       const msg = lastMsg.get(t.id) || t.result || '';
       p.msg.textContent = msg;
       p.msg.hidden = !msg;
+
+      p.broken.textContent = t.checkpoint_error || '';
+      p.broken.hidden = !t.checkpoint_error;
 
       const code = t.error_code || lastCode.get(t.id) || '';
       p.code.textContent = '';

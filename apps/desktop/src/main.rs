@@ -124,6 +124,9 @@ struct TaskView {
     result: Option<String>,
     waiting_since: Option<String>,
     pending: Option<PendingView>,
+    /// Set when the checkpoint on disk cannot be read. The card must say so: an empty
+    /// approval panel reads as "nothing to approve", which is a different fact.
+    checkpoint_error: Option<String>,
 }
 
 /// What a task is blocked on. One object instead of two parallel `Option`s so
@@ -139,7 +142,14 @@ struct PendingView {
 }
 
 fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
-    let checkpoint = serde_json::from_str::<Checkpoint>(&row.checkpoint_json).unwrap_or_default();
+    let (checkpoint, checkpoint_error) =
+        match serde_json::from_str::<Checkpoint>(&row.checkpoint_json) {
+            Ok(c) => (c, None),
+            Err(e) => (
+                Checkpoint::default(),
+                Some(format!("任务状态无法读取：{e}")),
+            ),
+        };
     let approval = checkpoint.pending_call.as_ref().map(|call| {
         let risk = tools.risk_of(&call.name, &call.args);
         PendingView {
@@ -177,6 +187,7 @@ fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
         result: row.result.clone(),
         waiting_since: row.waiting_since.map(|t| t.to_rfc3339()),
         pending: approval.or(question),
+        checkpoint_error,
     }
 }
 
@@ -715,7 +726,7 @@ fn tasks(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
 #[tauri::command]
 fn task_detail(state: TauriState<'_, AppState>, id: String) -> Result<serde_json::Value, String> {
     let task = state.runner.get(&id).map_err(|e| e.user_message())?;
-    let row = runner::to_row(&task);
+    let row = runner::to_row(&task).map_err(|e| e.user_message())?;
     Ok(serde_json::json!(task_view(&row, &state.tools)))
 }
 
@@ -1725,6 +1736,42 @@ mod shortcut_tests {
             Some("ctrl+alt+y".into())
         );
         assert_eq!(rebinder.release(false), None, "nothing was deferred");
+    }
+
+    #[test]
+    fn a_task_whose_checkpoint_is_unreadable_says_so() {
+        // `unwrap_or_default()` turned a corrupt checkpoint into an empty card, which reads
+        // exactly like a task with nothing waiting.
+        let row = openclicky_core::store::TaskRow {
+            id: "t1".into(),
+            name: "name".into(),
+            goal: "goal".into(),
+            state: "running".into(),
+            checkpoint_json: "not json".into(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            heartbeat_at: None,
+            epoch: 1,
+            units: 0.0,
+            steps_done: 0,
+            result: None,
+            error_code: None,
+            owner: "local".into(),
+            retries: 0,
+            prompt_version: None,
+            tool_schema_version: None,
+            waiting_since: None,
+        };
+        let view = task_view(&row, &openclicky_core::tools::Registry::default_set());
+        assert!(
+            view.checkpoint_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("无法读取"),
+            "the card has to say the state is unknown: {:?}",
+            view.checkpoint_error
+        );
+        assert!(view.pending.is_none(), "and show nothing it cannot know");
     }
 
     #[test]

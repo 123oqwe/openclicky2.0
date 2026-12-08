@@ -1,0 +1,2 @@
+platform: any
+an-unreadable-checkpoint-is-said-out-loud|python3 scripts/break-one.py apps/desktop/src/main.rs "            Some(format!(\"任务状态无法读取：{e}\"))," "            None,"|cargo test -q -p openclicky-desktop a_task_whose_checkpoint
