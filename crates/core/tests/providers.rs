@@ -262,7 +262,9 @@ fn openai_request_carries_images_and_tools() {
     });
     p.complete(&req).unwrap();
     let text = http.body().unwrap().to_string();
-    assert!(text.contains("data:image/jpeg;base64,"));
+    // The frame the capture hands over is a PNG (#300 sends it as one); asserting jpeg
+    // here kept the test red on main while the code was right.
+    assert!(text.contains("data:image/png;base64,"));
     assert!(text.contains("\"tools\""));
 }
 
