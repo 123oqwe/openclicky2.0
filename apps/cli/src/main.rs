@@ -759,18 +759,18 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
                             app.config.provider.chat_model
                         );
                     }
-                    // Listing models says nothing about whether the chosen one can
-                    // see. A user whose key is DeepSeek finds out by pressing the
-                    // hotkey and watching nothing happen; one tiny image here says so
-                    // first.
-                    println!(
-                        "vision: {}",
-                        vision_probe(p.as_ref(), &app.config.provider.chat_model)
-                    );
                 }
                 Err(e) => println!("models: {} ({})", e.user_message(), e.code()),
             },
             Err(e) => println!("provider: {e}"),
+        }
+        // Outside the listing: an endpoint that answers chat but not /models is
+        // exactly the kind that quietly drops image parts, and it must still be asked.
+        if let Ok(p) = app.provider() {
+            println!(
+                "vision: {}",
+                vision_probe(p.as_ref(), &app.config.provider.chat_model)
+            );
         }
     }
     Ok(())
@@ -780,8 +780,8 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
 /// Two constructions of this would drift, and the second one would drift silently
 /// because nothing runs it in the same breath.
 /// A 16x16 PNG: enough to be an image, small enough to cost nothing.
-/// An 8 by 8 solid PNG, embedded rather than generated. The probe needs an image a
-/// provider will actually decode, and 99 bytes costs nothing to carry.
+/// A 32 by 32 solid blue PNG, embedded rather than generated: the probe needs an
+/// image a provider will actually decode, and 99 bytes costs nothing to carry.
 const PROBE_PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x20, 0x08, 0x02, 0x00, 0x00, 0x00, 0xFC, 0x18, 0xED,
@@ -792,22 +792,51 @@ const PROBE_PNG: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
-/// Ask the configured model to look at one tiny image. Listing models says nothing
-/// about whether the chosen one can see: a user whose key only does text finds out by
-/// pressing the hotkey and watching nothing happen.
+/// The colour the probe image is filled with, and the words that count as naming it.
+/// Not a proof — a model that ignores the image and guesses "blue" would pass — but
+/// an answer that does not land near it is the signal worth acting on, and a bare
+/// "did it reply at all" check has no signal in it.
+const PROBE_COLOUR_WORDS: &[&str] = &["blue", "藍", "蓝", "青"];
+
+/// Ask the configured model to look at one image and name its colour.
+///
+/// Listing models says nothing about whether the chosen one can see: a user whose key
+/// only does text finds out by pressing the hotkey and watching nothing happen.
 fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str) -> String {
     use openclicky_core::ports::ImageInput;
-    let mut req = ChatRequest::simple(model, "You answer with one word.", "ok");
+    let mut req = ChatRequest::simple(
+        model,
+        "You are asked about an image. Answer with one word.",
+        "What is the colour of this image? One word.",
+    );
     req.images.push(ImageInput {
         screen_index: 0,
         png: PROBE_PNG.to_vec(),
-        width_px: 8,
-        height_px: 8,
+        width_px: 32,
+        height_px: 32,
     });
     match provider.complete(&req) {
-        Ok(r) if !r.text.trim().is_empty() => "ok, the model accepted an image".to_string(),
-        Ok(_) => "the model accepted an image but answered with nothing".to_string(),
-        Err(e) => format!("refused: {} ({})", e.user_message(), e.code()),
+        Ok(r) => {
+            let answer = r.text.trim();
+            if answer.is_empty() {
+                return "the model accepted an image and answered with nothing".to_string();
+            }
+            let lower = answer.to_lowercase();
+            if PROBE_COLOUR_WORDS.iter().any(|w| lower.contains(w)) {
+                format!("ok, it read the image and answered \"{answer}\"")
+            } else {
+                format!(
+                    "it answered \"{answer}\" to a solid blue image, which suggests the image did not arrive"
+                )
+            }
+        }
+        // A refused key and a provider outage are different problems, and calling
+        // both "refused" sends the person to the wrong one.
+        Err(e) if e.code() == "E_AUTH" => format!("the key was refused: {}", e.user_message()),
+        Err(e) if e.code() == "E_RATE" => {
+            "rate limited; this says nothing about the model".to_string()
+        }
+        Err(e) => format!("could not test: {} ({})", e.user_message(), e.code()),
     }
 }
 
