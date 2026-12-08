@@ -225,6 +225,61 @@ fn a_directory_is_not_evidence() {
 }
 
 #[test]
+fn one_long_tool_result_cannot_fill_the_next_prompt() {
+    // A single `fs_read` used to put the whole file into the facts, and the facts go into
+    // every later prompt: the count was bounded, the size was not.
+    let c = script(vec![
+        tool_call("fs_read", json!({"path": "big.txt"})),
+        tool_call("finish", json!({"result": "done"})),
+    ]);
+    let task = c.runner.create("读那个文件").unwrap();
+    // The file has to be inside the task's own workspace, or the read is refused and the
+    // test proves nothing about long results.
+    let workspace = c
+        .runner
+        .tool_ctx(&c.runner.get(&task.id).unwrap())
+        .workspace;
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("big.txt"), "x".repeat(200_000)).unwrap();
+
+    c.runner.step(&task.id).unwrap();
+    c.runner.step(&task.id).unwrap();
+
+    let stored = c.runner.get(&task.id).unwrap();
+    let longest = stored
+        .checkpoint
+        .facts
+        .iter()
+        .map(|f| f.chars().count())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        longest <= openclicky_core::agent::MAX_FACT_CHARS + 80,
+        "a fact is bounded, got {longest} characters"
+    );
+    assert!(
+        stored
+            .checkpoint
+            .facts
+            .iter()
+            .any(|f| f.contains("truncated")),
+        "and it says it was cut: {:?}",
+        stored.checkpoint.facts.first()
+    );
+
+    let request = c.chat.last_request().expect("a turn must have happened");
+    let rendered: usize = request
+        .messages
+        .iter()
+        .map(|m| m.content.chars().count())
+        .sum();
+    assert!(
+        rendered < 40_000,
+        "the prompt stays bounded, got {rendered} characters"
+    );
+}
+
+#[test]
 fn a_step_records_the_tokens_the_provider_reported() {
     // The agent path parsed a token count and dropped it, so a step that read a big file
     // and one that answered from memory were the same line in the ledger.
