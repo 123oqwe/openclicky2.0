@@ -477,6 +477,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_keeps_the_reason_for_whoever_reads_it() {
+        // `routine list` shows last_result, so the reason a routine stopped has to
+        // survive the round trip through the store rather than living only in the
+        // daemon's memory.
+        let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+        mark_failed(&store, &row, "provider said 401").unwrap();
+        let after = store.routines().unwrap();
+        assert_eq!(
+            after[0].last_result.as_deref(),
+            Some("provider said 401"),
+            "the reason is what makes a paused routine diagnosable"
+        );
+    }
+
+    #[test]
     fn only_a_finished_run_clears_the_failures_before_it() {
         let now = at(2026, 11, 30, 10, 0);
         let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
