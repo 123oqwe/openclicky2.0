@@ -1,2 +1,4 @@
 platform: any
-a-window-kept-below-the-menu-bar-is-reported|python3 scripts/break-one.py apps/desktop/src/main.rs "    if actual == wanted {" "    if true {"|cargo test -q -p openclicky-desktop --bins a_window_kept_below_the_menu_bar
+a-window-kept-below-the-menu-bar-is-reported|python3 scripts/break-one.py apps/desktop/src/main.rs "    if actual == wanted {
+        return None;" "    if actual == wanted || true {
+        return None;"|cargo test -q -p openclicky-desktop --bins overlay_origin
