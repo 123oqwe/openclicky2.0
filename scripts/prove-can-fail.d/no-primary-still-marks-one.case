@@ -1,0 +1,2 @@
+platform: any
+a-desktop-without-a-primary-still-marks-one|python3 scripts/break-one.py crates/platform/src/capture.rs "        .or(if displays.is_empty() { None } else { Some(0) });" "        ;"|cargo test -q -p openclicky-platform --lib capture a_desktop_without_a_primary

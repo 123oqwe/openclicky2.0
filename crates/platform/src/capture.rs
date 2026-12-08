@@ -94,14 +94,7 @@ impl ScreenSource for XcapScreen {
             let origin_y = m.y().unwrap_or(0) as f64;
             let width = m.width().unwrap_or(w) as f64;
             let height = m.height().unwrap_or(h) as f64;
-            let is_cursor = cursor
-                .map(|(cx, cy)| {
-                    cx >= origin_x
-                        && cx < origin_x + width
-                        && cy >= origin_y
-                        && cy < origin_y + height
-                })
-                .unwrap_or(i == 0);
+            let is_cursor = false;
             shots.push(DisplayShot {
                 display: DisplayInfo {
                     index: i,
@@ -122,6 +115,13 @@ impl ScreenSource for XcapScreen {
         }
         if shots.is_empty() {
             return Err(Error::Internal("没有找到显示器".into()));
+        }
+        // The same judgement as `displays()`, rather than a second copy of the
+        // containment test: two copies drift, and this is the one nobody re-reads.
+        let mut marked: Vec<DisplayInfo> = shots.iter().map(|s| s.display.clone()).collect();
+        mark_cursor_display(&mut marked, cursor);
+        for (shot, m) in shots.iter_mut().zip(marked) {
+            shot.display.is_cursor_display = m.is_cursor_display;
         }
         Ok(shots)
     }
@@ -151,7 +151,12 @@ fn contains(d: &DisplayInfo, x: f64, y: f64) -> bool {
 /// guessing nothing is worse than guessing the primary one.
 fn mark_cursor_display(displays: &mut [DisplayInfo], cursor: Option<(f64, f64)>) {
     let found = cursor.and_then(|(x, y)| displays.iter().position(|d| contains(d, x, y)));
-    let chosen = found.or_else(|| displays.iter().position(|d| d.is_primary));
+    // Two fallbacks, because "exactly one display is the cursor's" is what every
+    // caller relies on: the primary one when the platform names one, else the first,
+    // which is what the old `i == 0` always did.
+    let chosen = found
+        .or_else(|| displays.iter().position(|d| d.is_primary))
+        .or(if displays.is_empty() { None } else { Some(0) });
     for (i, d) in displays.iter_mut().enumerate() {
         d.is_cursor_display = Some(i) == chosen;
     }
@@ -224,6 +229,20 @@ mod tests {
         mark_cursor_display(&mut d, Some((-500.0, -500.0)));
         assert!(d[0].is_cursor_display);
         assert_eq!(d.iter().filter(|d| d.is_cursor_display).count(), 1);
+    }
+
+    #[test]
+    fn a_desktop_without_a_primary_still_marks_one() {
+        let mut d = vec![
+            display(0, 0.0, 0.0, 800.0, 600.0, false),
+            display(1, 800.0, 0.0, 800.0, 600.0, false),
+        ];
+        mark_cursor_display(&mut d, None);
+        assert_eq!(
+            d.iter().filter(|d| d.is_cursor_display).count(),
+            1,
+            "no display claims to be primary, and a capture still needs one target"
+        );
     }
 
     #[test]
