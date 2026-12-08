@@ -82,7 +82,7 @@ impl OpenAi {
                 for img in &req.images {
                     parts.push(json!({
                         "type": "image_url",
-                        "image_url": {"url": format!("data:image/jpeg;base64,{}", b64(&img.png))}
+                        "image_url": {"url": format!("data:image/png;base64,{}", b64(&img.png))}
                     }));
                 }
                 last["content"] = Value::Array(parts);
