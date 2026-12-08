@@ -26,7 +26,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
       - name: System deps (Linux)
         if: runner.os == 'Linux'
         run: bash scripts/linux-deps.sh
@@ -65,7 +67,9 @@ jobs:
     container: buildpack-deps:bookworm-scm
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
       - name: System deps (Linux)
         run: bash scripts/linux-deps.sh
       - name: Build
@@ -148,7 +152,9 @@ jobs:
     container: buildpack-deps:bookworm-scm
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
       - name: System deps (Linux)
         run: bash scripts/linux-deps.sh
       - uses: actions/setup-node@v4
@@ -196,7 +202,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
       - name: System deps (Linux)
         if: runner.os == 'Linux'
         run: bash scripts/linux-deps.sh
