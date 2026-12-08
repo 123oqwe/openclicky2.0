@@ -480,6 +480,21 @@ fn note_overlay_origin_problem(issues: &mut Vec<String>, reason: &str) -> bool {
     true
 }
 
+/// The window landed somewhere other than where it was put.
+///
+/// Returned as the sentence the banner shows, or `None` when they agree. A pure
+/// function so the comparison can be tested without a window: the numbers are the
+/// whole bug, and a window is not needed to know what they mean.
+fn origin_disagreement(actual: (i32, i32), wanted: (i32, i32)) -> Option<String> {
+    if actual == wanted {
+        return None;
+    }
+    Some(format!(
+        "窗口在 ({},{}), 请求的是 ({},{})",
+        actual.0, actual.1, wanted.0, wanted.1
+    ))
+}
+
 /// `resize` fires on every window change, so this has to stay idempotent or the
 /// banner grows a copy per event.
 #[tauri::command]
@@ -1253,6 +1268,24 @@ fn main() {
                 overlay.on_window_event(move |event| {
                     if let tauri::WindowEvent::Resized(_) = event {
                         let _ = pinned.set_always_on_top(true);
+                        // Where the window really ended up. macOS keeps a normal
+                        // window below the menu bar, so a request for the monitor
+                        // origin comes back lower — and the canvas subtracts the
+                        // origin it reads, so every pointer lands that far off.
+                        // Checked after the resize burst rather than right after
+                        // set_position, because that is when the window manager is
+                        // done with it.
+                        let actual = pinned.outer_position().ok();
+                        let wanted = pinned.current_monitor().ok().flatten();
+                        let state = pinned.app_handle().try_state::<AppState>();
+                        if let (Some(pos), Some(monitor), Some(state)) = (actual, wanted, state) {
+                            let want = monitor.position();
+                            if let Some(line) = origin_disagreement((pos.x, pos.y), (want.x, want.y))
+                            {
+                                let mut issues = state.issues.write().unwrap();
+                                note_overlay_origin_problem(&mut issues, &line);
+                            }
+                        }
                     }
                 });
             }
