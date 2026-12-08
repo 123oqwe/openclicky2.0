@@ -255,6 +255,14 @@ install_desktop() {
             rm -rf "$tmp"
             return 0
         fi
+        # The bundle is ad-hoc signed, and anything downloaded carries the quarantine
+        # flag: the first launch then says "damaged and can't be opened" and the only
+        # way past it is a System Settings trip the user has to discover. Clearing the
+        # attribute is what the user would do by hand.
+        if xattr -p com.apple.quarantine "$mac_app" >/dev/null 2>&1; then
+            xattr -cr "$mac_app" 2>/dev/null || true
+            say "  cleared the download quarantine flag (the bundle is ad-hoc signed, not notarized)"
+        fi
         say "installed the desktop app at ${mac_app}"
     else
         # dpkg-deb -x needs no root and no dpkg database: it unpacks the archive into

@@ -764,6 +764,14 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
             },
             Err(e) => println!("provider: {e}"),
         }
+        // Outside the listing: an endpoint that answers chat but not /models is
+        // exactly the kind that quietly drops image parts, and it must still be asked.
+        if let Ok(p) = app.provider() {
+            println!(
+                "vision: {}",
+                vision_probe(p.as_ref(), &app.config.provider.chat_model)
+            );
+        }
     }
     Ok(())
 }
@@ -771,6 +779,67 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
 /// The agent, wired the same way for `task` and for the daemon that fires routines.
 /// Two constructions of this would drift, and the second one would drift silently
 /// because nothing runs it in the same breath.
+/// A 16x16 PNG: enough to be an image, small enough to cost nothing.
+/// A 32 by 32 solid blue PNG, embedded rather than generated: the probe needs an
+/// image a provider will actually decode, and 99 bytes costs nothing to carry.
+const PROBE_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x20, 0x08, 0x02, 0x00, 0x00, 0x00, 0xFC, 0x18, 0xED,
+    0xA3, 0x00, 0x00, 0x00, 0x2A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0xED, 0xCD, 0x41, 0x09, 0x00,
+    0x00, 0x08, 0x04, 0xB0, 0x8B, 0x6D, 0x30, 0x83, 0x19, 0xC1, 0x14, 0x3E, 0x84, 0xC1, 0xFE, 0x4B,
+    0xF5, 0x9C, 0x8A, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x81, 0x40, 0x20, 0xF8, 0x12, 0x2C, 0x2B,
+    0x78, 0x70, 0x79, 0xE5, 0x7D, 0xBD, 0xC3, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+/// The colour the probe image is filled with, and the words that count as naming it.
+/// Not a proof — a model that ignores the image and guesses "blue" would pass — but
+/// an answer that does not land near it is the signal worth acting on, and a bare
+/// "did it reply at all" check has no signal in it.
+const PROBE_COLOUR_WORDS: &[&str] = &["blue", "藍", "蓝", "青"];
+
+/// Ask the configured model to look at one image and name its colour.
+///
+/// Listing models says nothing about whether the chosen one can see: a user whose key
+/// only does text finds out by pressing the hotkey and watching nothing happen.
+fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str) -> String {
+    use openclicky_core::ports::ImageInput;
+    let mut req = ChatRequest::simple(
+        model,
+        "You are asked about an image. Answer with one word.",
+        "What is the colour of this image? One word.",
+    );
+    req.images.push(ImageInput {
+        screen_index: 0,
+        png: PROBE_PNG.to_vec(),
+        width_px: 32,
+        height_px: 32,
+    });
+    match provider.complete(&req) {
+        Ok(r) => {
+            let answer = r.text.trim();
+            if answer.is_empty() {
+                return "the model accepted an image and answered with nothing".to_string();
+            }
+            let lower = answer.to_lowercase();
+            if PROBE_COLOUR_WORDS.iter().any(|w| lower.contains(w)) {
+                format!("ok, it read the image and answered \"{answer}\"")
+            } else {
+                format!(
+                    "it answered \"{answer}\" to a solid blue image, which suggests the image did not arrive"
+                )
+            }
+        }
+        // A refused key and a provider outage are different problems, and calling
+        // both "refused" sends the person to the wrong one.
+        Err(e) if e.code() == "E_AUTH" => format!("the key was refused: {}", e.user_message()),
+        Err(e) if e.code() == "E_RATE" => {
+            "rate limited; this says nothing about the model".to_string()
+        }
+        Err(e) => format!("could not test: {} ({})", e.user_message(), e.code()),
+    }
+}
+
 fn runner_for(app: &App) -> anyhow::Result<TaskRunner> {
     // The task path never transcribes, so building the speech stack here would
     // demand an STT key a local-only or dry-run user does not have.

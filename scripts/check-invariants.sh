@@ -264,7 +264,13 @@ if [ "$has_code" -eq 1 ]; then
   note "== install: the command the README prints runs an install under sh =="
   bash scripts/check-install-under-sh.sh || bad "the README's | sh line does not install under dash"
 
-  note "== install: a binary that will not run is not an install =="
+  if [ "$(uname -s)" = "Darwin" ]; then
+  note "== install: a downloaded bundle does not stay quarantined =="
+  bash scripts/check-macos-quarantine.sh \
+    || bad "a quarantine flag survives the clear, so a downloaded app is refused on first launch"
+fi
+
+note "== install: a binary that will not run is not an install =="
   bash scripts/check-install-runs.sh || bad "install.sh reported success for a binary it never ran"
 
   note "== overlay: no native fullscreen transition on a transparent window =="

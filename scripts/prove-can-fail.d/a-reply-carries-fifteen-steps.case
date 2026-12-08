@@ -1,0 +1,2 @@
+platform: any
+a-reply-carries-fifteen-steps|python3 scripts/break-one.py crates/core/src/annotations.rs "                if out.annotations.len() < MAX_ANNOTATIONS && !over_steps {" "                if out.annotations.len() < MAX_ANNOTATIONS {"|cargo test -q -p openclicky-core --lib a_reply_carries_fifteen
