@@ -1,2 +1,2 @@
 platform: any
-the-cursor-display-is-the-one-the-cursor-is-on|python3 scripts/break-one.py crates/platform/src/capture.rs "    let chosen = found.or_else(|| displays.iter().position(|d| d.is_primary));" "    let chosen = Some(0);"|cargo test -q -p openclicky-platform --lib capture
+the-cursor-display-is-the-one-the-cursor-is-on|python3 scripts/break-one.py crates/platform/src/capture.rs "        .or_else(|| displays.iter().position(|d| d.is_primary))" "        .or_else(|| displays.iter().position(|_| false))"|cargo test -q -p openclicky-platform --lib capture
