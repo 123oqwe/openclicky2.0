@@ -730,7 +730,7 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
     match XcapScreen::new().displays() {
         Ok(ds) => {
             println!("displays: {}", ds.len());
-            for d in ds {
+            for d in &ds {
                 println!(
                     "  screen{} {}x{} @ {:.2} origin ({:.0},{:.0}){}",
                     d.index,
@@ -741,6 +741,22 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
                     d.origin_y,
                     if d.is_primary { " primary" } else { "" }
                 );
+            }
+            // The one line a person on two screens can send back. The containment
+            // test is only as good as the agreement between where the platform says
+            // the displays are and where it says the cursor is, and those come from
+            // two different libraries.
+            if let Some((x, y)) = openclicky_platform::capture::cursor_position() {
+                let hit = screen_hit(&ds, x, y);
+                println!(
+                    "cursor: ({x:.0},{y:.0}) -> {}",
+                    match hit {
+                        Some(i) => format!("screen{i}"),
+                        None => "no screen contains it".to_string(),
+                    }
+                );
+            } else {
+                println!("cursor: unreadable, so the primary screen is the fallback");
             }
         }
         Err(e) => println!("displays: {}", e.user_message()),
@@ -814,6 +830,18 @@ fn same_model(listed: &str, typed: &str) -> bool {
         name.rsplit('/').next().unwrap_or(name)
     }
     listed == typed || tail(listed) == tail(typed)
+}
+
+/// Which listed display contains a point, by the same rule the capture path uses.
+fn screen_hit(ds: &[openclicky_core::ports::DisplayInfo], x: f64, y: f64) -> Option<usize> {
+    ds.iter()
+        .find(|d| {
+            x >= d.origin_x
+                && x < d.origin_x + d.width
+                && y >= d.origin_y
+                && y < d.origin_y + d.height
+        })
+        .map(|d| d.index)
 }
 
 fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str) -> String {
@@ -1123,6 +1151,53 @@ fn selftest(app: &App, out: Option<PathBuf>) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::same_model;
+
+    use super::screen_hit;
+    use openclicky_core::ports::DisplayInfo;
+
+    fn screen(index: usize, x: f64, y: f64, w: f64, h: f64) -> DisplayInfo {
+        DisplayInfo {
+            index,
+            id: index as u32,
+            name: format!("screen{index}"),
+            origin_x: x,
+            origin_y: y,
+            width: w,
+            height: h,
+            scale: 1.0,
+            is_primary: index == 0,
+            is_cursor_display: index == 0,
+        }
+    }
+
+    #[test]
+    fn the_cursor_is_placed_on_the_screen_that_holds_it() {
+        let ds = vec![
+            screen(0, 0.0, 0.0, 1440.0, 900.0),
+            screen(1, 1440.0, 0.0, 2560.0, 1440.0),
+        ];
+        assert_eq!(screen_hit(&ds, 700.0, 400.0), Some(0));
+        assert_eq!(screen_hit(&ds, 2000.0, 400.0), Some(1));
+    }
+
+    #[test]
+    fn a_cursor_left_of_the_primary_screen_lands_on_the_negative_one() {
+        // An external display placed to the left reports a negative origin, and that
+        // is the case a single-screen machine can never exercise.
+        let ds = vec![
+            screen(0, 0.0, 0.0, 1440.0, 900.0),
+            screen(1, -1920.0, 0.0, 1920.0, 1080.0),
+        ];
+        assert_eq!(screen_hit(&ds, -100.0, 500.0), Some(1));
+        assert_eq!(screen_hit(&ds, 100.0, 500.0), Some(0));
+    }
+
+    #[test]
+    fn a_cursor_outside_every_screen_is_reported_as_such() {
+        let ds = vec![screen(0, 0.0, 0.0, 1440.0, 900.0)];
+        assert_eq!(screen_hit(&ds, -1.0, 10.0), None);
+        assert_eq!(screen_hit(&ds, 5000.0, 10.0), None);
+    }
 
     #[test]
     fn a_model_is_the_same_with_or_without_its_prefix() {

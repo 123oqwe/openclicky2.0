@@ -162,7 +162,7 @@ fn mark_cursor_display(displays: &mut [DisplayInfo], cursor: Option<(f64, f64)>)
     }
 }
 
-fn cursor_position() -> Option<(f64, f64)> {
+pub fn cursor_position() -> Option<(f64, f64)> {
     use enigo::{Enigo, Mouse, Settings};
     let enigo = Enigo::new(&Settings::default()).ok()?;
     enigo.location().ok().map(|(x, y)| (x as f64, y as f64))
