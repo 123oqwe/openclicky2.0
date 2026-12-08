@@ -552,6 +552,23 @@ fn main() -> anyhow::Result<()> {
                             "{}\t{}\t{}\tenabled={}\truns={}\tfailures={}",
                             r.id, r.name, r.schedule, r.enabled, r.run_count, r.failures
                         );
+                        // The first question about a schedule is when it goes next,
+                        // and the answer was in the row without being printed.
+                        match r.next_run_at {
+                            Some(t) => println!(
+                                "\tnext: {}",
+                                t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+                            ),
+                            None => println!("\tnext: never scheduled"),
+                        }
+                        // A routine that stopped has one reason and it is already
+                        // stored; a person reading the list is the one who needs it.
+                        if let Some(last) = &r.last_result {
+                            println!("\tlast: {last}");
+                        }
+                        if r.failures >= 3 {
+                            println!("\tpaused: three failures in a row, so it will not run again until resumed");
+                        }
                     }
                 }
                 RoutineAction::Resume { id } => {
