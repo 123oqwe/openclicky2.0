@@ -800,6 +800,37 @@ fn an_unreadable_row_can_be_released_so_the_queue_frees_up() {
 }
 
 #[test]
+fn a_long_answer_reaches_the_next_turn_whole() {
+    // `log_safe(answer, 300)` cut the answer at 300 characters on its way into the prompt:
+    // the model saw half of what the user said, and nothing said it had been cut.
+    let c = script(vec![
+        tool_call("ask_user", json!({"question": "选哪个？"})),
+        tool_call("finish", json!({"result": "done"})),
+    ]);
+    let task = c.runner.create("清理文件").unwrap();
+    c.runner.step(&task.id).unwrap();
+
+    // A repeating filler would also be found inside the first 300 characters, so the tail
+    // has to be a marker that only appears at the end.
+    let answer = format!("{}{}", "细节".repeat(200), "结尾标记-TAIL");
+    assert!(answer.chars().count() > 400);
+    c.runner.answer_question(&task.id, &answer).unwrap();
+    c.runner.step(&task.id).unwrap();
+
+    let request = c.chat.last_request().expect("a turn must have happened");
+    let rendered = request
+        .messages
+        .iter()
+        .map(|m| m.content.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("结尾标记-TAIL"),
+        "the end of the answer is missing, so it was cut before the model saw it"
+    );
+}
+
+#[test]
 fn a_question_waiting_for_an_answer_is_not_fed_back_as_the_answer() {
     let c = script(vec![
         tool_call("ask_user", json!({"question": "删掉哪个文件？"})),

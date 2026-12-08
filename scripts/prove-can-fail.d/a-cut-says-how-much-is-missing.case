@@ -1,0 +1,2 @@
+platform: any
+a-cut-says-how-much-is-missing|python3 scripts/break-one.py crates/core/src/prompt.rs "    let notice = if dropped > 0 {" "    let notice = if false {"|cargo test -q -p openclicky-core --lib a_cut_says

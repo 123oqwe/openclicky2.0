@@ -1107,10 +1107,19 @@ impl TaskRunner {
 
     pub fn answer_question(&self, task_id: &str, answer: &str) -> Result<()> {
         let mut task = self.get(task_id)?;
+        // Control characters are stripped because they break the fence's shape, and the
+        // text is not redacted: it is the user's own answer to the model, and masking a
+        // key they typed on purpose would change what they said.
+        let answer: String = answer.chars().filter(|c| !c.is_control()).collect();
         task.checkpoint.facts.push(format!(
             "用户回答：{}",
-            crate::prompt::wrap_user_answer(&crate::security::log_safe(answer, 300))
+            crate::prompt::wrap_user_answer(&answer)
         ));
+        // Facts go into every later prompt, so the list needs a ceiling: one long answer
+        // used to be able to fill the context on its own.
+        while task.checkpoint.facts.len() > MAX_FACTS {
+            task.checkpoint.facts.remove(0);
+        }
         task.checkpoint.pending_question = None;
         task.state = transition(task.state, TaskState::Running)?;
         task.updated_at = self.deps.clock.now();
@@ -1118,6 +1127,9 @@ impl TaskRunner {
         Ok(())
     }
 }
+
+/// How many facts a checkpoint carries into the next prompt.
+const MAX_FACTS: usize = 40;
 
 /// One-shot approval key: this tool with exactly these arguments.
 fn grant_key(name: &str, args: &serde_json::Value) -> String {
