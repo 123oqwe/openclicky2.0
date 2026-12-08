@@ -203,6 +203,8 @@ ROWS = [
   "protected_hit \u62e6\u914d\u7f6e\u3001app.db \u540c\u65cf\u3001\u7b26\u53f7\u94fe\u63a5\uff0c\u5e76\u4fdd\u7559\u666e\u901a\u8d8a\u754c\u5199"),
  ("TC-AUDIO-004", "取消也要让正在朗读的答案停下来，而不只是停掉请求", "TC-AUDIO-004", "已实现",
   "crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking", "退出前先叫停，app.exit 不跑析构；stop_live/begin_request 都走这里"),
+ ("TC-TOOL-005", "一条事实既有条数上限也有长度上限，超了就说", "TC-TOOL-005", "已实现",
+  "crates/core/tests/e2e_agent.rs::facts_are_bounded_by_count_size_and_prompt_budget", "push_fact/facts_block 三条上限都在这里"),
  ("TC-TOOL-002", "工具跑的命令有上限，取消能杀掉整个进程组", "TC-TOOL-002", "部分",
   "crates/platform/src/commands.rs::the_commands_own_children_die_with_it",
   "真子进程；同文件另有超时、取消、管道容量、TERM 免疫四条。Windows 没有进程组，孙子进程仍可能活着"),

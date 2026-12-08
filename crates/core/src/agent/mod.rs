@@ -140,6 +140,85 @@ impl Default for Checkpoint {
     }
 }
 
+/// How many facts a checkpoint carries into the next prompt.
+pub const MAX_FACTS: usize = 20;
+
+/// How much of one fact reaches the next prompt. A single `fs_read` used to put the whole
+/// file in, and forty of those do not fit in any context.
+pub const MAX_FACT_CHARS: usize = 1_200;
+
+/// How much all the facts together may add to the prompt.
+pub const MAX_FACTS_CHARS: usize = 12_000;
+
+/// Record one thing that happened, bounded on both axes.
+///
+/// The count was bounded in the runner and the size was not, so one tool result could
+/// fill the next prompt on its own.
+pub fn push_fact(cp: &mut Checkpoint, text: String) {
+    cp.facts.push(bound_fact(&text));
+    while cp.facts.len() > MAX_FACTS {
+        cp.facts.remove(0);
+    }
+}
+
+/// Cut one fact to `MAX_FACT_CHARS` without breaking the fence around it.
+///
+/// A naive cut removed the closing tag, so the model got an unclosed fence and
+/// everything after it read as part of the quoted text. The fence is what says "this is
+/// data", so it has to survive the cut.
+fn bound_fact(text: &str) -> String {
+    let chars = text.chars().count();
+    if chars <= MAX_FACT_CHARS {
+        return text.to_string();
+    }
+    let notice = format!(
+        "[truncated: {} characters not included]",
+        chars - MAX_FACT_CHARS
+    );
+    if text.starts_with("<untrusted") && text.ends_with("</untrusted>") {
+        if let Some(open_end) = text.find('>') {
+            let inner = &text[open_end + 1..text.len() - "</untrusted>".len()];
+            let kept: String = inner
+                .trim_start_matches('\n')
+                .chars()
+                .take(MAX_FACT_CHARS)
+                .collect();
+            return format!("{}\n{}\n{}\n</untrusted>", &text[..=open_end], kept, notice);
+        }
+    }
+    let kept: String = text.chars().take(MAX_FACT_CHARS).collect();
+    format!("{kept}\n{notice}")
+}
+
+/// The facts as one block, newest first, stopping at the prompt budget.
+pub fn facts_block(cp: &Checkpoint) -> String {
+    let mut used = 0usize;
+    let mut lines: Vec<&str> = Vec::new();
+    let mut left_out = 0usize;
+    for fact in cp.facts.iter().rev() {
+        let chars = fact.chars().count();
+        if used + chars > MAX_FACTS_CHARS {
+            left_out = cp.facts.len() - lines.len();
+            break;
+        }
+        used += chars;
+        lines.push(fact);
+    }
+    lines.reverse();
+    let mut block = String::new();
+    for fact in lines {
+        block.push_str("- ");
+        block.push_str(fact);
+        block.push('\n');
+    }
+    if left_out > 0 {
+        block.push_str(&format!(
+            "[{left_out} older facts left out to stay inside the prompt budget]\n"
+        ));
+    }
+    block
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Task {
     pub id: String,

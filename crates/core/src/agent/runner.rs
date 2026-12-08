@@ -740,17 +740,12 @@ impl TaskRunner {
         })?;
         let fenced = crate::prompt::wrap_tool_result(&name, &outcome.model_text());
         if !ok {
-            task.checkpoint.facts.push(format!("{name} 失败：{fenced}"));
+            crate::agent::push_fact(&mut task.checkpoint, format!("{name} 失败：{fenced}"));
         } else {
-            task.checkpoint.facts.push(format!("{name} 成功：{fenced}"));
+            crate::agent::push_fact(&mut task.checkpoint, format!("{name} 成功：{fenced}"));
             if name == "fs_delete" || name == "shell" {
                 task.checkpoint.actions.push(name.clone());
             }
-        }
-        // Keep facts bounded so the context does not grow without limit.
-        if task.checkpoint.facts.len() > 20 {
-            let drain = task.checkpoint.facts.len() - 20;
-            task.checkpoint.facts.drain(0..drain);
         }
         task.checkpoint.step = task.steps_done as u32;
         self.persist(task, TaskState::Running, None, None)?;
@@ -839,12 +834,7 @@ impl TaskRunner {
 
     fn build_request(&self, task: &Task) -> Result<ChatRequest> {
         let system = self.agent_system();
-        let mut facts = String::new();
-        for f in &task.checkpoint.facts {
-            facts.push_str("- ");
-            facts.push_str(f);
-            facts.push('\n');
-        }
+        let facts = crate::agent::facts_block(&task.checkpoint);
         let pending = task
             .checkpoint
             .pending_question
@@ -930,9 +920,10 @@ impl TaskRunner {
         let mut task = self.get(task_id)?;
         task.checkpoint.pending_call = None;
         task.checkpoint.denied_until = Some(self.deps.clock.now() + Duration::minutes(30));
-        task.checkpoint
-            .facts
-            .push("用户选择了 Not now（30 分钟内不再询问）".into());
+        crate::agent::push_fact(
+            &mut task.checkpoint,
+            "用户选择了 Not now（30 分钟内不再询问）".into(),
+        );
         // Denying stops the turn: the task goes to Paused and no runner is
         // spawned, so the UI shows an honest "已拒绝" instead of a task that
         // claims to be Running with nothing behind it.
@@ -1111,15 +1102,10 @@ impl TaskRunner {
         // text is not redacted: it is the user's own answer to the model, and masking a
         // key they typed on purpose would change what they said.
         let answer: String = answer.chars().filter(|c| !c.is_control()).collect();
-        task.checkpoint.facts.push(format!(
-            "用户回答：{}",
-            crate::prompt::wrap_user_answer(&answer)
-        ));
-        // Facts go into every later prompt, so the list needs a ceiling: one long answer
-        // used to be able to fill the context on its own.
-        while task.checkpoint.facts.len() > MAX_FACTS {
-            task.checkpoint.facts.remove(0);
-        }
+        crate::agent::push_fact(
+            &mut task.checkpoint,
+            format!("用户回答：{}", crate::prompt::wrap_user_answer(&answer)),
+        );
         task.checkpoint.pending_question = None;
         task.state = transition(task.state, TaskState::Running)?;
         task.updated_at = self.deps.clock.now();
@@ -1127,9 +1113,6 @@ impl TaskRunner {
         Ok(())
     }
 }
-
-/// How many facts a checkpoint carries into the next prompt.
-const MAX_FACTS: usize = 40;
 
 /// One-shot approval key: this tool with exactly these arguments.
 fn grant_key(name: &str, args: &serde_json::Value) -> String {

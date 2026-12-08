@@ -225,6 +225,120 @@ fn a_directory_is_not_evidence() {
 }
 
 #[test]
+fn a_cut_fact_keeps_its_fence_closed() {
+    // Cutting inside the fence dropped `</untrusted>`, so everything after the fact read as
+    // part of the quoted data: the label is what tells the model which text is not ours.
+    let mut cp = openclicky_core::agent::Checkpoint::default();
+    let long = format!(
+        "<untrusted source=\"fs_read\">\n{}\n</untrusted>",
+        "z".repeat(50_000)
+    );
+    openclicky_core::agent::push_fact(&mut cp, long);
+    let fact = &cp.facts[0];
+    assert!(
+        fact.ends_with("</untrusted>"),
+        "the fence is closed: {}",
+        &fact[fact.len().saturating_sub(40)..]
+    );
+    assert!(fact.starts_with("<untrusted source=\"fs_read\">"));
+    assert!(fact.contains("truncated"));
+}
+
+#[test]
+fn facts_are_bounded_by_count_size_and_prompt_budget() {
+    // The three limits live in one place, so a new caller cannot pick its own.
+    let mut cp = openclicky_core::agent::Checkpoint::default();
+    for i in 0..30 {
+        openclicky_core::agent::push_fact(&mut cp, format!("fact {i}"));
+    }
+    assert_eq!(
+        cp.facts.len(),
+        openclicky_core::agent::MAX_FACTS,
+        "oldest facts are dropped"
+    );
+    assert!(
+        cp.facts.last().unwrap().contains("fact 29"),
+        "the newest stays"
+    );
+
+    let mut one = openclicky_core::agent::Checkpoint::default();
+    openclicky_core::agent::push_fact(&mut one, "y".repeat(50_000));
+    assert!(one.facts[0].chars().count() <= openclicky_core::agent::MAX_FACT_CHARS + 80);
+    assert!(one.facts[0].contains("truncated"));
+
+    // And the block itself stops at the prompt budget, saying how much it left out.
+    let mut many = openclicky_core::agent::Checkpoint::default();
+    for i in 0..20 {
+        openclicky_core::agent::push_fact(&mut many, format!("{i}:{}", "z".repeat(1_100)));
+    }
+    let block = openclicky_core::agent::facts_block(&many);
+    assert!(
+        block.chars().count() <= openclicky_core::agent::MAX_FACTS_CHARS + 200,
+        "the block stays inside its budget, got {}",
+        block.chars().count()
+    );
+    assert!(
+        block.contains("older facts left out"),
+        "and says so: {block:.200}"
+    );
+}
+
+#[test]
+fn one_long_tool_result_cannot_fill_the_next_prompt() {
+    // A single `fs_read` used to put the whole file into the facts, and the facts go into
+    // every later prompt: the count was bounded, the size was not.
+    let c = script(vec![
+        tool_call("fs_read", json!({"path": "big.txt"})),
+        tool_call("finish", json!({"result": "done"})),
+    ]);
+    let task = c.runner.create("读那个文件").unwrap();
+    // The file has to be inside the task's own workspace, or the read is refused and the
+    // test proves nothing about long results.
+    let workspace = c
+        .runner
+        .tool_ctx(&c.runner.get(&task.id).unwrap())
+        .workspace;
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("big.txt"), "x".repeat(200_000)).unwrap();
+
+    c.runner.step(&task.id).unwrap();
+    c.runner.step(&task.id).unwrap();
+
+    let stored = c.runner.get(&task.id).unwrap();
+    let longest = stored
+        .checkpoint
+        .facts
+        .iter()
+        .map(|f| f.chars().count())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        longest <= openclicky_core::agent::MAX_FACT_CHARS + 80,
+        "a fact is bounded, got {longest} characters"
+    );
+    assert!(
+        stored
+            .checkpoint
+            .facts
+            .iter()
+            .any(|f| f.contains("truncated")),
+        "and it says it was cut: {:?}",
+        stored.checkpoint.facts.first()
+    );
+
+    let request = c.chat.last_request().expect("a turn must have happened");
+    let rendered: usize = request
+        .messages
+        .iter()
+        .map(|m| m.content.chars().count())
+        .sum();
+    assert!(
+        rendered < 40_000,
+        "the prompt stays bounded, got {rendered} characters"
+    );
+}
+
+#[test]
 fn a_step_records_the_tokens_the_provider_reported() {
     // The agent path parsed a token count and dropped it, so a step that read a big file
     // and one that answered from memory were the same line in the ledger.
