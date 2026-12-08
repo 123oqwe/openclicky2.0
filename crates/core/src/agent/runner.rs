@@ -50,6 +50,14 @@ pub const MAX_ACTIVE_TASKS: usize = 3;
 /// queue slot forever.
 const WAITING_TIMEOUT: Duration = Duration::hours(24);
 
+/// How long a task may sit in `Queued` before it is treated as never started.
+///
+/// `create` writes the row and the caller spawns the thread; if the process ends between
+/// the two, or the thread dies before its first write, the row stays `Queued` for ever and
+/// still counts against `MAX_ACTIVE_TASKS`. Three of those lock task creation with no
+/// explanation the user can act on.
+const QUEUE_TIMEOUT: Duration = Duration::minutes(10);
+
 pub struct TaskRunner {
     deps: Arc<AgentDeps>,
     /// One token per running task. A single runner-wide flag meant cancelling one task
@@ -998,6 +1006,9 @@ impl TaskRunner {
     /// Startup recovery: any running task without a recent heartbeat is paused.
     pub fn recover_interrupted(&self, now: DateTime<Utc>) -> Result<usize> {
         let mut recovered = 0;
+        // Nothing can be running a task that never left the queue, so this is the one
+        // state that is certainly abandoned at startup.
+        recovered += self.expire_stale_queued(now)?.len();
         // A row that will not parse still holds a queue slot, and every other
         // release path needs `from_row`. Park it here so the queue cannot wedge,
         // but only when it may be holding a slot: a finished task keeps its
@@ -1039,6 +1050,31 @@ impl TaskRunner {
             }
         }
         Ok(recovered)
+    }
+
+    /// Release queue slots held by tasks that never started.
+    ///
+    /// The task is parked rather than deleted: its goal and history stay, and the user can
+    /// retry it. What it must not do is keep counting against the concurrency limit.
+    pub fn expire_stale_queued(&self, now: DateTime<Utc>) -> Result<Vec<String>> {
+        let cutoff = now - QUEUE_TIMEOUT;
+        let mut expired = Vec::new();
+        for row in self.deps.store.list_tasks(Some("queued"))? {
+            if row.updated_at > cutoff {
+                continue;
+            }
+            let Ok(mut task) = from_row(row) else {
+                continue;
+            };
+            task.epoch += 1;
+            task.state = TaskState::Paused;
+            task.error_code = Some("never_started".into());
+            task.result = Some("这个任务从未开始，已释放队列名额，可以重试".into());
+            task.updated_at = now;
+            self.deps.store.upsert_task(&to_row(&task)?)?;
+            expired.push(task.id);
+        }
+        Ok(expired)
     }
 
     /// Run until terminal, cancelled, or waiting for the user.

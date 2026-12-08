@@ -339,6 +339,47 @@ fn one_long_tool_result_cannot_fill_the_next_prompt() {
 }
 
 #[test]
+fn a_task_that_never_started_stops_holding_a_slot() {
+    // `create` writes the row and the caller spawns the thread. If the process ends
+    // between the two, the row stays `Queued` for ever and still counts against the
+    // concurrency limit - three of those and every new task is refused.
+    let c = script(vec![tool_call("finish", json!({"result": "done"}))]);
+    let mut ids = Vec::new();
+    for i in 0..openclicky_core::agent::runner::MAX_ACTIVE_TASKS {
+        ids.push(c.runner.create(&format!("task {i}")).unwrap().id);
+    }
+    assert!(
+        c.runner.create("one more").is_err(),
+        "the limit is reached, which is the state the bug wedges"
+    );
+
+    // Ten minutes later, nothing was ever started: the queue must not stay full.
+    let later = chrono::Utc::now() + chrono::Duration::minutes(11);
+    let expired = c.runner.expire_stale_queued(later).unwrap();
+    assert_eq!(expired.len(), ids.len(), "every wedged row is released");
+    assert!(
+        c.runner.create("now it works").is_ok(),
+        "and a new task can be created again"
+    );
+
+    for id in ids {
+        let task = c.runner.get(&id).unwrap();
+        assert_eq!(task.state, TaskState::Paused);
+        assert_eq!(task.error_code.as_deref(), Some("never_started"));
+    }
+}
+
+#[test]
+fn a_task_created_just_now_keeps_its_slot() {
+    // The sweep must not eat a task whose thread has simply not reached its first write.
+    let c = script(vec![tool_call("finish", json!({"result": "done"}))]);
+    let task = c.runner.create("fresh").unwrap();
+    let expired = c.runner.expire_stale_queued(chrono::Utc::now()).unwrap();
+    assert!(expired.is_empty(), "a fresh queue row is not stale");
+    assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Queued);
+}
+
+#[test]
 fn a_step_records_the_tokens_the_provider_reported() {
     // The agent path parsed a token count and dropped it, so a step that read a big file
     // and one that answered from memory were the same line in the ledger.

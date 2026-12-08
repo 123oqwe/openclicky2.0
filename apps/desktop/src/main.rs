@@ -1266,15 +1266,21 @@ fn main() {
             let config = state.config.clone();
             app.manage(state);
 
-            // A task left `running` by a crash has no live heartbeat; a task that
-            // has waited on a human for a day should release its queue slot.
+            // A task left `running` by a crash has no live heartbeat; a task that has
+            // waited on a human for a day should release its queue slot; and a task that
+            // never started must not hold one for ever. `recover_interrupted` covers the
+            // first and the third.
             let now = chrono::Utc::now();
             let _ = tasks.recover_interrupted(now);
             let _ = tasks.expire_stale_waiting(now);
             let watchdog = tasks.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(600));
-                let _ = watchdog.expire_stale_waiting(chrono::Utc::now());
+                let now = chrono::Utc::now();
+                let _ = watchdog.expire_stale_waiting(now);
+                // A thread that died between `create` and its first write leaves a row
+                // that only this sweep can free while the window is open.
+                let _ = watchdog.expire_stale_queued(now);
             });
 
             // The scheduler `routines.rs` was written for. Nothing called `decide()`
