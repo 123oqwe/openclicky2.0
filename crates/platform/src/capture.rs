@@ -39,7 +39,7 @@ impl ScreenSource for XcapScreen {
                 map_err(e)
             }
         })?;
-        Ok(monitors
+        let mut displays = monitors
             .iter()
             .enumerate()
             .map(|(i, m)| DisplayInfo {
@@ -52,9 +52,15 @@ impl ScreenSource for XcapScreen {
                 height: m.height().unwrap_or(0) as f64,
                 scale: m.scale_factor().unwrap_or(1.0) as f64,
                 is_primary: m.is_primary().unwrap_or(i == 0),
-                is_cursor_display: i == 0,
+                // Filled in below: a display is the cursor's because the cursor is
+                // inside it, not because it happens to be index zero. That was the
+                // lie here, and on two screens it pointed every capture at the
+                // primary one while the person was looking at the other.
+                is_cursor_display: false,
             })
-            .collect())
+            .collect::<Vec<_>>();
+        mark_cursor_display(&mut displays, cursor_position());
+        Ok(displays)
     }
 
     fn capture_all(
@@ -133,8 +139,100 @@ fn downscale(img: &image::DynamicImage, max_edge: u32) -> image::DynamicImage {
     img.resize_exact(nw, nh, image::imageops::FilterType::Triangle)
 }
 
+/// Whether a point is inside a display, in the display server's own coordinates.
+fn contains(d: &DisplayInfo, x: f64, y: f64) -> bool {
+    x >= d.origin_x && x < d.origin_x + d.width && y >= d.origin_y && y < d.origin_y + d.height
+}
+
+/// Point `is_cursor_display` at the display the cursor is in.
+///
+/// Falls back to the primary display when the cursor cannot be read or sits outside
+/// every reported display — a virtual desktop can report bounds that do not tile, and
+/// guessing nothing is worse than guessing the primary one.
+fn mark_cursor_display(displays: &mut [DisplayInfo], cursor: Option<(f64, f64)>) {
+    let found = cursor.and_then(|(x, y)| displays.iter().position(|d| contains(d, x, y)));
+    let chosen = found.or_else(|| displays.iter().position(|d| d.is_primary));
+    for (i, d) in displays.iter_mut().enumerate() {
+        d.is_cursor_display = Some(i) == chosen;
+    }
+}
+
 fn cursor_position() -> Option<(f64, f64)> {
     use enigo::{Enigo, Mouse, Settings};
     let enigo = Enigo::new(&Settings::default()).ok()?;
     enigo.location().ok().map(|(x, y)| (x as f64, y as f64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn display(index: usize, x: f64, y: f64, w: f64, h: f64, primary: bool) -> DisplayInfo {
+        DisplayInfo {
+            index,
+            id: index as u32,
+            name: format!("display {index}"),
+            origin_x: x,
+            origin_y: y,
+            width: w,
+            height: h,
+            scale: 1.0,
+            is_primary: primary,
+            is_cursor_display: false,
+        }
+    }
+
+    /// The laptop screen on the left, an external one to its right.
+    fn two_screens() -> Vec<DisplayInfo> {
+        vec![
+            display(0, 0.0, 0.0, 1440.0, 900.0, true),
+            display(1, 1440.0, 0.0, 2560.0, 1440.0, false),
+        ]
+    }
+
+    #[test]
+    fn the_cursor_marks_the_second_screen_when_it_is_there() {
+        let mut d = two_screens();
+        mark_cursor_display(&mut d, Some((2000.0, 400.0)));
+        assert_eq!(d.iter().filter(|d| d.is_cursor_display).count(), 1);
+        assert!(d[1].is_cursor_display, "the cursor is inside display 1");
+        assert!(!d[0].is_cursor_display);
+    }
+
+    #[test]
+    fn the_cursor_marks_the_first_screen_when_it_is_there() {
+        let mut d = two_screens();
+        mark_cursor_display(&mut d, Some((10.0, 10.0)));
+        assert!(d[0].is_cursor_display);
+        assert!(!d[1].is_cursor_display);
+    }
+
+    #[test]
+    fn an_unknown_cursor_falls_back_to_the_primary_display() {
+        let mut d = two_screens();
+        mark_cursor_display(&mut d, None);
+        assert!(d[0].is_cursor_display, "the primary screen is the safe guess");
+        assert!(!d[1].is_cursor_display);
+    }
+
+    #[test]
+    fn a_cursor_outside_every_display_falls_back_to_the_primary() {
+        let mut d = two_screens();
+        mark_cursor_display(&mut d, Some((-500.0, -500.0)));
+        assert!(d[0].is_cursor_display);
+        assert_eq!(d.iter().filter(|d| d.is_cursor_display).count(), 1);
+    }
+
+    #[test]
+    fn exactly_one_display_is_ever_the_cursors() {
+        let mut d = two_screens();
+        for point in [(0.0, 0.0), (1439.0, 899.0), (1440.0, 0.0), (3999.0, 1439.0)] {
+            mark_cursor_display(&mut d, Some(point));
+            assert_eq!(
+                d.iter().filter(|d| d.is_cursor_display).count(),
+                1,
+                "point {point:?} must land on exactly one display"
+            );
+        }
+    }
 }
