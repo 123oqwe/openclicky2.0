@@ -225,6 +225,45 @@ fn a_directory_is_not_evidence() {
 }
 
 #[test]
+fn facts_are_bounded_by_count_size_and_prompt_budget() {
+    // The three limits live in one place, so a new caller cannot pick its own.
+    let mut cp = openclicky_core::agent::Checkpoint::default();
+    for i in 0..30 {
+        openclicky_core::agent::push_fact(&mut cp, format!("fact {i}"));
+    }
+    assert_eq!(
+        cp.facts.len(),
+        openclicky_core::agent::MAX_FACTS,
+        "oldest facts are dropped"
+    );
+    assert!(
+        cp.facts.last().unwrap().contains("fact 29"),
+        "the newest stays"
+    );
+
+    let mut one = openclicky_core::agent::Checkpoint::default();
+    openclicky_core::agent::push_fact(&mut one, "y".repeat(50_000));
+    assert!(one.facts[0].chars().count() <= openclicky_core::agent::MAX_FACT_CHARS + 80);
+    assert!(one.facts[0].contains("truncated"));
+
+    // And the block itself stops at the prompt budget, saying how much it left out.
+    let mut many = openclicky_core::agent::Checkpoint::default();
+    for i in 0..20 {
+        openclicky_core::agent::push_fact(&mut many, format!("{i}:{}", "z".repeat(1_100)));
+    }
+    let block = openclicky_core::agent::facts_block(&many);
+    assert!(
+        block.chars().count() <= openclicky_core::agent::MAX_FACTS_CHARS + 200,
+        "the block stays inside its budget, got {}",
+        block.chars().count()
+    );
+    assert!(
+        block.contains("older facts left out"),
+        "and says so: {block:.200}"
+    );
+}
+
+#[test]
 fn one_long_tool_result_cannot_fill_the_next_prompt() {
     // A single `fs_read` used to put the whole file into the facts, and the facts go into
     // every later prompt: the count was bounded, the size was not.
