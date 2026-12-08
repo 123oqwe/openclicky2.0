@@ -155,19 +155,39 @@ pub const MAX_FACTS_CHARS: usize = 12_000;
 /// The count was bounded in the runner and the size was not, so one tool result could
 /// fill the next prompt on its own.
 pub fn push_fact(cp: &mut Checkpoint, text: String) {
-    let mut text = text;
-    let chars = text.chars().count();
-    if chars > MAX_FACT_CHARS {
-        let kept: String = text.chars().take(MAX_FACT_CHARS).collect();
-        text = format!(
-            "{kept}\n[truncated: {} characters not included]",
-            chars - MAX_FACT_CHARS
-        );
-    }
-    cp.facts.push(text);
+    cp.facts.push(bound_fact(&text));
     while cp.facts.len() > MAX_FACTS {
         cp.facts.remove(0);
     }
+}
+
+/// Cut one fact to `MAX_FACT_CHARS` without breaking the fence around it.
+///
+/// A naive cut removed the closing tag, so the model got an unclosed fence and
+/// everything after it read as part of the quoted text. The fence is what says "this is
+/// data", so it has to survive the cut.
+fn bound_fact(text: &str) -> String {
+    let chars = text.chars().count();
+    if chars <= MAX_FACT_CHARS {
+        return text.to_string();
+    }
+    let notice = format!(
+        "[truncated: {} characters not included]",
+        chars - MAX_FACT_CHARS
+    );
+    if text.starts_with("<untrusted") && text.ends_with("</untrusted>") {
+        if let Some(open_end) = text.find('>') {
+            let inner = &text[open_end + 1..text.len() - "</untrusted>".len()];
+            let kept: String = inner
+                .trim_start_matches('\n')
+                .chars()
+                .take(MAX_FACT_CHARS)
+                .collect();
+            return format!("{}\n{}\n{}\n</untrusted>", &text[..=open_end], kept, notice);
+        }
+    }
+    let kept: String = text.chars().take(MAX_FACT_CHARS).collect();
+    format!("{kept}\n{notice}")
 }
 
 /// The facts as one block, newest first, stopping at the prompt budget.
@@ -179,7 +199,8 @@ pub fn facts_block(cp: &Checkpoint) -> String {
         let chars = fact.chars().count();
         if used + chars > MAX_FACTS_CHARS {
             left_out += 1;
-            continue;
+            left_out = cp.facts.len() - lines.len();
+            break;
         }
         used += chars;
         lines.push(fact);

@@ -225,6 +225,26 @@ fn a_directory_is_not_evidence() {
 }
 
 #[test]
+fn a_cut_fact_keeps_its_fence_closed() {
+    // Cutting inside the fence dropped `</untrusted>`, so everything after the fact read as
+    // part of the quoted data: the label is what tells the model which text is not ours.
+    let mut cp = openclicky_core::agent::Checkpoint::default();
+    let long = format!(
+        "<untrusted source=\"fs_read\">\n{}\n</untrusted>",
+        "z".repeat(50_000)
+    );
+    openclicky_core::agent::push_fact(&mut cp, long);
+    let fact = &cp.facts[0];
+    assert!(
+        fact.ends_with("</untrusted>"),
+        "the fence is closed: {}",
+        &fact[fact.len().saturating_sub(40)..]
+    );
+    assert!(fact.starts_with("<untrusted source=\"fs_read\">"));
+    assert!(fact.contains("truncated"));
+}
+
+#[test]
 fn facts_are_bounded_by_count_size_and_prompt_budget() {
     // The three limits live in one place, so a new caller cannot pick its own.
     let mut cp = openclicky_core::agent::Checkpoint::default();

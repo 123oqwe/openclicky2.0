@@ -920,9 +920,10 @@ impl TaskRunner {
         let mut task = self.get(task_id)?;
         task.checkpoint.pending_call = None;
         task.checkpoint.denied_until = Some(self.deps.clock.now() + Duration::minutes(30));
-        task.checkpoint
-            .facts
-            .push("用户选择了 Not now（30 分钟内不再询问）".into());
+        crate::agent::push_fact(
+            &mut task.checkpoint,
+            "用户选择了 Not now（30 分钟内不再询问）".into(),
+        );
         // Denying stops the turn: the task goes to Paused and no runner is
         // spawned, so the UI shows an honest "已拒绝" instead of a task that
         // claims to be Running with nothing behind it.
