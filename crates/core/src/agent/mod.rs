@@ -198,7 +198,6 @@ pub fn facts_block(cp: &Checkpoint) -> String {
     for fact in cp.facts.iter().rev() {
         let chars = fact.chars().count();
         if used + chars > MAX_FACTS_CHARS {
-            left_out += 1;
             left_out = cp.facts.len() - lines.len();
             break;
         }
