@@ -211,7 +211,10 @@ mod tests {
     fn an_unknown_cursor_falls_back_to_the_primary_display() {
         let mut d = two_screens();
         mark_cursor_display(&mut d, None);
-        assert!(d[0].is_cursor_display, "the primary screen is the safe guess");
+        assert!(
+            d[0].is_cursor_display,
+            "the primary screen is the safe guess"
+        );
         assert!(!d[1].is_cursor_display);
     }
 

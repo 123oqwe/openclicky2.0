@@ -1,4 +1,2 @@
-check: cargo test -q -p openclicky-platform --lib capture 2>&1 | grep -q "the_cursor_marks_the_second_screen_when_it_is_there"
-break: crates/platform/src/capture.rs
-BREAK: chosen = Some(0)
-expect: FAILED
+platform: any
+the-cursor-display-is-the-one-the-cursor-is-on|python3 scripts/break-one.py crates/platform/src/capture.rs "    let chosen = found.or_else(|| displays.iter().position(|d| d.is_primary));" "    let chosen = Some(0);"|cargo test -q -p openclicky-platform --lib capture
