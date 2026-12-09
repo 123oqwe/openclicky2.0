@@ -480,6 +480,46 @@ fn note_overlay_origin_problem(issues: &mut Vec<String>, reason: &str) -> bool {
     true
 }
 
+/// Put the overlay above the menu bar, where macOS stops moving it.
+///
+/// A normal-level window cannot cover the menu bar, so `set_position` to the
+/// monitor origin comes back 33 points lower and the canvas — which subtracts the
+/// origin it reads — draws every pointer that far off. Compensating for the clamp
+/// means hard-coding 33, which differs per macOS version, per display with a
+/// notch, and per which edge the Dock is on.
+///
+/// `NSScreenSaverWindowLevel` (1000) is above the menu bar's own level, so the
+/// request sticks. `CanJoinAllSpaces | FullScreenAuxiliary` keeps the overlay on
+/// whatever Space the person is in, which is the other half of being a decoration.
+#[cfg(target_os = "macos")]
+fn raise_overlay_above_the_menu_bar(window: &tauri::WebviewWindow) -> Result<(), String> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+
+    #[allow(dead_code)]
+    const NS_SCREEN_SAVER_WINDOW_LEVEL: isize = 1000;
+    // NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary
+    #[allow(dead_code)]
+    const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+    #[allow(dead_code)]
+    const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+
+    let handle = window.ns_window().map_err(|e| e.to_string())?;
+    if handle.is_null() {
+        return Err("the window has no NSWindow yet".into());
+    }
+    let ns_window = handle as *mut AnyObject;
+    // SAFETY: `ns_window` is the NSWindow Tauri just handed over for this live
+    // webview window. Both calls are AppKit setters that take a scalar, and neither
+    // retains or frees the receiver.
+    unsafe {
+        let _: () = msg_send![ns_window, setLevel: NS_SCREEN_SAVER_WINDOW_LEVEL];
+        let behavior: usize = CAN_JOIN_ALL_SPACES | FULL_SCREEN_AUXILIARY;
+        let _: () = msg_send![ns_window, setCollectionBehavior: behavior];
+    }
+    Ok(())
+}
+
 /// The window landed somewhere other than where it was put.
 ///
 /// Returned as the sentence the banner shows, or `None` when they agree. A pure
@@ -1253,11 +1293,25 @@ fn main() {
                 // bounds and alpha were right, `onscreen` was false, and the
                 // canvas never reached the display. Covering the monitor by hand
                 // gets the same geometry without the transition.
+                // Before the position, not after: macOS refuses to put a normal
+                // window under the menu bar, so the request comes back 33 points
+                // lower and the canvas — which subtracts the origin it reads —
+                // draws every pointer that far off. A level above the menu bar is
+                // what makes the request stick instead of compensating for it.
+                #[cfg(target_os = "macos")]
+                let raised = raise_overlay_above_the_menu_bar(&overlay);
                 if let Ok(Some(monitor)) = overlay.primary_monitor() {
                     let size = monitor.size();
                     let origin = monitor.position();
                     let _ = overlay.set_position(tauri::PhysicalPosition::new(origin.x, origin.y));
                     let _ = overlay.set_size(tauri::PhysicalSize::new(size.width, size.height));
+                }
+                // Nothing manages AppState yet at setup, so this line cannot reach
+                // the banner the way the origin check does. It goes to stderr and
+                // the resize handler reports what it can observe instead.
+                #[cfg(target_os = "macos")]
+                if let Err(why) = raised {
+                    eprintln!("overlay: could not raise above the menu bar: {why}");
                 }
                 // Measured with a CGWindowList sampler: the level goes 0, then 5
                 // when it is set here, then back to 0 about 20ms after this

@@ -3305,6 +3305,7 @@ name = "openclicky-desktop"
 version = "2.2.0"
 dependencies = [
  "chrono",
+ "objc2",
  "openclicky-core",
  "openclicky-platform",
  "serde",
