@@ -51,3 +51,33 @@ test('a clamps-below-the-menu-bar window is not the same as one at zero', () => 
     'the transform has to move by the origin; a zero offset here is the #140 bug',
   );
 });
+
+// #88: the plan can carry strokes for a display this window does not cover.
+{
+  const { inWindow } = require('./dist/overlay-coords.js');
+  const size = { width: 1440, height: 900 };
+
+  test('a point on the covered display is inside', () => {
+    assert.equal(inWindow({ x: 700, y: 400 }, { x: 0, y: 0 }, size, 8), true);
+  });
+
+  test('a point on the display to the right is outside', () => {
+    // The overlay covers 0..1440; this point belongs to the second display, which
+    // is exactly the case that used to draw a pointer onto this canvas.
+    assert.equal(inWindow({ x: 2000, y: 400 }, { x: 0, y: 0 }, size, 8), false);
+  });
+
+  test('a point on the display to the left, at a negative origin, is outside', () => {
+    assert.equal(inWindow({ x: -100, y: 400 }, { x: 0, y: 0 }, size, 8), false);
+  });
+
+  test('the window origin moves the window, not the plan', () => {
+    // Same point, window placed on the second display instead.
+    assert.equal(inWindow({ x: 2000, y: 400 }, { x: 1440, y: 0 }, size, 8), true);
+  });
+
+  test('a stroke just past the edge keeps its visible half', () => {
+    assert.equal(inWindow({ x: 1444, y: 400 }, { x: 0, y: 0 }, size, 8), true);
+    assert.equal(inWindow({ x: 1500, y: 400 }, { x: 0, y: 0 }, size, 8), false);
+  });
+}
