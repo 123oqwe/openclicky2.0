@@ -490,6 +490,31 @@ fn a_failed_task_stops_after_three_resumes() {
 }
 
 #[test]
+fn a_stale_resume_cannot_lift_a_row_twice() {
+    // `resume` used to read, add one and write the row back. Two resumers could both
+    // count the same attempt; the write is one statement, conditioned on state and epoch.
+    let c = script(vec![]);
+    let task = c.runner.create("会失败的任务").unwrap();
+    let token = Default::default();
+    let _ = c.runner.run(&task.id, &token);
+    let row = c.store.task(&task.id).unwrap().expect("a row");
+    assert_eq!(row.state, "failed");
+
+    let won = c
+        .store
+        .resume_failed(&task.id, row.epoch, "instance-a", c.clock.now_utc())
+        .unwrap();
+    assert!(won, "the first resume wins");
+    let lost = c
+        .store
+        .resume_failed(&task.id, row.epoch, "instance-b", c.clock.now_utc())
+        .unwrap();
+    assert!(!lost, "the same epoch cannot win twice");
+    assert_eq!(c.runner.get(&task.id).unwrap().retries, 1, "counted once");
+    assert_eq!(c.runner.get(&task.id).unwrap().owner, "instance-a");
+}
+
+#[test]
 fn a_task_belongs_to_the_runner_that_made_it() {
     // `owner` was the literal "local" for every task ever created, which claimed a
     // multi-runner story that did not exist.
