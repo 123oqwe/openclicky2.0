@@ -16,3 +16,9 @@ openclicky-platform = { path = "../../crates/platform" }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+
+# `msg_send!` is the whole of what the overlay needs from AppKit: one level and
+# one collection behaviour. Pulling in objc2-app-kit for two integers would be a
+# binding surface this crate does not otherwise touch.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
