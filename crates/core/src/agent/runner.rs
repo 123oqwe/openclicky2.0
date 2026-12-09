@@ -389,7 +389,7 @@ impl TaskRunner {
                 &mut task,
                 TaskState::CompletedUnverified,
                 Some(text),
-                Some("no_evidence".into()),
+                Some(crate::error::TaskCode::NoEvidence.as_str().into()),
             )?;
             return Ok(StepOutcome {
                 state: task.state,
@@ -577,7 +577,7 @@ impl TaskRunner {
                 task,
                 name.clone(),
                 ToolOutcome::Failed {
-                    code: "unknown_tool".into(),
+                    code: crate::error::TaskCode::UnknownTool.as_str().into(),
                     message: name,
                 },
             );
@@ -695,7 +695,7 @@ impl TaskRunner {
     fn run_tool(&self, task: &Task, ctx: &ToolCtx, call: &PendingCall) -> Result<ToolOutcome> {
         let Some(tool) = self.deps.tools.get(&call.name) else {
             return Ok(ToolOutcome::Failed {
-                code: "unknown_tool".into(),
+                code: crate::error::TaskCode::UnknownTool.as_str().into(),
                 message: call.name.clone(),
             });
         };
@@ -741,7 +741,11 @@ impl TaskRunner {
         let now = self.deps.clock.now();
         let (ok, code, summary) = match &outcome {
             ToolOutcome::Ok { summary, .. } => (true, None, summary.clone()),
-            ToolOutcome::Denied { reason } => (false, Some("denied".to_string()), reason.clone()),
+            ToolOutcome::Denied { reason } => (
+                false,
+                Some(crate::error::TaskCode::Denied.as_str().into()),
+                reason.clone(),
+            ),
             ToolOutcome::Failed { code, message } => (false, Some(code.clone()), message.clone()),
         };
         self.deps.store.record_step(&StepRecord {
@@ -823,7 +827,7 @@ impl TaskRunner {
         } else {
             (
                 TaskState::CompletedUnverified,
-                Some("no_evidence".to_string()),
+                Some(crate::error::TaskCode::NoEvidence.as_str().into()),
             )
         };
         let msg = result.clone();
@@ -946,7 +950,7 @@ impl TaskRunner {
         // claims to be Running with nothing behind it.
         if task.state == TaskState::WaitingApproval {
             task.state = TaskState::Paused;
-            task.error_code = Some("denied".into());
+            task.error_code = Some(crate::error::TaskCode::Denied.as_str().into());
         }
         task.updated_at = self.deps.clock.now();
         self.deps.store.upsert_task(&to_row(&task)?)?;
@@ -1016,7 +1020,7 @@ impl TaskRunner {
             };
             task.epoch += 1;
             task.state = TaskState::Paused;
-            task.error_code = Some("waiting_timeout".into());
+            task.error_code = Some(crate::error::TaskCode::WaitingTimeout.as_str().into());
             task.result = Some("等太久了，任务已暂停。需要的话重新开始。".into());
             task.updated_at = now;
             self.deps.store.upsert_task(&to_row(&task)?)?;
@@ -1051,9 +1055,12 @@ impl TaskRunner {
             if !holds_a_slot {
                 continue;
             }
-            self.deps
-                .store
-                .park_unreadable(&row.id, "unreadable", &repaired, now)?;
+            self.deps.store.park_unreadable(
+                &row.id,
+                crate::error::TaskCode::Unreadable.as_str(),
+                &repaired,
+                now,
+            )?;
             recovered += 1;
         }
         // No thread survived the restart, so every queued row is abandoned here,
@@ -1073,7 +1080,7 @@ impl TaskRunner {
                 };
                 task.epoch += 1;
                 task.state = TaskState::Paused;
-                task.error_code = Some("interrupted".into());
+                task.error_code = Some(crate::error::TaskCode::Interrupted.as_str().into());
                 task.result = Some("上次运行被中断，可以重试".into());
                 task.updated_at = now;
                 self.deps.store.upsert_task(&to_row(&task)?)?;
@@ -1245,7 +1252,7 @@ fn park_queued_older_than(
         let parked = runner.deps.store.park_queued(
             &row.id,
             row.epoch,
-            "never_started",
+            crate::error::TaskCode::NeverStarted.as_str(),
             "这个任务从未开始，已释放队列名额，可以重试",
             now,
         )?;

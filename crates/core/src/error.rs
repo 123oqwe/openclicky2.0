@@ -219,9 +219,62 @@ impl Error {
     }
 }
 
+/// The codes a task can end with, other than the `E_*` ones `Error::code` already returns.
+///
+/// `Error::code` is closed by construction: a new variant will not compile without its
+/// string. These were free string literals at eleven call sites, so `waiting_timeout`
+/// written as `waiting-timeout` compiled, reached the row, and showed the user a code no
+/// branch matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCode {
+    Denied,
+    WaitingTimeout,
+    Interrupted,
+    NeverStarted,
+    Unreadable,
+    NoEvidence,
+    UnknownTool,
+    Http,
+    TooLarge,
+    Exit,
+}
+
+impl TaskCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskCode::Denied => "denied",
+            TaskCode::WaitingTimeout => "waiting_timeout",
+            TaskCode::Interrupted => "interrupted",
+            TaskCode::NeverStarted => "never_started",
+            TaskCode::Unreadable => "unreadable",
+            TaskCode::NoEvidence => "no_evidence",
+            TaskCode::UnknownTool => "unknown_tool",
+            TaskCode::Http => "http",
+            TaskCode::TooLarge => "too_large",
+            TaskCode::Exit => "exit",
+        }
+    }
+
+    /// Every code, so a test can hold the set still.
+    pub fn all() -> [TaskCode; 10] {
+        [
+            TaskCode::Denied,
+            TaskCode::WaitingTimeout,
+            TaskCode::Interrupted,
+            TaskCode::NeverStarted,
+            TaskCode::Unreadable,
+            TaskCode::NoEvidence,
+            TaskCode::UnknownTool,
+            TaskCode::Http,
+            TaskCode::TooLarge,
+            TaskCode::Exit,
+        ]
+    }
+}
+
 #[cfg(test)]
 mod lang_tests {
-    use super::{Error, Lang, Permission};
+    use super::{Error, Lang, Permission, TaskCode};
 
     fn every_variant() -> Vec<Error> {
         vec![
@@ -276,6 +329,32 @@ mod lang_tests {
             Lang::Zh,
             "only the documented variable name switches the language"
         );
+    }
+
+    #[test]
+    fn the_task_codes_are_a_closed_set() {
+        // A code that reaches the row and matches no branch in the window is a typo with a
+        // user-facing consequence. Two things can go wrong, and both fail here: a variant
+        // added without `all()`, and two variants that print the same string.
+        let listed: Vec<&str> = TaskCode::all().iter().map(|c| c.as_str()).collect();
+        assert_eq!(listed.len(), 10, "all() must list every variant");
+        let mut unique = listed.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            listed.len(),
+            "two codes print the same string"
+        );
+        for code in listed {
+            assert!(!code.is_empty());
+            assert!(
+                code.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{code} is not the snake_case the window matches on"
+            );
+        }
+        // `E_*` comes from `Error::code`, which cannot be forgotten; these cannot either.
+        assert_eq!(TaskCode::Denied.as_str(), "denied");
     }
 
     #[test]

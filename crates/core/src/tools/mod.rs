@@ -195,7 +195,7 @@ impl Tool for FetchUrl {
         )?;
         if resp.status >= 400 {
             return Ok(ToolOutcome::Failed {
-                code: "http".into(),
+                code: crate::error::TaskCode::Http.as_str().into(),
                 message: format!("status {}", resp.status),
             });
         }
@@ -230,13 +230,13 @@ impl Tool for HttpGetJson {
             .get(&url, &[], std::time::Duration::from_secs(20))?;
         if resp.status >= 400 {
             return Ok(ToolOutcome::Failed {
-                code: "http".into(),
+                code: crate::error::TaskCode::Http.as_str().into(),
                 message: format!("status {}", resp.status),
             });
         }
         if resp.body.len() > 1_000_000 {
             return Ok(ToolOutcome::Failed {
-                code: "too_large".into(),
+                code: crate::error::TaskCode::TooLarge.as_str().into(),
                 message: "response over 1MB".into(),
             });
         }
@@ -397,7 +397,7 @@ fn shell_outcome(out: crate::ports::CommandOutput) -> ToolOutcome {
         }
     } else {
         ToolOutcome::Failed {
-            code: "exit".into(),
+            code: crate::error::TaskCode::Exit.as_str().into(),
             message: text,
         }
     }
