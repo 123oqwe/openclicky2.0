@@ -222,54 +222,51 @@ impl Error {
 /// The codes a task can end with, other than the `E_*` ones `Error::code` already returns.
 ///
 /// `Error::code` is closed by construction: a new variant will not compile without its
-/// string. These were free string literals at eleven call sites, so `waiting_timeout`
+/// string. These were free string literals at fourteen call sites, so `waiting_timeout`
 /// written as `waiting-timeout` compiled, reached the row, and showed the user a code no
 /// branch matched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskCode {
-    Denied,
-    WaitingTimeout,
-    Interrupted,
-    NeverStarted,
-    Unreadable,
-    NoEvidence,
-    UnknownTool,
-    Http,
-    TooLarge,
-    Exit,
+///
+/// One macro defines the variants, their strings and the list, so a variant cannot exist
+/// without appearing in `all()`. A hand-written list beside the enum was the first version
+/// of this, and it could not catch the one mistake that matters — a new variant the list
+/// forgot.
+macro_rules! task_codes {
+    ($($variant:ident => $text:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum TaskCode {
+            $($variant),+
+        }
+
+        impl TaskCode {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(TaskCode::$variant => $text),+
+                }
+            }
+
+            /// Every code, from the same declaration that made the variants.
+            pub fn all() -> &'static [TaskCode] {
+                &[$(TaskCode::$variant),+]
+            }
+        }
+    };
 }
 
-impl TaskCode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TaskCode::Denied => "denied",
-            TaskCode::WaitingTimeout => "waiting_timeout",
-            TaskCode::Interrupted => "interrupted",
-            TaskCode::NeverStarted => "never_started",
-            TaskCode::Unreadable => "unreadable",
-            TaskCode::NoEvidence => "no_evidence",
-            TaskCode::UnknownTool => "unknown_tool",
-            TaskCode::Http => "http",
-            TaskCode::TooLarge => "too_large",
-            TaskCode::Exit => "exit",
-        }
-    }
-
-    /// Every code, so a test can hold the set still.
-    pub fn all() -> [TaskCode; 10] {
-        [
-            TaskCode::Denied,
-            TaskCode::WaitingTimeout,
-            TaskCode::Interrupted,
-            TaskCode::NeverStarted,
-            TaskCode::Unreadable,
-            TaskCode::NoEvidence,
-            TaskCode::UnknownTool,
-            TaskCode::Http,
-            TaskCode::TooLarge,
-            TaskCode::Exit,
-        ]
-    }
+task_codes! {
+    Denied => "denied",
+    WaitingTimeout => "waiting_timeout",
+    Interrupted => "interrupted",
+    NeverStarted => "never_started",
+    Unreadable => "unreadable",
+    NoEvidence => "no_evidence",
+    UnknownTool => "unknown_tool",
+    TooManySteps => "too_many_steps",
+    Budget => "budget",
+    Permission => "permission",
+    Loop => "loop",
+    Http => "http",
+    TooLarge => "too_large",
+    Exit => "exit",
 }
 
 #[cfg(test)]
@@ -333,28 +330,36 @@ mod lang_tests {
 
     #[test]
     fn the_task_codes_are_a_closed_set() {
-        // A code that reaches the row and matches no branch in the window is a typo with a
-        // user-facing consequence. Two things can go wrong, and both fail here: a variant
-        // added without `all()`, and two variants that print the same string.
-        let listed: Vec<&str> = TaskCode::all().iter().map(|c| c.as_str()).collect();
-        assert_eq!(listed.len(), 10, "all() must list every variant");
-        let mut unique = listed.clone();
-        unique.sort_unstable();
-        unique.dedup();
+        // The macro generates the variants and `all()` together, so completeness is a
+        // property of the declaration. What this pins is the *mapping*: a string that
+        // drifts, duplicates another, or stops matching what the window expects fails here.
+        let expected = [
+            "denied",
+            "waiting_timeout",
+            "interrupted",
+            "never_started",
+            "unreadable",
+            "no_evidence",
+            "unknown_tool",
+            "too_many_steps",
+            "budget",
+            "permission",
+            "loop",
+            "http",
+            "too_large",
+            "exit",
+        ];
+        let actual: Vec<&str> = TaskCode::all().iter().map(|c| c.as_str()).collect();
         assert_eq!(
-            unique.len(),
-            listed.len(),
-            "two codes print the same string"
+            actual, expected,
+            "the code set is what the window matches on"
         );
-        for code in listed {
-            assert!(!code.is_empty());
+        for code in &actual {
             assert!(
                 code.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
                 "{code} is not the snake_case the window matches on"
             );
         }
-        // `E_*` comes from `Error::code`, which cannot be forgotten; these cannot either.
-        assert_eq!(TaskCode::Denied.as_str(), "denied");
     }
 
     #[test]

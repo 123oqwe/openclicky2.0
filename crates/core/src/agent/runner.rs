@@ -314,7 +314,7 @@ impl TaskRunner {
                 &mut task,
                 TaskState::Failed,
                 Some(msg.clone()),
-                Some("too_many_steps".into()),
+                Some(crate::error::TaskCode::TooManySteps.as_str().into()),
             )?;
             return Ok(StepOutcome {
                 state: task.state,
@@ -336,7 +336,7 @@ impl TaskRunner {
                 &mut task,
                 TaskState::Paused,
                 Some(msg.clone()),
-                Some("budget".into()),
+                Some(crate::error::TaskCode::Budget.as_str().into()),
             )?;
             return Ok(StepOutcome {
                 state: task.state,
@@ -595,7 +595,7 @@ impl TaskRunner {
                 task,
                 TaskState::WaitingApproval,
                 None,
-                Some("permission".into()),
+                Some(crate::error::TaskCode::Permission.as_str().into()),
             )?;
             return Ok(StepOutcome {
                 state: task.state,
@@ -670,7 +670,7 @@ impl TaskRunner {
                 task,
                 TaskState::Failed,
                 Some(msg.clone()),
-                Some("loop".into()),
+                Some(crate::error::TaskCode::Loop.as_str().into()),
             )?;
             return Ok(StepOutcome {
                 state: task.state,
