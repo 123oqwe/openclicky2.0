@@ -17,7 +17,7 @@ enigo = "0.6"
 cpal = "0.18"
 arboard = "3"
 ureq = { version = "2", features = ["tls"] }
-dirs = "5"
+dirs = "7"
 fs2 = "0.4"
 aes-gcm = "0.10"
 rand = "0.8"
