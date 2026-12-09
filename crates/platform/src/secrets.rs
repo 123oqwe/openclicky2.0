@@ -237,7 +237,14 @@ impl PlatformSecrets {
             self.note_file_problem("the file's key could not be derived");
             return Vec::new();
         };
-        let Ok(plain) = cipher.decrypt(Nonce::from_slice(nonce), ciphertext) else {
+        // `Nonce::from_slice` is deprecated in aes-gcm 0.11: the array type moved and
+        // a slice has to be converted, because a nonce of the wrong length is an
+        // error rather than something to truncate.
+        let Ok(nonce) = Nonce::try_from(nonce) else {
+            self.note_file_problem("the file's nonce is not 12 bytes, so it is damaged");
+            return Vec::new();
+        };
+        let Ok(plain) = cipher.decrypt(&nonce, ciphertext) else {
             self.note_file_problem(
                 "the file did not decrypt, so it is damaged or from another machine",
             );
@@ -265,8 +272,11 @@ impl PlatformSecrets {
 
         let cipher = Aes256Gcm::new_from_slice(&file_key(&salt))
             .map_err(|e| Error::Internal(e.to_string()))?;
+        let Ok(nonce) = Nonce::try_from(&nonce_bytes[..]) else {
+            return Err(Error::Internal("the nonce is not 12 bytes".into()));
+        };
         let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), body.as_slice())
+            .encrypt(&nonce, body.as_slice())
             .map_err(|_| Error::Internal("encrypt failed".into()))?;
 
         let mut blob = Vec::with_capacity(HEADER_LEN + ciphertext.len());
