@@ -19,7 +19,7 @@ arboard = "3"
 ureq = { version = "2", features = ["tls"] }
 dirs = "5"
 fs2 = "0.4"
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 rand = "0.8"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
