@@ -1,0 +1,2 @@
+platform: any
+copying-does-not-need-the-grant|python3 scripts/break-one.py crates/platform/src/input.rs "    !matches!(plan, openclicky_core::text::Injection::CopyOnly(_))" "    true"|cargo test -q -p openclicky-platform --lib copying_does_not_need

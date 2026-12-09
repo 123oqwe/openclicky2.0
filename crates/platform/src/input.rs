@@ -127,6 +127,25 @@ impl Default for PlatformInjector {
     }
 }
 
+/// Whether a plan puts keystrokes into another application.
+///
+/// `CopyOnly` does not: it writes the clipboard, which anyone may do. The other two
+/// need the accessibility grant, and asking for it is what raises a dialog with no
+/// Allow button.
+fn needs_accessibility(plan: &openclicky_core::text::Injection) -> bool {
+    !matches!(plan, openclicky_core::text::Injection::CopyOnly(_))
+}
+
+/// The refusal, on its own so the decision can be tested without a permission.
+fn may_type(accessibility: bool) -> Result<()> {
+    if accessibility {
+        return Ok(());
+    }
+    Err(openclicky_core::error::Error::NoPermission(
+        openclicky_core::error::Permission::Accessibility,
+    ))
+}
+
 impl TextInjector for PlatformInjector {
     fn focused(&self) -> Option<TargetInfo> {
         let app = self.frontmost_app()?;
@@ -138,7 +157,21 @@ impl TextInjector for PlatformInjector {
         if text.is_empty() {
             return Ok(InjectOutcome::Typed);
         }
-        match openclicky_core::text::plan_injection(text, target.kind, true) {
+        let plan = openclicky_core::text::plan_injection(text, target.kind, true);
+        // The guard belongs here, not only in the caller that happens to remember
+        // it. macOS does not refuse the keystrokes: it shows a consent dialog with
+        // no Allow button, and it arrives after the person has already spoken.
+        // Dictation asks first and says so on the banner (#144, #148); this is the
+        // second lock, so a caller added later cannot raise that dialog by
+        // forgetting.
+        //
+        // Copy is exempt, which is why the check sits here rather than above the
+        // match: the clipboard needs no such grant, and someone with the setting
+        // off should still get their words.
+        if needs_accessibility(&plan) {
+            may_type(crate::permissions::probe().accessibility)?;
+        }
+        match plan {
             openclicky_core::text::Injection::Type(payload) => {
                 if let Ok(mut enigo) = Enigo::new(&Settings::default()) {
                     if enigo.text(&payload).is_ok() {
@@ -203,6 +236,31 @@ impl PlatformInjector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openclicky_core::text::Injection;
+
+    #[test]
+    fn a_keystroke_plan_needs_the_grant() {
+        assert!(needs_accessibility(&Injection::Type("hi".into())));
+        assert!(needs_accessibility(&Injection::Paste("hi".into())));
+    }
+
+    #[test]
+    fn copying_does_not_need_the_grant() {
+        // Someone with accessibility switched off should still get their words,
+        // and this is the shape that lets them.
+        assert!(!needs_accessibility(&Injection::CopyOnly("hi".into())));
+    }
+
+    #[test]
+    fn the_refusal_names_the_permission() {
+        let err = may_type(false).expect_err("no grant, no typing");
+        assert_eq!(
+            err.code(),
+            "E_PERM",
+            "the caller needs to tell this apart from a failure to type"
+        );
+        assert!(may_type(true).is_ok());
+    }
 
     #[test]
     fn classifies_terminals_and_editors() {
