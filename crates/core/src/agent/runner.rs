@@ -58,8 +58,14 @@ const WAITING_TIMEOUT: Duration = Duration::hours(24);
 /// explanation the user can act on.
 const QUEUE_TIMEOUT: Duration = Duration::minutes(10);
 
+/// How many resumes a failed task may have before the user needs a different attempt.
+const MAX_RETRIES: i64 = 3;
+
 pub struct TaskRunner {
     deps: Arc<AgentDeps>,
+    /// This process's identity, written as the task's owner. A constant said nothing about
+    /// who is running what.
+    instance: String,
     /// One token per running task. A single runner-wide flag meant cancelling one task
     /// cancelled the commands of every other task, and stayed set forever.
     cancels: std::sync::Mutex<std::collections::HashMap<String, Arc<CancelToken>>>,
@@ -93,6 +99,7 @@ impl TaskRunner {
     pub fn new(deps: Arc<AgentDeps>) -> Self {
         Self {
             deps,
+            instance: format!("instance-{}", &uuid::Uuid::new_v4().to_string()[..8]),
             cancels: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -142,6 +149,8 @@ impl TaskRunner {
             steps_done: 0,
             result: None,
             error_code: None,
+            owner: self.instance.clone(),
+            retries: 0,
         };
         self.deps.store.upsert_task(&to_row(&task)?)?;
         let ws = self.deps.workspace.join("tasks").join(&task.id);
@@ -962,6 +971,14 @@ impl TaskRunner {
         if task.state.is_terminal() && task.state != TaskState::Failed {
             return Ok(task);
         }
+        if task.state == TaskState::Failed {
+            if task.retries >= MAX_RETRIES {
+                return Err(Error::State(format!(
+                    "这个任务已经重试 {MAX_RETRIES} 次仍未成功，改一下目标再新建一个任务"
+                )));
+            }
+            task.retries += 1;
+        }
         task.epoch += 1;
         let next = match task.state {
             TaskState::Queued => TaskState::Running,
@@ -1170,8 +1187,8 @@ pub fn to_row(t: &Task) -> Result<TaskRow> {
         steps_done: t.steps_done,
         result: t.result.clone(),
         error_code: t.error_code.clone(),
-        owner: "local".into(),
-        retries: 0,
+        owner: t.owner.clone(),
+        retries: t.retries,
         prompt_version: Some(crate::prompt::PROMPT_VERSION.to_string()),
         tool_schema_version: Some("tools-1".to_string()),
         waiting_since: None,
@@ -1196,6 +1213,8 @@ pub fn from_row(r: TaskRow) -> Result<Task> {
         steps_done: r.steps_done,
         result: r.result,
         error_code: r.error_code,
+        owner: r.owner,
+        retries: r.retries,
     })
 }
 

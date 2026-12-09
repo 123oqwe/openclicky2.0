@@ -233,6 +233,11 @@ pub struct Task {
     pub steps_done: i64,
     pub result: Option<String>,
     pub error_code: Option<String>,
+    /// Which runner instance holds the task. A constant here only claimed multi-runner
+    /// support that did not exist.
+    pub owner: String,
+    /// How many times the task has been resumed after a failure.
+    pub retries: i64,
 }
 
 impl Task {
