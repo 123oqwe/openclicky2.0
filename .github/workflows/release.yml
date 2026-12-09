@@ -52,7 +52,7 @@ jobs:
             git rev-parse HEAD
             git describe --tags --always
           } > "dist/COMMIT-${{ matrix.artifact }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/
@@ -136,7 +136,7 @@ jobs:
             git rev-parse HEAD
             git describe --tags --always
           } > "dist/COMMIT-openclicky-linux"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: openclicky-linux
           path: dist/
@@ -182,7 +182,7 @@ jobs:
           cp target/release/bundle/deb/*.deb dist/
           { git rev-parse HEAD; git describe --tags --always; } > "dist/COMMIT-openclicky-desktop-linux"
           ls -la dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: openclicky-desktop-linux
           path: dist/
@@ -272,7 +272,7 @@ jobs:
             echo "::error::no installer was produced for ${{ matrix.os }}; a green job with an empty artifact is worse than a red one"
             exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/
