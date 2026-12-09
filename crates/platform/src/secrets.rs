@@ -85,12 +85,39 @@ pub fn store_arms(keychain: Keychain, file: FileArm) -> Vec<SecretArm> {
     arms
 }
 
+/// The keychain account name for one data directory.
+///
+/// Keychain accounts are global to the user: `provider/default` means the same
+/// entry to every process and every profile. A test pointed at `/tmp` therefore
+/// wrote the entry the real profile reads — which is how a test can overwrite
+/// somebody's key.
+///
+/// FNV-1a rather than `DefaultHasher`: this string has to be identical across
+/// builds and machines, because a key saved under one name must be found by the
+/// next process, and `DefaultHasher` makes no such promise.
+fn scope_for(data_dir: &Path) -> String {
+    let canonical = data_dir
+        .canonicalize()
+        .unwrap_or_else(|_| data_dir.to_path_buf());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in canonical.as_os_str().to_string_lossy().as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("@{hash:016x}")
+}
+
 pub struct PlatformSecrets {
     /// The backend's own words for why the system keychain stopped being used.
     /// Recorded so a refusal can be told apart from a locked keychain or a
     /// missing backend instead of collapsing into "will not persist".
     degraded_reason: Mutex<Option<String>>,
     fallback_path: PathBuf,
+    /// Keychain account names are global; a test pointed at a temporary directory
+    /// was writing the entry the real profile reads. Scoping the name by the data
+    /// directory keeps two profiles apart, which is the difference between a test
+    /// and an accident.
+    scope: String,
     /// The places a secret can live, in the order they are asked. Mutable because a
     /// keychain that refuses a write leaves it. Empty means nothing can persist, so
     /// writes stay in memory.
@@ -112,6 +139,22 @@ impl PlatformSecrets {
         Self::open(data_dir, keychain)
     }
 
+    /// Take a pre-scoping key under the new name, leaving the old one in place.
+    ///
+    /// Migration that deleted the original would turn one bug in `scope_for` into
+    /// a lost key — and to the person who has to re-paste it, a lost key and a
+    /// stolen one look the same.
+    fn adopt_unscoped(&self, key: &str) -> Option<String> {
+        let legacy = keychain::get(key).ok().flatten()?;
+        let _ = keychain::set(&self.kc_key(key), &legacy);
+        Some(legacy)
+    }
+
+    /// The name this profile's secret lives under.
+    fn kc_key(&self, key: &str) -> String {
+        format!("{key}{}", self.scope)
+    }
+
     fn open(data_dir: &Path, keychain: Keychain) -> Self {
         std::fs::create_dir_all(data_dir).ok();
         let fallback_path = data_dir.join("secrets.enc");
@@ -126,6 +169,7 @@ impl PlatformSecrets {
         Self {
             arms: Mutex::new(store_arms(keychain, file)),
             fallback_path,
+            scope: scope_for(data_dir),
             degraded_reason: Mutex::new(None),
             file_problem: Mutex::new(None),
             memory: Mutex::new(HashMap::new()),
@@ -382,7 +426,11 @@ impl Secrets for PlatformSecrets {
     fn get(&self, key: &str) -> Result<Option<SecretString>> {
         for arm in self.arms() {
             let hit = match arm {
-                SecretArm::Keychain => match keychain::get(key) {
+                SecretArm::Keychain => match keychain::get(&self.kc_key(key)) {
+                    // A key saved before the names were scoped lives under the
+                    // bare name. Copied, not moved: if anything about the scoped
+                    // name turns out wrong, the original is still there.
+                    Ok(None) => self.adopt_unscoped(key),
                     Ok(found) => found,
                     // A store that cannot be read is not a store that answered "no
                     // key". Keeping the arm would report a key as saved that the
@@ -412,8 +460,11 @@ impl Secrets for PlatformSecrets {
         for arm in self.arms() {
             match arm {
                 SecretArm::Keychain => {
-                    let wrote = keychain::set(key, value.expose());
-                    let read_back = keychain::get(key);
+                    let name = self.kc_key(key);
+                    let wrote = keychain::set(&name, value.expose());
+                    // The same name, or the read-back is asking a different entry
+                    // whether the write landed.
+                    let read_back = keychain::get(&name);
                     // A successful write that cannot be read back is not a success.
                     if wrote.is_ok() && matches!(&read_back, Ok(Some(v)) if v == value.expose()) {
                         return Ok(());
@@ -459,6 +510,10 @@ impl Secrets for PlatformSecrets {
             match arm {
                 // Best effort: a key that was never in the keychain is not an error.
                 SecretArm::Keychain => {
+                    // Both names: the scoped one this build writes, and the bare one
+                    // a build before #329 wrote. An explicit delete is the person
+                    // asking to be rid of the secret, so it clears both.
+                    let _ = keychain::delete(&self.kc_key(key));
                     let _ = keychain::delete(key);
                 }
                 SecretArm::File => return self.file_delete(key),
@@ -807,5 +862,30 @@ mod tests {
             Some(RESTART_VALUE),
             "the second process found no key, so the first one's write never reached the file"
         );
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::scope_for;
+    use std::path::Path;
+
+    #[test]
+    fn two_data_directories_get_two_keychain_names() {
+        // This is the whole point: a test pointed at a temporary directory must not
+        // name the entry the real profile reads.
+        let a = scope_for(Path::new("/tmp/openclicky-a"));
+        let b = scope_for(Path::new("/tmp/openclicky-b"));
+        assert_ne!(a, b, "different profiles, different entries: {a} {b}");
+    }
+
+    #[test]
+    fn one_directory_gets_the_same_name_every_time() {
+        // A key saved by one process has to be found by the next one, so the name
+        // cannot depend on the run.
+        let a = scope_for(Path::new("/tmp/openclicky-a"));
+        let again = scope_for(Path::new("/tmp/openclicky-a"));
+        assert_eq!(a, again);
+        assert!(a.starts_with('@'), "the suffix is appended to the key name");
     }
 }
