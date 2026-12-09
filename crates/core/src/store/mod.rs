@@ -1103,6 +1103,29 @@ impl Store {
         Ok(())
     }
 
+    /// Park a queue row, but only if it is still the row we looked at.
+    ///
+    /// Reading and writing separately let a worker that had just moved the task to
+    /// `Running` be overwritten back to `Paused`: the sweep would kill a live task.
+    /// Returns whether a row changed, so the caller counts only what it parked.
+    pub fn park_queued(
+        &self,
+        task_id: &str,
+        epoch: i64,
+        code: &str,
+        result: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let conn = self.write_guard()?;
+        let changed = conn
+            .execute(
+                "UPDATE tasks\n                    SET state='paused', error_code=?1, result=?2, epoch=epoch+1, updated_at=?3\n                  WHERE id=?4 AND state='queued' AND epoch=?5",
+                params![code, result, now.to_rfc3339(), task_id, epoch],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
     pub fn set_pause_reason(&self, task_id: &str, reason: Option<&str>) -> Result<()> {
         let conn = self.write_guard()?;
         conn.execute(

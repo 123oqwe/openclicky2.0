@@ -339,6 +339,91 @@ fn one_long_tool_result_cannot_fill_the_next_prompt() {
 }
 
 #[test]
+fn a_task_that_never_started_stops_holding_a_slot() {
+    // `create` writes the row and the caller spawns the thread. If the process ends
+    // between the two, the row stays `Queued` for ever and still counts against the
+    // concurrency limit - three of those and every new task is refused.
+    let c = script(vec![tool_call("finish", json!({"result": "done"}))]);
+    let mut ids = Vec::new();
+    for i in 0..openclicky_core::agent::runner::MAX_ACTIVE_TASKS {
+        ids.push(c.runner.create(&format!("task {i}")).unwrap().id);
+    }
+    assert!(
+        c.runner.create("one more").is_err(),
+        "the limit is reached, which is the state the bug wedges"
+    );
+
+    // Ten minutes later, nothing was ever started: the queue must not stay full. The
+    // harness clock moves only when a test moves it.
+    c.clock.advance(chrono::Duration::minutes(11));
+    let later = c.clock.now_utc();
+    let expired = c.runner.expire_stale_queued(later).unwrap();
+    assert_eq!(expired.len(), ids.len(), "every wedged row is released");
+    assert!(
+        c.runner.create("now it works").is_ok(),
+        "and a new task can be created again"
+    );
+
+    for id in ids {
+        let task = c.runner.get(&id).unwrap();
+        assert_eq!(task.state, TaskState::Paused);
+        assert_eq!(task.error_code.as_deref(), Some("never_started"));
+    }
+}
+
+#[test]
+fn a_sweep_holding_a_stale_epoch_cannot_park_the_row() {
+    // The sweep reads a row and then writes it. The write is conditioned on the epoch and
+    // the state it read, so a runner that took the task in between is not overwritten.
+    let c = script(vec![tool_call("finish", json!({"result": "done"}))]);
+    let task = c.runner.create("do the thing").unwrap();
+    let row = c.store.task(&task.id).unwrap().expect("a row");
+    assert_eq!(row.state, "queued");
+
+    // A sweep that read the row before someone else bumped the epoch.
+    let parked = c
+        .store
+        .park_queued(
+            &task.id,
+            row.epoch + 5,
+            "never_started",
+            "stale",
+            c.clock.now_utc(),
+        )
+        .unwrap();
+    assert!(!parked, "a stale epoch must not win");
+    assert_eq!(
+        c.runner.get(&task.id).unwrap().state,
+        TaskState::Queued,
+        "and the row is untouched"
+    );
+
+    // The same write with the epoch it read does park it.
+    let parked = c
+        .store
+        .park_queued(
+            &task.id,
+            row.epoch,
+            "never_started",
+            "parked",
+            c.clock.now_utc(),
+        )
+        .unwrap();
+    assert!(parked, "the current epoch parks");
+    assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Paused);
+}
+
+#[test]
+fn a_task_created_just_now_keeps_its_slot() {
+    // The sweep must not eat a task whose thread has simply not reached its first write.
+    let c = script(vec![tool_call("finish", json!({"result": "done"}))]);
+    let task = c.runner.create("fresh").unwrap();
+    let expired = c.runner.expire_stale_queued(c.clock.now_utc()).unwrap();
+    assert!(expired.is_empty(), "a fresh queue row is not stale");
+    assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Queued);
+}
+
+#[test]
 fn a_step_records_the_tokens_the_provider_reported() {
     // The agent path parsed a token count and dropped it, so a step that read a big file
     // and one that answered from memory were the same line in the ledger.

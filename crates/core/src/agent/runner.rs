@@ -50,6 +50,14 @@ pub const MAX_ACTIVE_TASKS: usize = 3;
 /// queue slot forever.
 const WAITING_TIMEOUT: Duration = Duration::hours(24);
 
+/// How long a task may sit in `Queued` before it is treated as never started.
+///
+/// `create` writes the row and the caller spawns the thread; if the process ends between
+/// the two, or the thread dies before its first write, the row stays `Queued` for ever and
+/// still counts against `MAX_ACTIVE_TASKS`. Three of those lock task creation with no
+/// explanation the user can act on.
+const QUEUE_TIMEOUT: Duration = Duration::minutes(10);
+
 pub struct TaskRunner {
     deps: Arc<AgentDeps>,
     /// One token per running task. A single runner-wide flag meant cancelling one task
@@ -1020,6 +1028,12 @@ impl TaskRunner {
                 .park_unreadable(&row.id, "unreadable", &repaired, now)?;
             recovered += 1;
         }
+        // No thread survived the restart, so every queued row is abandoned here,
+        // whatever its age: the live sweep's ten-minute rule is for a window that is
+        // still open. This runs after the repair above, so a row with a broken
+        // checkpoint is parked by the path that also rewrites it into something
+        // readable.
+        recovered += park_queued_older_than(self, now, None)?.len();
         for row in self.deps.store.list_tasks(Some("running"))? {
             let stale = match row.heartbeat_at {
                 Some(h) => now.signed_duration_since(h) > Duration::minutes(20),
@@ -1039,6 +1053,14 @@ impl TaskRunner {
             }
         }
         Ok(recovered)
+    }
+
+    /// Release queue slots held by tasks that never started.
+    ///
+    /// The task is parked rather than deleted: its goal and history stay, and the user can
+    /// retry it. What it must not do is keep counting against the concurrency limit.
+    pub fn expire_stale_queued(&self, now: DateTime<Utc>) -> Result<Vec<String>> {
+        park_queued_older_than(self, now, Some(now - QUEUE_TIMEOUT))
     }
 
     /// Run until terminal, cancelled, or waiting for the user.
@@ -1175,4 +1197,31 @@ pub fn from_row(r: TaskRow) -> Result<Task> {
         result: r.result,
         error_code: r.error_code,
     })
+}
+
+/// Park every queue row older than `cutoff`, or all of them when it is `None`.
+fn park_queued_older_than(
+    runner: &TaskRunner,
+    now: DateTime<Utc>,
+    cutoff: Option<DateTime<Utc>>,
+) -> Result<Vec<String>> {
+    let mut expired = Vec::new();
+    for row in runner.deps.store.list_tasks(Some("queued"))? {
+        if cutoff.is_some_and(|c| row.updated_at > c) {
+            continue;
+        }
+        // Conditioned on the row still being queued at the epoch we read: a worker
+        // that moved it to `Running` in between must not be parked.
+        let parked = runner.deps.store.park_queued(
+            &row.id,
+            row.epoch,
+            "never_started",
+            "这个任务从未开始，已释放队列名额，可以重试",
+            now,
+        )?;
+        if parked {
+            expired.push(row.id);
+        }
+    }
+    Ok(expired)
 }
