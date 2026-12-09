@@ -454,6 +454,86 @@ fn a_step_records_the_tokens_the_provider_reported() {
 }
 
 #[test]
+fn a_failed_task_stops_after_three_resumes() {
+    // `retries` was written as a constant zero, so a cap written against it would never
+    // have fired. The count is real now, and the ceiling says what to do instead.
+    let c = script(vec![]);
+    let task = c.runner.create("会失败的任务").unwrap();
+    assert_eq!(task.retries, 0);
+
+    for expected in 1..=3 {
+        // `run` persists the failure; a bare `step` returns the error to its caller.
+        let token = std::sync::Arc::new(openclicky_core::agent::CancelToken::default());
+        let _ = c.runner.run(&task.id, &token);
+        assert_eq!(
+            c.runner.get(&task.id).unwrap().state,
+            TaskState::Failed,
+            "the run has to leave the task failed for a resume to count"
+        );
+        let resumed = c.runner.resume(&task.id).unwrap();
+        assert_eq!(resumed.retries, expected, "each resume counts");
+    }
+
+    let token = std::sync::Arc::new(openclicky_core::agent::CancelToken::default());
+    let _ = c.runner.run(&task.id, &token);
+    let err = c.runner.resume(&task.id).unwrap_err();
+    assert!(
+        err.user_message().contains("重试"),
+        "the refusal explains itself: {}",
+        err.user_message()
+    );
+    assert_eq!(
+        c.runner.get(&task.id).unwrap().retries,
+        3,
+        "and the count stops at the ceiling"
+    );
+}
+
+#[test]
+fn a_stale_resume_cannot_lift_a_row_twice() {
+    // `resume` used to read, add one and write the row back. Two resumers could both
+    // count the same attempt; the write is one statement, conditioned on state and epoch.
+    let c = script(vec![]);
+    let task = c.runner.create("会失败的任务").unwrap();
+    let token = Default::default();
+    let _ = c.runner.run(&task.id, &token);
+    let row = c.store.task(&task.id).unwrap().expect("a row");
+    assert_eq!(row.state, "failed");
+
+    let won = c
+        .store
+        .resume_failed(&task.id, row.epoch, "instance-a", c.clock.now_utc())
+        .unwrap();
+    assert!(won, "the first resume wins");
+    let lost = c
+        .store
+        .resume_failed(&task.id, row.epoch, "instance-b", c.clock.now_utc())
+        .unwrap();
+    assert!(!lost, "the same epoch cannot win twice");
+    assert_eq!(c.runner.get(&task.id).unwrap().retries, 1, "counted once");
+    assert_eq!(c.runner.get(&task.id).unwrap().owner, "instance-a");
+}
+
+#[test]
+fn a_task_belongs_to_the_runner_that_made_it() {
+    // `owner` was the literal "local" for every task ever created, which claimed a
+    // multi-runner story that did not exist.
+    let c = script(vec![]);
+    let first = c.runner.create("一").unwrap();
+    let second = c.runner.create("二").unwrap();
+    assert_ne!(
+        first.owner, "local",
+        "the owner is an instance, not a constant"
+    );
+    assert_eq!(first.owner, second.owner, "one process, one identity");
+    assert_eq!(
+        c.runner.get(&first.id).unwrap().owner,
+        first.owner,
+        "and it survives a round trip through the store"
+    );
+}
+
+#[test]
 fn destructive_tool_waits_for_approval_and_denial_prevents_execution() {
     let c = script(vec![
         tool_call("fs_write", json!({"path":"a.txt","content":"x"})),
