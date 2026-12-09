@@ -203,6 +203,8 @@ ROWS = [
   "protected_hit \u62e6\u914d\u7f6e\u3001app.db \u540c\u65cf\u3001\u7b26\u53f7\u94fe\u63a5\uff0c\u5e76\u4fdd\u7559\u666e\u901a\u8d8a\u754c\u5199"),
  ("TC-AUDIO-004", "取消也要让正在朗读的答案停下来，而不只是停掉请求", "TC-AUDIO-004", "已实现",
   "crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking", "退出前先叫停，app.exit 不跑析构；stop_live/begin_request 都走这里"),
+ ("TC-AGENT-007", "所有者是进程实例，重试次数真实计数且到顶会说明", "TC-AGENT-007", "已实现",
+  "crates/core/tests/e2e_agent.rs::a_failed_task_stops_after_three_resumes", "两个字段都不再是常量"),
  ("TC-QUEUE-001", "从未开始的任务不占队列名额，启动时全部释放", "TC-QUEUE-001", "已实现",
   "crates/core/tests/e2e_agent.rs::a_task_that_never_started_stops_holding_a_slot", "park_queued_older_than 的两个入口都在这里"),
  ("TC-TOOL-005", "一条事实既有条数上限也有长度上限，超了就说", "TC-TOOL-005", "已实现",
