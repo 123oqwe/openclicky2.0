@@ -535,6 +535,19 @@ fn origin_disagreement(actual: (i32, i32), wanted: (i32, i32)) -> Option<String>
     ))
 }
 
+/// A stroke in the plan belongs to a display this overlay does not cover.
+///
+/// Nothing is drawn for it, which without a word looks like the app ignored the
+/// question. The overlay has no surface of its own, so the line goes to the banner
+/// the main window polls.
+#[tauri::command]
+fn overlay_target_elsewhere(state: TauriState<'_, AppState>) -> bool {
+    note_overlay_origin_problem(
+        &mut state.issues.write().unwrap(),
+        "目标在另一块屏幕上，这块屏上没有画",
+    )
+}
+
 /// `resize` fires on every window change, so this has to stay idempotent or the
 /// banner grows a copy per event.
 #[tauri::command]
@@ -1282,7 +1295,8 @@ fn main() {
             cancel_task,
             cancel_voice,
             selftest,
-            overlay_origin_unavailable
+            overlay_origin_unavailable,
+            overlay_target_elsewhere
         ])
         .setup(move |app| {
             if let Some(overlay) = app.get_webview_window("overlay") {
