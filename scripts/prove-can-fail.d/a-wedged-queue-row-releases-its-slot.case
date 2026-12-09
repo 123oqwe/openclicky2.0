@@ -1,2 +1,2 @@
 platform: any
-a-wedged-queue-row-releases-its-slot|python3 scripts/break-one.py crates/core/src/agent/runner.rs "            if row.updated_at > cutoff {" "            if true {"|cargo test -q -p openclicky-core --test e2e_agent a_task_that_never_started
+a-wedged-queue-row-releases-its-slot|python3 scripts/break-one.py crates/core/src/agent/runner.rs "self.park_queued_older_than(now, Some(now - QUEUE_TIMEOUT))" "self.park_queued_older_than(now, Some(now - chrono::Duration::days(3650)))"|cargo test -q -p openclicky-core --test e2e_agent a_task_that_never_started

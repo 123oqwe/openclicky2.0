@@ -1006,9 +1006,6 @@ impl TaskRunner {
     /// Startup recovery: any running task without a recent heartbeat is paused.
     pub fn recover_interrupted(&self, now: DateTime<Utc>) -> Result<usize> {
         let mut recovered = 0;
-        // No thread survived the restart, so every queued row is abandoned here, whatever
-        // its age: the live sweep's ten-minute rule is for a window that is still open.
-        recovered += self.expire_all_queued(now)?.len();
         // A row that will not parse still holds a queue slot, and every other
         // release path needs `from_row`. Park it here so the queue cannot wedge,
         // but only when it may be holding a slot: a finished task keeps its
@@ -1031,6 +1028,12 @@ impl TaskRunner {
                 .park_unreadable(&row.id, "unreadable", &repaired, now)?;
             recovered += 1;
         }
+        // No thread survived the restart, so every queued row is abandoned here,
+        // whatever its age: the live sweep's ten-minute rule is for a window that is
+        // still open. This runs after the repair above, so a row with a broken
+        // checkpoint is parked by the path that also rewrites it into something
+        // readable.
+        recovered += self.park_queued_older_than(now, None)?.len();
         for row in self.deps.store.list_tasks(Some("running"))? {
             let stale = match row.heartbeat_at {
                 Some(h) => now.signed_duration_since(h) > Duration::minutes(20),
@@ -1062,10 +1065,6 @@ impl TaskRunner {
 
     /// At startup every queue row is abandoned: no thread survived the restart, so the
     /// age of the row says nothing about whether something is still working on it.
-    fn expire_all_queued(&self, now: DateTime<Utc>) -> Result<Vec<String>> {
-        self.park_queued_older_than(now, None)
-    }
-
     fn park_queued_older_than(
         &self,
         now: DateTime<Utc>,
