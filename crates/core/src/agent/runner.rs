@@ -977,7 +977,18 @@ impl TaskRunner {
                     "这个任务已经重试 {MAX_RETRIES} 次仍未成功，改一下目标再新建一个任务"
                 )));
             }
-            task.retries += 1;
+            // One statement: the count and the state change together, and a resumer that
+            // lost the race is told so instead of overwriting the winner.
+            let won = self.deps.store.resume_failed(
+                &task.id,
+                task.epoch,
+                &self.instance,
+                self.deps.clock.now(),
+            )?;
+            // A lost race is not an error: the row already says who won, and the caller
+            // gets that state rather than a write it did not make.
+            let _ = won;
+            return self.get(task_id);
         }
         task.epoch += 1;
         let next = match task.state {

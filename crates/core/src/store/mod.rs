@@ -1126,6 +1126,38 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Lift a failed task back to running, once.
+    ///
+    /// `resume` used to read the row, add one to `retries` and write the whole row back, so
+    /// two resumers could both count the same attempt or resurrect a task the other had
+    /// already moved on. Conditioned on state and epoch, this either wins or reports that
+    /// it lost.
+    pub fn resume_failed(
+        &self,
+        task_id: &str,
+        epoch: i64,
+        owner: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let conn = self.write_guard()?;
+        let changed = conn
+            .execute(
+                "UPDATE tasks
+                    SET state='running', retries=retries+1, epoch=epoch+1, owner=?1,
+                        error_code=NULL, updated_at=?2
+                  WHERE id=?3 AND state='failed' AND epoch=?4",
+                params![owner, now.to_rfc3339(), task_id, epoch],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
+    /// Lift a failed task back to running, once.
+    ///
+    /// `resume` used to read the row, add one to `retries` and write the whole row back, so
+    /// two resumers could both count the same attempt or resurrect a task the other had
+    /// already moved on. Conditioned on state and epoch, this either wins or reports that
+    /// it lost.
     pub fn set_pause_reason(&self, task_id: &str, reason: Option<&str>) -> Result<()> {
         let conn = self.write_guard()?;
         conn.execute(
