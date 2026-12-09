@@ -1,7 +1,7 @@
 const T = window.__TAURI__;
     const listen = T.event.listen;
     const appWindow = T.window.getCurrentWindow();
-    const { overlayTransform } = window.overlayCoords;
+    const { overlayTransform, inWindow } = window.overlayCoords;
     const canvas = document.getElementById('c');
     const ctx = canvas.getContext('2d');
     const dpr = window.devicePixelRatio || 1;
@@ -31,6 +31,20 @@ const T = window.__TAURI__;
     // Asked for on every resize, because the origin is not a constant: the system
     // clamps the window below the menu bar, the user drags it to another display,
     // a display gets plugged in.
+    // Once per session, not once per frame: the banner is for the person, and a
+    // repaint loop would fill it with the same sentence sixty times.
+    let reportedOffscreen = false;
+    async function reportOffscreen() {
+      if (reportedOffscreen) return;
+      reportedOffscreen = true;
+      console.warn('overlay: part of the plan is on another display');
+      try {
+        await T.core.invoke('overlay_target_elsewhere', {});
+      } catch (err) {
+        console.error('overlay: could not report the off-screen target', err);
+      }
+    }
+
     async function readOrigin() {
       try {
         const pos = await appWindow.outerPosition();
@@ -67,9 +81,19 @@ const T = window.__TAURI__;
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#ffd166';
       ctx.font = '600 13px -apple-system, system-ui, sans-serif';
+      // The plan speaks for the whole desktop; this window covers one display.
+      // A stroke that belongs to another one is skipped, because drawing it puts a
+      // pointer on the wrong screen — which looks exactly like drawing nothing,
+      // except it also hides whatever is really there.
+      let offscreen = 0;
+      const sizePt = { width: canvas.width / dpr, height: canvas.height / dpr };
       for (const item of plan.items) {
         for (const s of item.strokes) {
           if (s.points.length < 2) continue;
+          if (!inWindow(s.points[0], origin, sizePt, 8)) {
+            offscreen += 1;
+            continue;
+          }
           ctx.beginPath();
           ctx.moveTo(s.points[0].x, s.points[0].y);
           for (const p of s.points.slice(1)) ctx.lineTo(p.x, p.y);
@@ -80,6 +104,7 @@ const T = window.__TAURI__;
           ctx.fillText(item.label, item.target.x + 10, item.target.y - 10);
         }
       }
+      return offscreen;
     }
 
     async function draw(plan) {
@@ -96,7 +121,7 @@ const T = window.__TAURI__;
       origin = await readOrigin();
       let t = 0;
       const stroke = () => {
-        paint(plan);
+        if (paint(plan) > 0) reportOffscreen();
         t += 1;
         if (t < 20) raf = requestAnimationFrame(stroke);
       };
