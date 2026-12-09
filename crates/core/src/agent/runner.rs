@@ -1063,9 +1063,6 @@ impl TaskRunner {
         park_queued_older_than(self, now, Some(now - QUEUE_TIMEOUT))
     }
 
-    /// At startup every queue row is abandoned: no thread survived the restart, so the
-    /// age of the row says nothing about whether something is still working on it.
-
     /// Run until terminal, cancelled, or waiting for the user.
     pub fn run(&self, task_id: &str, cancel: &Arc<CancelToken>) -> Result<Task> {
         // Captured once, before the first step. Re-reading it each iteration let a stale
