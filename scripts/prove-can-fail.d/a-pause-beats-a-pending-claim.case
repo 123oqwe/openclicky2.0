@@ -1,2 +1,2 @@
 platform: any
-a-pause-beats-a-pending-claim|python3 scripts/break-one.py crates/core/src/store/mod.rs "WHERE id = ?3 AND next_run_at IS ?4 AND enabled = 1" "WHERE id = ?3 AND next_run_at IS ?4"|cargo test -q -p openclicky-core --lib a_row_paused_between_the_read_and_the_claim_is_not_claimed
+a-pause-beats-a-pending-claim|python3 scripts/break-one.py crates/core/src/store/routines.rs "WHERE id = ?3 AND next_run_at IS ?4 AND enabled = 1" "WHERE id = ?3 AND next_run_at IS ?4"|cargo test -q -p openclicky-core --lib a_row_paused_between_the_read_and_the_claim_is_not_claimed
