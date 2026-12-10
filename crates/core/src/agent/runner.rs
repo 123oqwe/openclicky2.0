@@ -967,7 +967,7 @@ impl TaskRunner {
         }
         task.checkpoint.denied_until = None;
         if task.state == TaskState::WaitingApproval {
-            task.state = transitioned(TaskState::WaitingApproval, TaskState::Running);
+            task.state = transition(task.state, TaskState::Running)?;
         }
         task.updated_at = self.deps.clock.now();
         self.deps.store.upsert_task(&to_row(&task)?)?;
@@ -1219,10 +1219,6 @@ fn consume_grant(task: &mut Task, name: &str, args: &serde_json::Value) {
     task.checkpoint
         .actions
         .retain(|x| x != "approved" && x != &key);
-}
-
-fn transitioned(from: TaskState, to: TaskState) -> TaskState {
-    transition(from, to).unwrap_or(from)
 }
 
 pub fn to_row(t: &Task) -> Result<TaskRow> {

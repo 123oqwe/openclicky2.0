@@ -149,6 +149,10 @@ if [ "$has_code" -eq 1 ]; then
               | grep -vE ':[0-9]+: *//' || true)
   [ -z "$proc_hits" ] || bad "crates/core uses std::process: $proc_hits"
 
+  note "== state: a transition is never turned into a silent fallback =="
+  python3 scripts/check-transitions.py \
+    || bad "a rejected transition is swallowed into the old state instead of reported (scripts/check-transitions.py)"
+
   note "== core: every module is wired, or declares UNWIRED =="
   python3 scripts/check-wiring.py --quiet \
     || bad "an unwired core module has no UNWIRED marker (scripts/check-wiring.py)"
