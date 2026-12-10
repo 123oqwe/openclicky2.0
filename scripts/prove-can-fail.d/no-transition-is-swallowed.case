@@ -1,0 +1,2 @@
+platform: any
+no-transition-is-swallowed|python3 scripts/break-one.py crates/core/src/agent/runner.rs "            task.state = transition(task.state, TaskState::Running)?;" "            task.state = transition(task.state, TaskState::Running).unwrap_or(task.state);"|python3 scripts/check-transitions.py
