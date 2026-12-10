@@ -199,12 +199,55 @@ pub struct DisplayInfo {
     pub is_cursor_display: bool,
 }
 
+/// The longest edge of the image handed to a model. Anything larger is shrunk, so
+/// every coordinate the model returns is in this space.
+pub const PICTURE_MAX_EDGE: f64 = 1280.0;
+
 impl DisplayInfo {
+    /// Physical pixels across: what the display pushes, not what the model sees.
     pub fn width_px(&self) -> u32 {
         (self.width * self.scale).round() as u32
     }
     pub fn height_px(&self) -> u32 {
         (self.height * self.scale).round() as u32
+    }
+
+    /// How much the picture was shrunk on its way to the model.
+    ///
+    /// One rule, here, because three modules each derived it separately once and the
+    /// prompt ended up quoting a size the model had never been given (#87).
+    pub fn picture_shrink(&self) -> f64 {
+        let longest = self.width_px().max(self.height_px()) as f64;
+        if longest <= PICTURE_MAX_EDGE || longest <= 0.0 {
+            1.0
+        } else {
+            PICTURE_MAX_EDGE / longest
+        }
+    }
+
+    /// The size of the image the model was given.
+    pub(crate) fn picture_width(&self) -> i64 {
+        (self.width_px() as f64 * self.picture_shrink()).round() as i64
+    }
+    pub(crate) fn picture_height(&self) -> i64 {
+        (self.height_px() as f64 * self.picture_shrink()).round() as i64
+    }
+
+    /// Picture pixels per logical point: what turns one into the other.
+    fn picture_factor(&self) -> f64 {
+        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        scale * self.picture_shrink()
+    }
+
+    /// A global logical point, in the coordinates of the image the model saw.
+    pub(crate) fn to_picture(&self, x: f64, y: f64) -> (f64, f64) {
+        let f = self.picture_factor();
+        ((x - self.origin_x) * f, (y - self.origin_y) * f)
+    }
+
+    /// A length in picture pixels, back in logical points.
+    pub(crate) fn to_logical(&self, picture: f64) -> f64 {
+        picture / self.picture_factor()
     }
 }
 

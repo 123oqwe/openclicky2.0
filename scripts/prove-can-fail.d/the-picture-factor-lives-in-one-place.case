@@ -1,0 +1,2 @@
+platform: any
+the-picture-size-is-computed-by-the-type-that-owns-it|python3 scripts/break-one.py crates/core/src/ports.rs "        scale * self.picture_shrink()" "        scale"|cargo test -q -p openclicky-core --lib annotations

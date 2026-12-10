@@ -65,30 +65,16 @@ pub struct ParsedReply {
 /// Model pictures are downscaled before they are sent (ADR-0003 / TR-12): the
 /// long edge is at most 1280 px. Coordinates in a reply are pixels of *that*
 /// image, so the conversion has to undo both the screen scale and the shrink.
-pub const PICTURE_MAX_EDGE: f64 = 1280.0;
+pub use crate::ports::PICTURE_MAX_EDGE;
 
-/// How much a display's physical pixels were shrunk for the model.
 pub fn picture_shrink(display: &DisplayInfo) -> f64 {
-    let longest = display.width_px().max(display.height_px()) as f64;
-    if longest <= PICTURE_MAX_EDGE || longest <= 0.0 {
-        1.0
-    } else {
-        PICTURE_MAX_EDGE / longest
-    }
+    display.picture_shrink()
 }
 
 /// Inverse of `to_global`: global logical point -> picture pixels.
 pub fn to_picture(display: &DisplayInfo, p: Point) -> Point {
-    let scale = if display.scale > 0.0 {
-        display.scale
-    } else {
-        1.0
-    };
-    let factor = scale * picture_shrink(display);
-    Point::new(
-        (p.x - display.origin_x) * factor,
-        (p.y - display.origin_y) * factor,
-    )
+    let (x, y) = display.to_picture(p.x, p.y);
+    Point::new(x, y)
 }
 
 /// Picture pixels -> logical points: undo the screen scale and the picture shrink.
@@ -97,12 +83,7 @@ pub fn to_picture(display: &DisplayInfo, p: Point) -> Point {
 /// (`r / scale`), which is why a circle came out `1 / picture_shrink` too big — about 2.4x
 /// on a Retina display.
 pub fn to_logical(display: &DisplayInfo, v_picture: f64) -> f64 {
-    let scale = if display.scale > 0.0 {
-        display.scale
-    } else {
-        1.0
-    };
-    v_picture / (scale * picture_shrink(display))
+    display.to_logical(v_picture)
 }
 
 pub fn to_global(display: &DisplayInfo, x_picture: f64, y_picture: f64) -> Point {
