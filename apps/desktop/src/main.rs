@@ -625,7 +625,7 @@ fn reload_from_disk(path: &Path, config: &mut Config) -> Vec<String> {
 /// disagree.
 fn config_issues(path: &Path, config: &Config) -> Vec<String> {
     if path.exists() {
-        config.validate()
+        config.issues().iter().map(|i| i.text()).collect()
     } else {
         Vec::new()
     }
@@ -1698,7 +1698,7 @@ mod config_issue_tests {
         let mut cfg = usable();
         cfg.provider.base_url = String::new();
         cfg.voice.speech_speed = 3.0;
-        let issues = cfg.validate();
+        let issues: Vec<String> = cfg.issues().iter().map(|i| i.text()).collect();
         assert!(
             issues.len() >= 2,
             "a banner that shows one line hides the other problems: {issues:?}"
@@ -1748,8 +1748,10 @@ mod config_issue_tests {
 
         Config::default().save(&path).unwrap();
         let issues = reload_from_disk(&path, &mut running);
+        // The field name, not the prose: the line is rendered in the reader's
+        // language, and a Chinese assertion fails on an English run.
         assert!(
-            issues.iter().any(|i| i.contains("模型")),
+            issues.iter().any(|i| i.contains("provider.chat_model")),
             "once the file is there, the missing model is the file's problem: {issues:?}"
         );
         cleanup(&path);
@@ -1775,7 +1777,7 @@ mod config_issue_tests {
         let mut cfg = usable();
         cfg.provider.base_url = String::new();
         cfg.voice.speech_speed = 3.0;
-        let issues = cfg.validate();
+        let issues: Vec<String> = cfg.issues().iter().map(|i| i.text()).collect();
         let paths = Paths::resolve(Some(&std::env::temp_dir()));
 
         let view = app_state_view("idle", &cfg, &issues, true, &paths);

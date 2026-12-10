@@ -4,9 +4,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Lang, Reason, Result};
 
 pub const CONFIG_VERSION: u32 = 1;
+
+/// One problem with the config file, named by the field it is about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigIssue {
+    pub field: &'static str,
+    pub message: Reason,
+}
+
+impl ConfigIssue {
+    pub fn new(field: &'static str, message: Reason) -> Self {
+        Self { field, message }
+    }
+
+    /// `provider.base_url: has to start with http(s)`. The field is part of the
+    /// line on purpose: the banner has one row per problem and the row has to say
+    /// where to look.
+    pub fn text_in(&self, lang: Lang) -> String {
+        format!("{}: {}", self.field, self.message.in_lang(lang))
+    }
+
+    pub fn text(&self) -> String {
+        self.text_in(Lang::from_env())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -243,27 +267,73 @@ impl Config {
         std::fs::rename(&tmp, path).map_err(|e| Error::Io(e.to_string()))
     }
 
-    /// Returns human readable problems; empty means usable.
-    pub fn validate(&self) -> Vec<String> {
+    /// Everything wrong with this config, named by the field it is about.
+    ///
+    /// The banner used to receive finished sentences, which left the shell matching
+    /// prose to find the line it could act on. A field name is stable across
+    /// languages; a sentence is not (#49).
+    pub fn issues(&self) -> Vec<ConfigIssue> {
         let mut issues = Vec::new();
+        // Both checks read the value the client will use. Trimming first accepted
+        // `" https://x"`, which the request path does not trim, so the banner went
+        // quiet about a URL that fails on the first call.
         if self.provider.base_url.trim().is_empty() {
-            issues.push("provider.base_url 不能为空".to_string());
+            issues.push(ConfigIssue::new(
+                "provider.base_url",
+                Reason::new("不能为空", "cannot be empty"),
+            ));
         }
         if !self.provider.base_url.starts_with("http") {
-            issues.push("provider.base_url 必须以 http(s) 开头".to_string());
+            issues.push(ConfigIssue::new(
+                "provider.base_url",
+                Reason::new("必须以 http(s) 开头", "has to start with http(s)"),
+            ));
         }
         if self.provider.chat_model.trim().is_empty() {
-            issues.push("还没有选择模型（Settings → 模型）".to_string());
+            issues.push(ConfigIssue::new(
+                "provider.chat_model",
+                Reason::new(
+                    "还没有选模型（设置 → 模型）",
+                    "no model is chosen yet (Settings, then models)",
+                ),
+            ));
         }
         if !(0.5..=1.5).contains(&self.voice.speech_speed) {
-            issues.push("voice.speech_speed 必须在 0.5 到 1.5 之间".to_string());
+            issues.push(ConfigIssue::new(
+                "voice.speech_speed",
+                Reason::new("必须在 0.5 到 1.5 之间", "has to be between 0.5 and 1.5"),
+            ));
         }
-        if self.budget.daily_units <= 0.0 || self.budget.monthly_units <= 0.0 {
-            issues.push("预算必须大于 0".to_string());
+        for (field, units) in [
+            ("budget.daily_units", self.budget.daily_units),
+            ("budget.monthly_units", self.budget.monthly_units),
+        ] {
+            if units <= 0.0 {
+                issues.push(ConfigIssue::new(
+                    field,
+                    Reason::new("必须大于 0", "has to be greater than 0"),
+                ));
+            }
         }
-        for s in [&self.shortcuts.talk, &self.shortcuts.dictation] {
-            if let Err(e) = crate::hotkey::Binding::parse(s) {
-                issues.push(format!("快捷键 {s:?} 无效：{}", e.user_message()));
+        for (field, binding) in [
+            ("shortcuts.talk", &self.shortcuts.talk),
+            ("shortcuts.dictation", &self.shortcuts.dictation),
+        ] {
+            if let Err(Error::BadRequest(cause)) = crate::hotkey::Binding::parse(binding) {
+                // The parser's reason is already written in both languages, so the
+                // banner keeps saying which key was wrong instead of only that
+                // something was.
+                issues.push(ConfigIssue::new(
+                    field,
+                    Reason::owned(
+                        format!("快捷键 {binding:?} 无效：{}", cause.in_lang(Lang::Zh)),
+                        format!(
+                            "{} is not a valid shortcut: {}",
+                            binding,
+                            cause.in_lang(Lang::En)
+                        ),
+                    ),
+                ));
             }
         }
         issues
