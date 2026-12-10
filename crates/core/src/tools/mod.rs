@@ -275,8 +275,20 @@ impl Tool for FsList {
             names.push(entry.file_name().to_string_lossy().to_string());
         }
         names.sort();
+        // "0 entries" reads like a failure to a model that expected files, so it
+        // asks again — and the third identical call is killed as a loop. An empty
+        // workspace is not an error and not the user's home: say which, once, so
+        // the answer can be about the workspace instead of a retry.
+        let summary = if names.is_empty() {
+            format!(
+                "0 entries — the task workspace is empty and is not the user's home directory ({})",
+                ctx.workspace.display()
+            )
+        } else {
+            format!("{} entries", names.len())
+        };
         Ok(ToolOutcome::Ok {
-            summary: format!("{} entries", names.len()),
+            summary,
             data: serde_json::json!(names),
         })
     }
