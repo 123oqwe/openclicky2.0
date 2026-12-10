@@ -1,0 +1,2 @@
+platform: any
+a-half-done-deletion-says-so|python3 scripts/break-one.py crates/core/src/deletion.rs "            done.push(name.to_string());" "            let _ = name;"|cargo test -q -p openclicky-core --lib a_failed_step_leaves_a_marker

@@ -207,6 +207,8 @@ ROWS = [
   "crates/core/src/error.rs::the_task_codes_are_a_closed_set", "14 处字面量改成 TaskCode，宏生成变体与清单"),
  ("TC-VOICE-003", "选一个没有转写端点的 provider 时，语音在开口之前就被拒绝并说明原因", "TC-VOICE-003", "已实现",
   "crates/core/src/providers/mod.rs::an_anthropic_key_cannot_transcribe", "stt_supported 是规则本身；CLI 在取 key 之前就问它"),
+ ("TC-DEL-001", "删除是一个可续跑的操作：未完成的步骤会被记下，报告列出还剩什么", "TC-DEL-001", "已实现",
+  "crates/core/src/deletion.rs::the_second_run_retries_only_what_is_left", "标记文件 + Report.remaining + Outcome::Skipped；第二次运行只补未完成的步骤"),
  ("TC-CONFIG-001", "配置问题带字段名，且两种语言都能读", "TC-CONFIG-001", "已实现",
   "crates/core/tests/config.rs::a_config_issue_names_its_field_in_both_languages", "validate() 换成 issues()：ConfigIssue{field, Reason}；横幅文案随语言"),
  ("TC-STATE-001", "只有表里列出的转换合法，未列出的自环不再被静默接受", "TC-STATE-001", "已实现",

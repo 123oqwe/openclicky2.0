@@ -616,16 +616,20 @@ fn main() -> anyhow::Result<()> {
                 workspace_dir: app.paths.workspace_dir(),
                 log_dir: app.paths.data_dir.join("logs"),
                 db_file: app.paths.db_file(),
+                marker_file: app.paths.data_dir.join("delete-in-progress.json"),
             };
             let report =
                 openclicky_core::deletion::execute(&paths, &app.store, app.secrets.as_ref());
             for step in &report.steps {
-                println!(
-                    "{} {} {}",
-                    if step.ok { "ok  " } else { "FAIL" },
-                    step.step,
-                    step.detail
-                );
+                let mark = match step.outcome {
+                    openclicky_core::deletion::Outcome::Done => "ok  ",
+                    openclicky_core::deletion::Outcome::Skipped => "skip",
+                    openclicky_core::deletion::Outcome::Failed => "FAIL",
+                };
+                println!("{mark} {} {}", step.step, step.detail);
+            }
+            for path in &report.remaining {
+                println!("remains: {path}");
             }
             for scope in &report.out_of_scope {
                 println!("out of scope: {scope}");
