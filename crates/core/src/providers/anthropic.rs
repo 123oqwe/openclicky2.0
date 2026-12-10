@@ -57,7 +57,7 @@ impl Anthropic {
                     for img in &req.images {
                         parts.push(json!({
                             "type": "image",
-                            "source": {"type": "base64", "media_type": "image/jpeg", "data": b64(&img.png)}
+                            "source": {"type": "base64", "media_type": "image/jpeg", "data": b64(&img.jpeg)}
                         }));
                     }
                 }
