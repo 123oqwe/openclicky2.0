@@ -780,6 +780,10 @@ hotkey_up → final transcribe → diff(末 20s) → 需要则改正 → cleanup
    同一条转换时只有一个成功，另一个看到 `IllegalTransition` 而不是覆盖。
 3. 终态不再离开。`Failed` 与 `Paused` 的出边只允许经由 `resume_pending` 显式
    重建执行，而不是在流式回调里顺手改状态。
+4. 表里唯一的自环是 `Running` 上的重复工具成功。其余同状态转换返回错误，包括
+   `Completed`、`Canceled`、`Failed` 的重复写入：自环返回 Ok 之后调用方照常写
+   `updated_at`，于是"重复完成"会刷新"最近完成时间"，而状态没变的字面承诺从未兑现
+   （#28）。真正的幂等要在写入层做，不是靠状态机放行。
 
 `agent/mod.rs::tests::transitions_follow_the_table` 断言第一条，M004 的迁移演练
 覆盖第三者的恢复路径。
