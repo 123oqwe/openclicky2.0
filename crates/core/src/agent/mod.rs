@@ -75,22 +75,31 @@ impl TaskState {
 /// The only legal transitions (docs/02-sdd.md §11).
 pub fn transition(from: TaskState, to: TaskState) -> Result<TaskState> {
     use TaskState::*;
-    let ok = match (from, to) {
-        (Queued, Running) | (Queued, Canceled) => true,
-        (Running, Running) => true,
-        (Running, WaitingApproval) | (Running, WaitingUser) => true,
-        (Running, Completed) | (Running, CompletedUnverified) => true,
-        (Running, Failed) | (Running, Paused) | (Running, Canceled) => true,
-        (WaitingApproval, Running) | (WaitingApproval, Failed) | (WaitingApproval, Canceled) => {
-            true
-        }
-        (WaitingApproval, Completed) | (WaitingApproval, CompletedUnverified) => true,
-        (WaitingUser, Running) | (WaitingUser, Paused) | (WaitingUser, Canceled) => true,
-        (Paused, Running) | (Paused, Canceled) => true,
-        (Failed, Running) | (Failed, Canceled) => true,
-        (a, b) if a == b => true,
-        _ => false,
-    };
+    let ok = matches!(
+        (from, to),
+        (Queued, Running)
+            | (Queued, Canceled)
+            | (Running, Running)
+            | (Running, WaitingApproval)
+            | (Running, WaitingUser)
+            | (Running, Completed)
+            | (Running, CompletedUnverified)
+            | (Running, Failed)
+            | (Running, Paused)
+            | (Running, Canceled)
+            | (WaitingApproval, Running)
+            | (WaitingApproval, Failed)
+            | (WaitingApproval, Canceled)
+            | (WaitingApproval, Completed)
+            | (WaitingApproval, CompletedUnverified)
+            | (WaitingUser, Running)
+            | (WaitingUser, Paused)
+            | (WaitingUser, Canceled)
+            | (Paused, Running)
+            | (Paused, Canceled)
+            | (Failed, Running)
+            | (Failed, Canceled)
+    );
     if ok {
         Ok(to)
     } else {
@@ -279,6 +288,36 @@ mod tests {
         assert!(transition(TaskState::Running, TaskState::Running).is_ok());
         assert!(transition(TaskState::Completed, TaskState::Running).is_err());
         assert!(transition(TaskState::Canceled, TaskState::Running).is_err());
+    }
+
+    /// The `(a, b) if a == b` catch-all made every self-loop legal, so setting a
+    /// finished task back to its own state passed silently and refreshed
+    /// `updated_at` on the way. A second `Completed` write moved "recently
+    /// finished" without anything having finished.
+    #[test]
+    fn a_self_loop_is_only_legal_where_it_is_listed() {
+        use TaskState::*;
+        for (from, to) in [
+            (Queued, Queued),
+            (Completed, Completed),
+            (CompletedUnverified, CompletedUnverified),
+            (Canceled, Canceled),
+            (Failed, Failed),
+            (Paused, Paused),
+            (WaitingApproval, WaitingApproval),
+            (WaitingUser, WaitingUser),
+        ] {
+            assert!(
+                transition(from, to).is_err(),
+                "{} → {} was accepted as a self-loop",
+                from.as_str(),
+                to.as_str()
+            );
+        }
+        assert!(
+            transition(Running, Running).is_ok(),
+            "a running task reporting progress is listed in the table on purpose"
+        );
     }
 
     #[test]
