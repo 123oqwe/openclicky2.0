@@ -35,6 +35,10 @@ def self_test() -> int:
         ("// was: transition(a, b).unwrap_or(a)", 0),
         ('let note = "transition(a, b).unwrap_or(a)";', 0),
         ("task.state = transition(a, b).unwrap_or(task.state);", 1),
+        # A char literal holding a quote desynchronised the scan: everything after
+        # it read as code or as string. `security.rs` has this literal.
+        ("""let q = '"'; let n = "text"; task.state = transition(a, b).unwrap_or(task.state);""", 1),
+        ("""let q = '"'; let n = "transition(a, b).unwrap_or(a)";""", 0),
     ]
     failures = 0
     for text, want in probes:

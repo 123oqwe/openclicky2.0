@@ -70,6 +70,30 @@ def balanced_end(text: str, at: int) -> int:
     return i
 
 
+def char_end(text: str, at: int):
+    """Index just past the character literal starting at `at`, or None for a lifetime.
+
+    A char literal can hold a double quote, and `'"'` in `crates/core/src/security.rs`
+    desynchronised the scan: the double quote read as the start of a string, so the
+    scanner skipped code or read a string as code. A lifetime (`'a`) has no closing
+    quote, which is why the closing quote is looked for instead of predicting it.
+    """
+    i = at + 1
+    if i >= len(text):
+        return None
+    if text[i] == "\\":
+        i += 2
+        if i < len(text) and text[i] == "u":
+            while i < len(text) and text[i] != "}":
+                i += 1
+            i += 1
+    else:
+        i += 1
+    if i < len(text) and text[i] == "'":
+        return i + 1
+    return None
+
+
 def find_calls(pattern, text):
     """Matches of `pattern` that start in code, not inside a comment or a literal.
 
@@ -84,6 +108,11 @@ def find_calls(pattern, text):
     end = len(text)
     while i < end:
         char = text[i]
+        if char == "'":
+            past = char_end(text, i)
+            if past is not None:
+                i = past
+                continue
         if char == '"' or (char == "r" and text[i + 1 : i + 2] in ('"', "#")):
             i = string_end(text, i)
             continue

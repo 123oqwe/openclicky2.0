@@ -13,16 +13,19 @@ tests, a matrix that says implemented, and no call site on any path a user walks
 So: a row may cite an unwired file, and its test may pass, but its status cannot be
 已实现. Use 部分 and say what is missing.
 """
+import importlib.util
 import pathlib
-import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-ROWS = ROOT / "scripts" / "tds-evidence.py"
-HEAD_LINES = 10
-ROW = re.compile(
-    r'\("(TC-[A-Z]+-\d+)",\s*"[^"]*",\s*"[^"]*",\s*"([^"]*)",\s*"([^"]*)"'
+
+# The file is `tds-evidence.py`, which is not an importable name.
+_spec = importlib.util.spec_from_file_location(
+    "tds_evidence", ROOT / "scripts" / "tds-evidence.py"
 )
+tds_evidence = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tds_evidence)
+HEAD_LINES = 10
 
 
 def unwired_files():
@@ -38,7 +41,10 @@ def main() -> int:
     unwired = unwired_files()
     problems = []
     checked = 0
-    for code, status, evidence in ROW.findall(ROWS.read_text(encoding="utf-8")):
+    # The matrix's own list, not a regex over its source. A pattern shaped like
+    # `TC-[A-Z]+-\d+` skipped `TC-I18N-001` and `TC-E2E-ASK-001`, so ten of
+    # ninety-seven rows were never looked at.
+    for code, _requirement, _cases, status, evidence, _note in tds_evidence.ROWS:
         checked += 1
         path = evidence.split("::")[0]
         if status == "已实现" and path in unwired:
