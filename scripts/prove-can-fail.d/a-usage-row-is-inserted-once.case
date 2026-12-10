@@ -1,0 +1,3 @@
+platform: any
+a-usage-row-is-inserted-by-one-function|python3 scripts/break-one.py crates/core/src/store/mod.rs "        exec_usage(&conn, u)" "        let _ = u;
+        Ok(())"|cargo test -q -p openclicky-core --lib usage
