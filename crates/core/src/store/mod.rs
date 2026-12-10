@@ -388,12 +388,7 @@ impl Store {
             exec_message(&tx, m)?;
         }
         if let Some(u) = &turn.usage {
-            tx.execute(
-                "INSERT INTO usage_events (kind, units, task_id, session_id, waived, created_at, meta_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![u.kind, u.units, u.task_id, u.session_id, u.waived as i64, u.created_at.to_rfc3339(), u.meta_json],
-            )
-            .map_err(map_err)?;
+            exec_usage(&tx, u)?;
         }
         if let Some(t) = &turn.task_update {
             let changed = tx
@@ -1075,6 +1070,27 @@ fn row_to_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRow> {
 }
 
 /// Digest helper so audit rows never store raw arguments (ADR-0009).
+/// One `usage_events` insert, because there were two and a new column would have to be
+/// added in both (#38). `commit_turn` and `insert_usage` differ in their transaction,
+/// not in their row.
+fn exec_usage(conn: &rusqlite::Connection, u: &UsageRow) -> Result<()> {
+    conn.execute(
+        "INSERT INTO usage_events (kind, units, task_id, session_id, waived, created_at, meta_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            u.kind,
+            u.units,
+            u.task_id,
+            u.session_id,
+            u.waived as i64,
+            u.created_at.to_rfc3339(),
+            u.meta_json
+        ],
+    )
+    .map_err(map_err)?;
+    Ok(())
+}
+
 pub fn args_digest(args: &serde_json::Value) -> String {
     security::digest_hex(&serde_json::to_string(args).unwrap_or_default())
 }
@@ -1082,13 +1098,7 @@ pub fn args_digest(args: &serde_json::Value) -> String {
 impl Store {
     pub fn insert_usage(&self, u: &UsageRow) -> Result<()> {
         let conn = self.write_guard()?;
-        conn.execute(
-            "INSERT INTO usage_events (kind, units, task_id, session_id, waived, created_at, meta_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![u.kind, u.units, u.task_id, u.session_id, u.waived as i64, u.created_at.to_rfc3339(), u.meta_json],
-        )
-        .map_err(map_err)?;
-        Ok(())
+        exec_usage(&conn, u)
     }
 }
 
