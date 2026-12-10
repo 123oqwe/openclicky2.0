@@ -205,6 +205,8 @@ ROWS = [
   "crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking", "退出前先叫停，app.exit 不跑析构；stop_live/begin_request 都走这里"),
  ("TC-ERROR-001", "任务错误码是封闭集合，写错或重复都编译或测试失败", "TC-ERROR-001", "已实现",
   "crates/core/src/error.rs::the_task_codes_are_a_closed_set", "14 处字面量改成 TaskCode，宏生成变体与清单"),
+ ("TC-VOICE-003", "选一个没有转写端点的 provider 时，语音在开口之前就被拒绝并说明原因", "TC-VOICE-003", "已实现",
+  "crates/core/src/providers/mod.rs::an_anthropic_key_cannot_transcribe", "stt_supported 是规则本身；CLI 在取 key 之前就问它"),
  ("TC-ERROR-002", "拒绝理由在两种语言里都完整，英文界面不出现中文", "TC-ERROR-002", "已实现",
   "crates/core/src/error.rs::the_reason_travels_in_both_languages", "31 处中文载荷改成 Reason；scripts/check-error-reasons.py 守住新增"),
  ("TC-AGENT-007", "所有者是进程实例，重试次数真实计数且到顶会说明", "TC-AGENT-007", "已实现",
