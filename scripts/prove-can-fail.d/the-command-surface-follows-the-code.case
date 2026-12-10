@@ -1,0 +1,2 @@
+platform: any
+a-command-added-without-the-list-is-caught|python3 scripts/break-one.py apps/desktop/src/main.rs "#[tauri::command]" "#[allow(dead_code)]"|python3 scripts/command-surface.py --check
