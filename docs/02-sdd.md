@@ -780,6 +780,10 @@ hotkey_up → final transcribe → diff(末 20s) → 需要则改正 → cleanup
    同一条转换时只有一个成功，另一个看到 `IllegalTransition` 而不是覆盖。
 3. 终态不再离开。`Failed` 与 `Paused` 的出边只允许经由 `resume_pending` 显式
    重建执行，而不是在流式回调里顺手改状态。
+4. 表里唯一的自环是 `Running` 上的重复工具成功。其余同状态转换返回错误，包括
+   `Completed`、`Canceled`、`Failed` 的重复写入：自环返回 Ok 之后调用方照常写
+   `updated_at`，于是"重复完成"会刷新"最近完成时间"，而状态没变的字面承诺从未兑现
+   （#28）。真正的幂等要在写入层做，不是靠状态机放行。
 
 `agent/mod.rs::tests::transitions_follow_the_table` 断言第一条，M004 的迁移演练
 覆盖第三者的恢复路径。
@@ -803,18 +807,10 @@ hotkey_up → final transcribe → diff(末 20s) → 需要则改正 → cleanup
 | WaitingUser | 暂停/取消 | Paused / Canceled | 24h 无回答 → Paused |
 | Paused | 取消 | Canceled | — |
 | Failed | 取消 | Canceled | — |
+| 同状态 | 任意重复事件 | 不变 | 允许自转换（幂等） |
 | Running | 应用退出 | Paused(interrupted) | 心跳 > 20min 时在启动时判定；WaitingUser/WaitingApproval 保持原状态 |
 | Paused | retry | Running | 检查点存在 |
 | Failed | retry | Running | `retries < 3`；retry 时 `retries += 1` 且 `epoch += 1` |
-
-表里唯一的自环是 `Running | 工具成功 | Running`。这里原来还有一行「同状态 | 任意重复事件 |
-不变 | 允许自转换（幂等）」，把**任意**自环都放行，包括 `Completed → Completed` 与
-`Canceled → Canceled`；代码照它实现了一个 `(a, b) if a == b => true` 兜底（#28）。
-
-删掉的理由不是"更严格"，是那行在实现上做不到它承诺的事：自环返回 Ok，调用方随后照常写
-`updated_at`，于是"重复完成"会把一条任务的"最近完成时间"刷新到此刻，排序与统计口径跟着漂移，
-而"同状态不变"的字面承诺从未兑现。真正的幂等要在写入那一层做（同一事件不写第二次），
-不是靠状态机放行。兜底删掉后 435 条测试全过，说明没有任何调用点依赖未列出的自环。
 
 ### 12 并发、调度、取消与资源协调
 
