@@ -376,9 +376,11 @@ impl ChatMessage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageInput {
     pub screen_index: usize,
-    pub png: Vec<u8>,
-    pub width_px: u32,
-    pub height_px: u32,
+    /// JPEG bytes, which is what the serializers declare and what the capture path
+    /// produces. The field used to be called `png`, and the name cost a regression:
+    /// a review read the name, believed it, and changed the declared type to match
+    /// (#305).
+    pub jpeg: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -346,9 +346,7 @@ impl VoiceEngine {
             .iter()
             .map(|s| crate::ports::ImageInput {
                 screen_index: s.display.index,
-                png: s.png.clone(),
-                width_px: s.width_px,
-                height_px: s.height_px,
+                jpeg: s.png.clone(),
             })
             .collect();
 
@@ -709,9 +707,7 @@ impl VoiceEngine {
             .iter()
             .map(|s| crate::ports::ImageInput {
                 screen_index: s.display.index,
-                png: s.png.clone(),
-                width_px: s.width_px,
-                height_px: s.height_px,
+                jpeg: s.png.clone(),
             })
             .collect::<Vec<_>>();
 
