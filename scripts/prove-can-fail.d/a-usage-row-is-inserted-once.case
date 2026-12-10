@@ -1,0 +1,2 @@
+platform: any
+a-usage-row-is-inserted-by-one-function|python3 scripts/break-one.py crates/core/src/store/mod.rs "        exec_usage(&conn, u)" "        let _ = u; Ok(())"|cargo test -q -p openclicky-core --lib a_reported_zero_is_a_row_and_not_a_silence
