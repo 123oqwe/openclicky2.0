@@ -491,10 +491,10 @@ fn main() -> anyhow::Result<()> {
                     if let Some(url) = base_url {
                         config.provider.base_url = url;
                     }
-                    let issues = config.validate();
+                    let issues = config.issues();
                     if !issues.is_empty() {
                         for issue in &issues {
-                            eprintln!("refused: {issue}");
+                            eprintln!("refused: {}", issue.text());
                         }
                         return Err(anyhow!("the model was not saved"));
                     }
@@ -697,12 +697,12 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
     println!("{}", openclicky_platform::tts::report());
     println!("config: {}", app.paths.config_file().display());
     println!("data:   {}", app.paths.data_dir.display());
-    let issues = app.config.validate();
+    let issues = app.config.issues();
     if issues.is_empty() {
         println!("config: ok");
     } else {
         for i in &issues {
-            println!("config: {i}");
+            println!("config: {}", i.text());
         }
     }
     let key = app.secrets.get(providers::KEY_NAME)?;

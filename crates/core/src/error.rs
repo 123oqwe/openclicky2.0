@@ -143,6 +143,17 @@ impl Reason {
     }
 }
 
+impl Reason {
+    /// Both halves already built, because the value inside them needed the language
+    /// to build it. `new` takes literals; this takes what a caller computed.
+    pub fn owned(zh: impl Into<Cow<'static, str>>, en: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            zh: zh.into(),
+            en: en.into(),
+        }
+    }
+}
+
 impl From<&str> for Reason {
     fn from(text: &str) -> Self {
         Self {
@@ -500,6 +511,15 @@ mod lang_tests {
         assert!(pair
             .user_message_in(Lang::Zh)
             .contains("example.com 解析到 10.0.0.7"));
+
+        // When the value inside the sentence had to be built per language, the caller
+        // hands both halves over finished instead of interpolating one into both.
+        let borrowed = Reason::owned(
+            format!("模型 {} 不认识", "gpt-5"),
+            format!("the model {} is not known", "gpt-5"),
+        );
+        assert_eq!(borrowed.in_lang(Lang::Zh), "模型 gpt-5 不认识");
+        assert_eq!(borrowed.in_lang(Lang::En), "the model gpt-5 is not known");
 
         // A technical payload that reads the same in every language keeps two copies
         // of the same text rather than losing the second field.
