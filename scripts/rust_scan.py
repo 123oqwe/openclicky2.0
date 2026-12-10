@@ -70,5 +70,33 @@ def balanced_end(text: str, at: int) -> int:
     return i
 
 
+def find_calls(pattern, text):
+    """Matches of `pattern` that start in code, not inside a comment or a literal.
+
+    Searching the raw text is what made two guards cry wolf. A comment that said
+    `// was: Error::BadRequest("快捷键不能为空")` was reported as a Chinese refusal,
+    and a comment mentioning `transition(a, b).unwrap_or(a)` was reported as a
+    swallowed transition. A guard that fires on prose about the bug gets deleted by
+    the next person, so the scan walks the text and only tries the pattern where a
+    token could be.
+    """
+    i = 0
+    end = len(text)
+    while i < end:
+        char = text[i]
+        if char == '"' or (char == "r" and text[i + 1 : i + 2] in ('"', "#")):
+            i = string_end(text, i)
+            continue
+        if text.startswith("//", i):
+            i = comment_end(text, i)
+            continue
+        match = pattern.match(text, i)
+        if match:
+            yield match
+            i = match.end()
+            continue
+        i += 1
+
+
 if __name__ == "__main__":
     sys.exit("rust_scan: import this module, do not run it")

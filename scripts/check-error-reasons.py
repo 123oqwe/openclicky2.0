@@ -57,7 +57,7 @@ def main() -> int:
     checked = 0
     for path in sources():
         text = path.read_text(encoding="utf-8")
-        for match in CALL.finditer(text):
+        for match in rust_scan.find_calls(CALL, text):
             checked += 1
             reason = argument(text, match.end())
             # The constructors themselves live in the table, so a reason built by

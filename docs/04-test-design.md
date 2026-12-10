@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 97 条：已实现 95、部分 1、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 97 条：已实现 86、部分 10、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -70,11 +70,11 @@
 | TC-ANNO-001 | POINT 解析与剥离标签 | TC-ANNO-001…006 | **已实现** | `crates/core/tests/e2e_ask.rs::asks_answers_points_and_charges_once` | 13 条细项见 spec-only |
 | TC-ANNO-002 | 越界裁剪/坏标签丢弃/多形状 | TC-ANNO-002 | **已实现** | `crates/core/src/annotations.rs::parses_every_draw_shape` | 另有 9 条同模块单测 |
 | TC-GEST-001 | 按住期间鼠标轨迹并入参考图 | TC-GEST-001 | **已实现** | `crates/core/tests/e2e_ask.rs::a_gesture_puts_the_circled_region_into_the_prompt` | bbox/dead-zone/circle 另 3 条 |
-| TC-WALK-001 | 命中推进/点偏释放 | TC-WALK-001 | **已实现** | `crates/core/src/walkthrough.rs::hit_advances_and_miss_releases` | — |
-| TC-WALK-002 | 容差内命中 | TC-WALK-002 | **已实现** | `crates/core/src/walkthrough.rs::click_near_the_edge_still_hits` | — |
-| TC-WALK-003 | 最多 15 步 | TC-WALK-003 | **已实现** | `crates/core/src/walkthrough.rs::at_most_fifteen_steps` | — |
-| TC-WALK-004 | continue 推进且不可重放 | TC-WALK-004 | **已实现** | `crates/core/src/walkthrough.rs::continue_moves_on_and_cannot_replay` | — |
-| TC-WALK-005 | 空带做被拒 | TC-WALK-005 | **已实现** | `crates/core/src/walkthrough.rs::empty_walkthrough_is_rejected` | — |
+| TC-WALK-001 | 命中推进/点偏释放 | TC-WALK-001 | **部分** | `crates/core/src/walkthrough.rs::hit_advances_and_miss_releases` | 类型与规则有测试，但生产代码零调用方；接上需要屏幕上下文（#73/#140），见 #47 |
+| TC-WALK-002 | 容差内命中 | TC-WALK-002 | **部分** | `crates/core/src/walkthrough.rs::click_near_the_edge_still_hits` | 类型与规则有测试，但生产代码零调用方；接上需要屏幕上下文（#73/#140），见 #47 |
+| TC-WALK-003 | 最多 15 步 | TC-WALK-003 | **部分** | `crates/core/src/walkthrough.rs::at_most_fifteen_steps` | 类型与规则有测试，但生产代码零调用方；接上需要屏幕上下文（#73/#140），见 #47 |
+| TC-WALK-004 | continue 推进且不可重放 | TC-WALK-004 | **部分** | `crates/core/src/walkthrough.rs::continue_moves_on_and_cannot_replay` | 类型与规则有测试，但生产代码零调用方；接上需要屏幕上下文（#73/#140），见 #47 |
+| TC-WALK-005 | 空带做被拒 | TC-WALK-005 | **部分** | `crates/core/src/walkthrough.rs::empty_walkthrough_is_rejected` | 类型与规则有测试，但生产代码零调用方；接上需要屏幕上下文（#73/#140），见 #47 |
 | TC-DICT-001 | 只注入新增后缀 | TC-DICT-001 | **已实现** | `crates/core/tests/e2e_dictation.rs::only_the_new_suffix_is_typed` | — |
 | TC-DICT-002 | 终端只注入单行 | TC-DICT-002 | **已实现** | `crates/core/tests/e2e_dictation.rs::terminal_targets_get_a_single_line` | — |
 | TC-DICT-003 | 疑似密码不注入 | TC-DICT-003 | **已实现** | `crates/core/tests/e2e_dictation.rs::tick_refuses_password_like_speech` | tick 与 finish 都过守卫 |
@@ -100,10 +100,10 @@
 | TC-RTN-002 | 三连失败暂停 | TC-RTN-002 | **已实现** | `crates/core/src/routines.rs::wakes_up_only_when_conditions_are_met` | — |
 | TC-RTN-003 | 时间表解析与下次触发 | TC-RTN-003 | **已实现** | `crates/core/src/routines.rs::weekly_picks_the_next_matching_day` | — |
 | TC-RTN-004 | 非法时间表被拒 | TC-RTN-004 | **已实现** | `crates/core/src/routines.rs::rejects_garbage` | — |
-| TC-SUG-001 | 6 点前/通话/专注不打扰 | TC-SUG-001 | **已实现** | `crates/core/src/suggest.rs::no_suggestions_before_six` | — |
-| TC-SUG-002 | 连续 3 个早上忽略暂停并翻倍 | TC-SUG-002 | **已实现** | `crates/core/src/suggest.rs::three_ignored_mornings_pause_one_day_then_double` | — |
-| TC-SUG-003 | 暂停上限 7 天 | TC-SUG-003 | **已实现** | `crates/core/src/suggest.rs::pause_is_capped_at_a_week` | — |
-| TC-SUG-004 | 8 次未点胶囊停 1 小时 | TC-SUG-004 | **已实现** | `crates/core/src/suggest.rs::eight_ignored_chips_pause_one_hour` | — |
+| TC-SUG-001 | 6 点前/通话/专注不打扰 | TC-SUG-001 | **部分** | `crates/core/src/suggest.rs::no_suggestions_before_six` | 预算决策有测试，但没有任何地方产出建议；接上需要生成器，见 #46 |
+| TC-SUG-002 | 连续 3 个早上忽略暂停并翻倍 | TC-SUG-002 | **部分** | `crates/core/src/suggest.rs::three_ignored_mornings_pause_one_day_then_double` | 预算决策有测试，但没有任何地方产出建议；接上需要生成器，见 #46 |
+| TC-SUG-003 | 暂停上限 7 天 | TC-SUG-003 | **部分** | `crates/core/src/suggest.rs::pause_is_capped_at_a_week` | 预算决策有测试，但没有任何地方产出建议；接上需要生成器，见 #46 |
+| TC-SUG-004 | 8 次未点胶囊停 1 小时 | TC-SUG-004 | **部分** | `crates/core/src/suggest.rs::eight_ignored_chips_pause_one_hour` | 预算决策有测试，但没有任何地方产出建议；接上需要生成器，见 #46 |
 | TC-MEM-001 | 偏好去重并持久化 | TC-MEM-001 | **已实现** | `crates/core/src/memory.rs::preferences_are_deduplicated_and_persisted` | — |
 | TC-MEM-002 | 偏好不截断 | TC-MEM-002 | **已实现** | `crates/core/src/memory.rs::profile_is_never_truncated` | — |
 | TC-MEM-003 | 项目记忆压缩 | TC-MEM-003 | **已实现** | `crates/core/src/memory.rs::projects_are_compacted` | — |

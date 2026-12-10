@@ -1,0 +1,2 @@
+platform: any
+an-unwired-capability-is-not-implemented|python3 scripts/break-one.py scripts/tds-evidence.py "(\"TC-WALK-001\", \"命中推进/点偏释放\", \"TC-WALK-001\", \"部分\"," "(\"TC-WALK-001\", \"命中推进/点偏释放\", \"TC-WALK-001\", \"已实现\","|python3 scripts/check-unwired-claims.py

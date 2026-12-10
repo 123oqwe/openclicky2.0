@@ -88,6 +88,8 @@ python3 scripts/check-test-counts.py \
   || bad "the test count in docs/06-acceptance.md section 6 is not what the tree has (scripts/check-test-counts.py)"
 python3 scripts/check-tc-ids.py \
   || bad "a test case named in docs has no row in the matrix (scripts/check-tc-ids.py)"
+python3 scripts/check-unwired-claims.py >/dev/null \
+  || bad "the matrix calls a capability implemented while its file says nothing reaches it (scripts/check-unwired-claims.py)"
 python3 scripts/check-error-reasons.py \
   || bad "a refusal reason is Chinese at the call site, so the English UI shows Chinese (scripts/check-error-reasons.py)"
 python3 scripts/check-doc-debt.py \
@@ -152,6 +154,8 @@ if [ "$has_code" -eq 1 ]; then
   note "== state: a transition is never turned into a silent fallback =="
   python3 scripts/check-transitions.py \
     || bad "a rejected transition is swallowed into the old state instead of reported (scripts/check-transitions.py)"
+  python3 scripts/check-transitions.py --self-test >/dev/null \
+    || bad "the transition guard fires on prose, not on code (scripts/check-transitions.py --self-test)"
 
   note "== core: every module is wired, or declares UNWIRED =="
   python3 scripts/check-wiring.py --quiet \
