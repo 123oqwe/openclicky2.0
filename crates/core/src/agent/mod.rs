@@ -75,21 +75,31 @@ impl TaskState {
 /// The only legal transitions (docs/02-sdd.md §11).
 pub fn transition(from: TaskState, to: TaskState) -> Result<TaskState> {
     use TaskState::*;
-    let ok = match (from, to) {
-        (Queued, Running) | (Queued, Canceled) => true,
-        (Running, Running) => true,
-        (Running, WaitingApproval) | (Running, WaitingUser) => true,
-        (Running, Completed) | (Running, CompletedUnverified) => true,
-        (Running, Failed) | (Running, Paused) | (Running, Canceled) => true,
-        (WaitingApproval, Running) | (WaitingApproval, Failed) | (WaitingApproval, Canceled) => {
-            true
-        }
-        (WaitingApproval, Completed) | (WaitingApproval, CompletedUnverified) => true,
-        (WaitingUser, Running) | (WaitingUser, Paused) | (WaitingUser, Canceled) => true,
-        (Paused, Running) | (Paused, Canceled) => true,
-        (Failed, Running) | (Failed, Canceled) => true,
-        _ => false,
-    };
+    let ok = matches!(
+        (from, to),
+        (Queued, Running)
+            | (Queued, Canceled)
+            | (Running, Running)
+            | (Running, WaitingApproval)
+            | (Running, WaitingUser)
+            | (Running, Completed)
+            | (Running, CompletedUnverified)
+            | (Running, Failed)
+            | (Running, Paused)
+            | (Running, Canceled)
+            | (WaitingApproval, Running)
+            | (WaitingApproval, Failed)
+            | (WaitingApproval, Canceled)
+            | (WaitingApproval, Completed)
+            | (WaitingApproval, CompletedUnverified)
+            | (WaitingUser, Running)
+            | (WaitingUser, Paused)
+            | (WaitingUser, Canceled)
+            | (Paused, Running)
+            | (Paused, Canceled)
+            | (Failed, Running)
+            | (Failed, Canceled)
+    );
     if ok {
         Ok(to)
     } else {
