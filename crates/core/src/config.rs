@@ -274,13 +274,16 @@ impl Config {
     /// languages; a sentence is not (#49).
     pub fn issues(&self) -> Vec<ConfigIssue> {
         let mut issues = Vec::new();
-        let base_url = self.provider.base_url.trim();
-        if base_url.is_empty() {
+        // Both checks read the value the client will use. Trimming first accepted
+        // `" https://x"`, which the request path does not trim, so the banner went
+        // quiet about a URL that fails on the first call.
+        if self.provider.base_url.trim().is_empty() {
             issues.push(ConfigIssue::new(
                 "provider.base_url",
                 Reason::new("不能为空", "cannot be empty"),
             ));
-        } else if !base_url.starts_with("http") {
+        }
+        if !self.provider.base_url.starts_with("http") {
             issues.push(ConfigIssue::new(
                 "provider.base_url",
                 Reason::new("必须以 http(s) 开头", "has to start with http(s)"),
@@ -301,20 +304,35 @@ impl Config {
                 Reason::new("必须在 0.5 到 1.5 之间", "has to be between 0.5 and 1.5"),
             ));
         }
-        if self.budget.daily_units <= 0.0 || self.budget.monthly_units <= 0.0 {
-            issues.push(ConfigIssue::new(
-                "budget",
-                Reason::new("必须大于 0", "has to be greater than 0"),
-            ));
+        for (field, units) in [
+            ("budget.daily_units", self.budget.daily_units),
+            ("budget.monthly_units", self.budget.monthly_units),
+        ] {
+            if units <= 0.0 {
+                issues.push(ConfigIssue::new(
+                    field,
+                    Reason::new("必须大于 0", "has to be greater than 0"),
+                ));
+            }
         }
         for (field, binding) in [
             ("shortcuts.talk", &self.shortcuts.talk),
             ("shortcuts.dictation", &self.shortcuts.dictation),
         ] {
-            if crate::hotkey::Binding::parse(binding).is_err() {
+            if let Err(Error::BadRequest(cause)) = crate::hotkey::Binding::parse(binding) {
+                // The parser's reason is already written in both languages, so the
+                // banner keeps saying which key was wrong instead of only that
+                // something was.
                 issues.push(ConfigIssue::new(
                     field,
-                    Reason::arg("快捷键 {} 无效", "{} is not a valid shortcut", binding),
+                    Reason::owned(
+                        format!("快捷键 {binding:?} 无效：{}", cause.in_lang(Lang::Zh)),
+                        format!(
+                            "{} is not a valid shortcut: {}",
+                            binding,
+                            cause.in_lang(Lang::En)
+                        ),
+                    ),
                 ));
             }
         }

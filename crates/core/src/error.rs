@@ -143,6 +143,17 @@ impl Reason {
     }
 }
 
+impl Reason {
+    /// Both halves already built, because the value inside them needed the language
+    /// to build it. `new` takes literals; this takes what a caller computed.
+    pub fn owned(zh: impl Into<Cow<'static, str>>, en: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            zh: zh.into(),
+            en: en.into(),
+        }
+    }
+}
+
 impl From<&str> for Reason {
     fn from(text: &str) -> Self {
         Self {

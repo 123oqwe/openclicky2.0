@@ -1748,8 +1748,10 @@ mod config_issue_tests {
 
         Config::default().save(&path).unwrap();
         let issues = reload_from_disk(&path, &mut running);
+        // The field name, not the prose: the line is rendered in the reader's
+        // language, and a Chinese assertion fails on an English run.
         assert!(
-            issues.iter().any(|i| i.contains("模型")),
+            issues.iter().any(|i| i.contains("provider.chat_model")),
             "once the file is there, the missing model is the file's problem: {issues:?}"
         );
         cleanup(&path);
