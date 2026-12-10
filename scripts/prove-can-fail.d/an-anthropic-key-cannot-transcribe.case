@@ -1,0 +1,2 @@
+platform: any
+an-anthropic-key-cannot-transcribe|python3 scripts/break-one.py crates/core/src/providers/mod.rs "    !matches!(kind, crate::config::ProviderKind::Anthropic) || !stt_base_url.trim().is_empty()" "    true"|cargo test -q -p openclicky-core --lib stt_tests
