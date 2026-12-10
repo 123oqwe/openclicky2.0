@@ -1,0 +1,2 @@
+platform: any
+the-image-part-declares-jpeg-because-the-bytes-are-jpeg|python3 scripts/break-one.py crates/core/src/providers/openai.rs "data:image/jpeg;base64," "data:image/png;base64,"|cargo test -q -p openclicky-core --test providers

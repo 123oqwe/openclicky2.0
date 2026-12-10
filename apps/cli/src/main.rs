@@ -881,9 +881,7 @@ fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str
     );
     req.images.push(ImageInput {
         screen_index: 0,
-        png: PROBE_PNG.to_vec(),
-        width_px: 32,
-        height_px: 32,
+        jpeg: PROBE_PNG.to_vec(),
     });
     match provider.complete(&req) {
         Ok(r) => {

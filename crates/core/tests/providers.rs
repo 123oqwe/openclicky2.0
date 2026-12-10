@@ -251,9 +251,7 @@ fn openai_request_carries_images_and_tools() {
     let mut req = ChatRequest::simple("m", "sys", "what is this");
     req.images.push(ImageInput {
         screen_index: 0,
-        png: vec![1, 2, 3],
-        width_px: 10,
-        height_px: 10,
+        jpeg: vec![1, 2, 3],
     });
     req.tools.push(ToolSpec {
         name: "finish".into(),
