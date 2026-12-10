@@ -18,11 +18,33 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REF = re.compile(r"((?:crates|apps|scripts|docs)/[\w./-]+\.(?:rs|py|sh|md|json|toml))(?::(\d+))?")
+# A test name in a citation goes stale silently: the file still exists, the line
+# number may even still be right, and the name no longer does. `tds-evidence` refuses
+# a citation to a test that is gone; issues carry the same kind of citation and
+# nothing checked them until #353 hit it.
+TEST_REF = re.compile(r"([\w./-]+\.rs)::([a-z0-9_]{6,})")
 
 
 def refs_in(body):
     for m in REF.finditer(body):
         yield m.group(1), int(m.group(2)) if m.group(2) else None
+
+
+def tests_in(full):
+    try:
+        text = full.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    return set(re.findall(r"fn\s+([a-z0-9_]+)", text))
+
+
+def why_test_stale(path, name):
+    full = ROOT / path
+    if not full.exists():
+        return "file is gone"
+    if name not in tests_in(full):
+        return "no test or function by that name"
+    return None
 
 
 def why_stale(path, line, line_count):
@@ -42,6 +64,10 @@ def line_count(full):
 
 
 def self_test():
+    assert why_test_stale("crates/core/src/ports.rs", "picture_shrink") is None
+    assert why_test_stale("crates/core/src/ports.rs", "no_such_test_anywhere"), "gone name"
+    assert why_test_stale("crates/core/src/ports.rs", "picture_shrink") is None, "a function counts"
+    assert why_test_stale("crates/core/src/gone.rs", "anything"), "missing file"
     body = "see `crates/core/src/ports.rs:1` and `crates/core/src/gone.rs:9` and `apps/x.rs:99999`"
     found = {p: l for p, l in refs_in(body)}
     assert found["crates/core/src/ports.rs"] == 1, found
@@ -68,6 +94,11 @@ def main(argv):
         return 2
     stale = 0
     for issue in json.loads(out.stdout or "[]"):
+        for path, name in TEST_REF.findall(issue["body"] or ""):
+            why = why_test_stale(path, name)
+            if why:
+                stale += 1
+                print(f"#{issue['number']}  {path}::{name}  — {why}")
         for path, line in refs_in(issue["body"] or ""):
             why = why_stale(path, line, line_count)
             if why:
