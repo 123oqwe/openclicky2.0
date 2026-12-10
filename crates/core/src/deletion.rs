@@ -434,14 +434,24 @@ mod tests {
             markers.exists(),
             "an unfinished deletion has to be recorded"
         );
-        let written = std::fs::read_to_string(&markers).unwrap();
+        // Parsed, not grepped: a Windows path inside JSON is `C:\\Users\\…`, so a
+        // substring test against the raw file looks for a string that is not in it
+        // and then passes or fails for the wrong reason.
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&markers).unwrap()).unwrap();
+        let recorded: Vec<String> = written["remaining"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
         assert!(
-            written.contains(&workspace.display().to_string()),
-            "the marker keeps what survived, so the next launch can say it: {written}"
+            recorded.contains(&workspace.display().to_string()),
+            "the marker keeps what survived, so the next launch can say it: {recorded:?}"
         );
         assert!(
-            !written.contains(&memory.display().to_string()),
-            "a path that is gone is not left on the list: {written}"
+            !recorded.contains(&memory.display().to_string()),
+            "a path that is gone is not left on the list: {recorded:?}"
         );
         assert!(!memory.exists(), "the steps before the failure still ran");
     }
