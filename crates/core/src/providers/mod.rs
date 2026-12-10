@@ -10,6 +10,19 @@ use crate::config::{Config, ProviderKind};
 use crate::error::{Error, Reason, Result};
 use crate::ports::{ChatProvider, HttpTransport, SecretString, Secrets};
 
+/// Whether this configuration can transcribe speech at all.
+///
+/// Transcription is an OpenAI-shaped endpoint. An Anthropic key has none, so
+/// choosing that provider used to leave the hotkey working and the voice dead: the
+/// first thing a person says POSTs to `api.anthropic.com/v1/audio/transcriptions`
+/// and comes back 404, in the one flow the product is built around.
+///
+/// Refusing up front turns a 404 into a sentence that names the setting. `stt_base_url`
+/// is the way out: any OpenAI-compatible transcriber works, whatever the chat provider.
+pub fn stt_supported(kind: crate::config::ProviderKind, stt_base_url: &str) -> bool {
+    !matches!(kind, crate::config::ProviderKind::Anthropic) || !stt_base_url.trim().is_empty()
+}
+
 pub const KEY_NAME: &str = "provider/default";
 
 /// Build the provider described by the configuration.
@@ -268,5 +281,32 @@ mod retry_tests {
         assert_eq!(delay_for(&huge, 0), Some(Duration::from_secs(30)));
         assert_eq!(delay_for(&Error::AuthFailed, 0), None);
         assert_eq!(delay_for(&Error::NoApiKey, 0), None);
+    }
+}
+
+#[cfg(test)]
+mod stt_tests {
+    use super::stt_supported;
+    use crate::config::ProviderKind;
+
+    #[test]
+    fn an_anthropic_key_cannot_transcribe() {
+        // The whole point of the refusal: this combination has no endpoint, and
+        // finding out by speaking is finding out too late.
+        assert!(!stt_supported(ProviderKind::Anthropic, ""));
+    }
+
+    #[test]
+    fn an_anthropic_key_with_a_transcription_endpoint_can() {
+        assert!(stt_supported(
+            ProviderKind::Anthropic,
+            "https://api.openai.com/v1"
+        ));
+    }
+
+    #[test]
+    fn the_openai_shaped_providers_keep_their_endpoint() {
+        assert!(stt_supported(ProviderKind::Openai, ""));
+        assert!(stt_supported(ProviderKind::OpenaiCompatible, ""));
     }
 }
