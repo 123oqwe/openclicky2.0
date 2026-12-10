@@ -1,0 +1,2 @@
+platform: any
+a-config-issue-names-its-field|python3 scripts/break-one.py crates/core/src/config.rs "Reason::new(\"必须以 http(s) 开头\", \"has to start with http(s)\")" "Reason::from(\"必须以 http(s) 开头\")"|cargo test -q -p openclicky-core --test config a_config_issue_names_its_field

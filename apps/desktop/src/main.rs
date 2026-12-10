@@ -625,7 +625,7 @@ fn reload_from_disk(path: &Path, config: &mut Config) -> Vec<String> {
 /// disagree.
 fn config_issues(path: &Path, config: &Config) -> Vec<String> {
     if path.exists() {
-        config.validate()
+        config.issues().iter().map(|i| i.text()).collect()
     } else {
         Vec::new()
     }
@@ -1698,7 +1698,7 @@ mod config_issue_tests {
         let mut cfg = usable();
         cfg.provider.base_url = String::new();
         cfg.voice.speech_speed = 3.0;
-        let issues = cfg.validate();
+        let issues: Vec<String> = cfg.issues().iter().map(|i| i.text()).collect();
         assert!(
             issues.len() >= 2,
             "a banner that shows one line hides the other problems: {issues:?}"
@@ -1775,7 +1775,7 @@ mod config_issue_tests {
         let mut cfg = usable();
         cfg.provider.base_url = String::new();
         cfg.voice.speech_speed = 3.0;
-        let issues = cfg.validate();
+        let issues: Vec<String> = cfg.issues().iter().map(|i| i.text()).collect();
         let paths = Paths::resolve(Some(&std::env::temp_dir()));
 
         let view = app_state_view("idle", &cfg, &issues, true, &paths);
