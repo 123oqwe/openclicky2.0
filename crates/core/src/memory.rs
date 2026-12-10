@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Reason, Result};
 
 pub const PROFILE_MAX_CHARS: usize = 1200;
 pub const PROJECTS_MAX_CHARS: usize = 2000;
@@ -72,7 +72,10 @@ impl Memory {
         // An empty needle matches every line, so a blank argument would erase
         // everything the user asked to keep.
         if needle.is_empty() {
-            return Err(Error::BadRequest("要忘掉什么？给一个关键词。".into()));
+            return Err(Error::BadRequest(Reason::new(
+                "要忘掉什么？给一个关键词。",
+                "What should be forgotten? Give me a keyword.",
+            )));
         }
         let mut removed = 0;
         {

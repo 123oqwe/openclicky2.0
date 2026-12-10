@@ -11,7 +11,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Reason, Result};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedUrl {
@@ -29,7 +29,9 @@ pub fn parse(url: &str) -> Result<ParsedUrl> {
         .ok_or_else(|| Error::BadRequest("url must start with http:// or https://".into()))?;
     let scheme = scheme.to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
-        return Err(Error::BadRequest(format!("scheme not allowed: {scheme}")));
+        return Err(Error::BadRequest(
+            format!("scheme not allowed: {scheme}").into(),
+        ));
     }
     let default_port = if scheme == "https" { 443 } else { 80 };
     let (authority, path) = match rest.find('/') {
@@ -55,9 +57,9 @@ pub fn parse(url: &str) -> Result<ParsedUrl> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-._~%!$&'()*+,;=".contains(c))
     {
-        return Err(Error::BadRequest(format!(
-            "host has a character that is not allowed in a hostname: {authority:?}"
-        )));
+        return Err(Error::BadRequest(
+            format!("host has a character that is not allowed in a hostname: {authority:?}").into(),
+        ));
     }
 
     let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
@@ -105,9 +107,10 @@ pub fn guard_url(url: &str, allow_private: bool) -> Result<String> {
     }
     let parsed = parse(url)?;
     if !allow_private && is_private_host(&parsed.host) {
-        return Err(Error::PolicyDenied(format!(
+        return Err(Error::PolicyDenied(Reason::arg(
             "拒绝访问内网地址：{}（可在设置里允许）",
-            parsed.host
+            "refusing to reach a private address: {} (can be allowed in settings)",
+            parsed.host,
         )));
     }
     Ok(parsed.raw)
@@ -128,25 +131,27 @@ pub fn guard_resolved(url: &str, allow_private: bool) -> Result<String> {
         return Ok(parsed.raw);
     }
     if is_private_host(&parsed.host) {
-        return Err(Error::PolicyDenied(format!(
+        return Err(Error::PolicyDenied(Reason::arg(
             "拒绝访问内网地址：{}（可在设置里允许）",
-            parsed.host
+            "refusing to reach a private address: {} (can be allowed in settings)",
+            parsed.host,
         )));
     }
     let addrs = (parsed.host.as_str(), parsed.port)
         .to_socket_addrs()
         .map_err(|e| {
-            Error::PolicyDenied(format!(
-                "无法解析主机 {}，因此无法判断它是不是内网地址：{e}（可在设置里允许）",
-                parsed.host
+            Error::PolicyDenied(Reason::args(
+                "无法解析主机 {}，因此无法判断它是不是内网地址：{}（可在设置里允许）",
+                "cannot resolve host {}, so there is no way to tell whether it is a private address: {} (can be allowed in settings)",
+                &[&parsed.host, &e],
             ))
         })?;
     for addr in addrs {
         if is_private_ip(addr.ip()) {
-            return Err(Error::PolicyDenied(format!(
+            return Err(Error::PolicyDenied(Reason::args(
                 "拒绝访问内网地址：{} 解析到 {}（可在设置里允许）",
-                parsed.host,
-                addr.ip()
+                "refusing to reach a private address: {} resolves to {} (can be allowed in settings)",
+                &[&parsed.host, &addr.ip()],
             )));
         }
     }

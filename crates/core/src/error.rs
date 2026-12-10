@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::fmt::Display;
+
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -60,14 +63,14 @@ pub enum Error {
     TooShort,
     #[error("empty audio")]
     EmptyAudio,
-    #[error("bad request: {0}")]
-    BadRequest(String),
+    #[error("bad request")]
+    BadRequest(Reason),
     #[error("budget exhausted")]
     BudgetExhausted,
     #[error("task queue is full")]
     QueueFull,
-    #[error("policy denied: {0}")]
-    PolicyDenied(String),
+    #[error("policy denied")]
+    PolicyDenied(Reason),
 
     #[error("invalid state transition: {0}")]
     State(String),
@@ -79,6 +82,83 @@ pub enum Error {
     Io(String),
     #[error("internal error: {0}")]
     Internal(String),
+}
+
+/// The reason a request was refused, held in both languages.
+///
+/// The payload used to be a `String` built at the call site, so a Chinese literal
+/// froze into the error and the English UI printed `This needs your approval:
+/// 不允许绝对路径`. Holding both texts and choosing at render time is what makes
+/// `user_message_in(Lang::En)` speak for the reader rather than for whoever built
+/// the error. `From<String>` exists for purely technical payloads (a scheme name,
+/// an URL fragment) that read the same in every language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reason {
+    zh: Cow<'static, str>,
+    en: Cow<'static, str>,
+}
+
+impl Reason {
+    pub fn new(zh: &'static str, en: &'static str) -> Self {
+        Self {
+            zh: Cow::Borrowed(zh),
+            en: Cow::Borrowed(en),
+        }
+    }
+
+    /// Both texts carry one `{}`; `value` is written into each, so the fact and the
+    /// sentence around it stay translated together.
+    pub fn arg(zh: &'static str, en: &'static str, value: impl Display) -> Self {
+        Self::args(zh, en, &[&value as &dyn Display])
+    }
+
+    /// Each `{}` takes the next value, left to right, in both languages.
+    pub fn args(zh: &'static str, en: &'static str, values: &[&dyn Display]) -> Self {
+        fn fill(template: &str, values: &[&dyn Display]) -> String {
+            let mut out = String::with_capacity(template.len());
+            let mut rest = template;
+            let mut values = values.iter();
+            while let Some(at) = rest.find("{}") {
+                out.push_str(&rest[..at]);
+                match values.next() {
+                    Some(value) => out.push_str(&value.to_string()),
+                    None => out.push_str("{}"),
+                }
+                rest = &rest[at + 2..];
+            }
+            out.push_str(rest);
+            out
+        }
+        Self {
+            zh: Cow::Owned(fill(zh, values)),
+            en: Cow::Owned(fill(en, values)),
+        }
+    }
+
+    pub fn in_lang(&self, lang: Lang) -> &str {
+        match lang {
+            Lang::Zh => self.zh.as_ref(),
+            Lang::En => self.en.as_ref(),
+        }
+    }
+}
+
+impl From<&str> for Reason {
+    fn from(text: &str) -> Self {
+        Self {
+            zh: Cow::Owned(text.to_owned()),
+            en: Cow::Owned(text.to_owned()),
+        }
+    }
+}
+
+impl From<String> for Reason {
+    fn from(text: String) -> Self {
+        Self {
+            zh: Cow::Owned(text.clone()),
+            en: Cow::Owned(text),
+        }
+    }
 }
 
 /// The language the person reading the error is in. Chinese is the default this
@@ -186,8 +266,8 @@ impl Error {
             Error::TooShort => "That press was too short.".into(),
             Error::EmptyAudio if zh => "没听到声音。检查一下麦克风。".into(),
             Error::EmptyAudio => "No audio came through. Check the microphone.".into(),
-            Error::BadRequest(m) if zh => format!("请求有问题：{m}"),
-            Error::BadRequest(m) => format!("The request was rejected: {m}"),
+            Error::BadRequest(m) if zh => format!("请求有问题：{}", m.in_lang(lang)),
+            Error::BadRequest(m) => format!("The request was rejected: {}", m.in_lang(lang)),
             Error::BudgetExhausted if zh => {
                 "今天的额度用完了。可以在设置里临时提额，或等明天恢复。".into()
             }
@@ -196,8 +276,8 @@ impl Error {
             }
             Error::QueueFull if zh => "同时跑的任务太多了。等一件办完再交办下一件。".into(),
             Error::QueueFull => "Too many tasks are running. Wait for one to finish before starting another.".into(),
-            Error::PolicyDenied(m) if zh => format!("这个操作需要你确认：{m}"),
-            Error::PolicyDenied(m) => format!("This needs your approval: {m}"),
+            Error::PolicyDenied(m) if zh => format!("这个操作需要你确认：{}", m.in_lang(lang)),
+            Error::PolicyDenied(m) => format!("This needs your approval: {}", m.in_lang(lang)),
             Error::State(m) if zh => format!("内部状态异常（{m}）。已经记录下来了。"),
             Error::State(m) => format!("Internal state error ({m}). It has been logged."),
             Error::Store(m) if zh => format!("本地存储出错了：{m}"),
@@ -271,7 +351,7 @@ task_codes! {
 
 #[cfg(test)]
 mod lang_tests {
-    use super::{Error, Lang, Permission, TaskCode};
+    use super::{Error, Lang, Permission, Reason, TaskCode};
 
     fn every_variant() -> Vec<Error> {
         vec![
@@ -371,5 +451,64 @@ mod lang_tests {
                 e.code()
             );
         }
+    }
+
+    /// The payload is a fact with a sentence around it, and both have to arrive in
+    /// the reader's language. `Reason` is what carries the two halves; the call
+    /// sites used to freeze whichever one they were written in.
+    #[test]
+    fn the_reason_travels_in_both_languages() {
+        let plain = Error::PolicyDenied(Reason::new(
+            "不允许绝对路径",
+            "absolute paths are not allowed",
+        ));
+        assert_eq!(
+            plain.user_message_in(Lang::En),
+            "This needs your approval: absolute paths are not allowed"
+        );
+        assert_eq!(
+            plain.user_message_in(Lang::Zh),
+            "这个操作需要你确认：不允许绝对路径"
+        );
+
+        // The fact and its sentence are translated together, so an English reader
+        // does not get "no such file: 报告.pdf" inverted into Chinese scaffolding.
+        let filled = Error::BadRequest(Reason::arg(
+            "文件不存在：{}",
+            "no such file: {}",
+            "report.pdf",
+        ));
+        assert_eq!(
+            filled.user_message_in(Lang::En),
+            "The request was rejected: no such file: report.pdf"
+        );
+        assert_eq!(
+            filled.user_message_in(Lang::Zh),
+            "请求有问题：文件不存在：report.pdf"
+        );
+
+        // Two facts, two placeholders, in order, in both languages.
+        let pair = Error::PolicyDenied(Reason::args(
+            "{} 解析到 {}",
+            "{} resolves to {}",
+            &[&"example.com", &"10.0.0.7"],
+        ));
+        assert_eq!(
+            pair.user_message_in(Lang::En),
+            "This needs your approval: example.com resolves to 10.0.0.7"
+        );
+        assert!(pair
+            .user_message_in(Lang::Zh)
+            .contains("example.com 解析到 10.0.0.7"));
+
+        // A technical payload that reads the same in every language keeps two copies
+        // of the same text rather than losing the second field.
+        let technical = Error::BadRequest("scheme not allowed: gopher".into());
+        assert!(technical
+            .user_message_in(Lang::En)
+            .contains("scheme not allowed: gopher"));
+        assert!(technical
+            .user_message_in(Lang::Zh)
+            .contains("scheme not allowed: gopher"));
     }
 }

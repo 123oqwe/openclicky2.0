@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
 
 use crate::agent::{transition, Checkpoint, PendingCall, Task, TaskState};
-use crate::error::{Error, Result};
+use crate::error::{Error, Reason, Result};
 use crate::memory::Memory;
 use crate::ports::{ChatMessage, ChatProvider, ChatRequest, Clock, Role};
 use crate::store::{ApprovalRow, ArtifactRow, StepRecord, Store, TaskRow, TaskStateUpdate};
@@ -128,7 +128,10 @@ impl TaskRunner {
     pub fn create(&self, goal: &str) -> Result<Task> {
         let goal = goal.trim();
         if goal.is_empty() {
-            return Err(Error::BadRequest("任务目标不能为空".into()));
+            return Err(Error::BadRequest(Reason::new(
+                "任务目标不能为空",
+                "the task goal is empty",
+            )));
         }
         // At most MAX_ACTIVE tasks in flight. Without this the queue grows
         // without bound and every one of them spends budget (INV-8).
@@ -169,7 +172,13 @@ impl TaskRunner {
             .task(id)?
             .map(from_row)
             .transpose()?
-            .ok_or_else(|| Error::BadRequest(format!("任务不存在：{id}")))
+            .ok_or_else(|| {
+                Error::BadRequest(Reason::arg(
+                    "任务不存在：{}",
+                    "no task with that id: {}",
+                    id,
+                ))
+            })
     }
 
     pub fn tool_ctx(&self, task: &Task) -> ToolCtx {

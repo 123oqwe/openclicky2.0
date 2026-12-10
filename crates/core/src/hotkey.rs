@@ -1,6 +1,6 @@
 //! Shortcut parsing and normalisation (macOS / Windows / Linux differ in names).
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Reason, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modifier {
@@ -41,7 +41,10 @@ impl Binding {
     pub fn parse(spec: &str) -> Result<Self> {
         let spec = spec.trim().to_ascii_lowercase();
         if spec.is_empty() {
-            return Err(Error::BadRequest("快捷键不能为空".into()));
+            return Err(Error::BadRequest(Reason::new(
+                "快捷键不能为空",
+                "the shortcut is empty",
+            )));
         }
         let (gesture, body) = if let Some(rest) = spec.strip_prefix("double:") {
             (Gesture::DoubleTap, rest)
@@ -54,7 +57,10 @@ impl Binding {
             .filter(|p| !p.is_empty())
             .collect();
         if parts.is_empty() {
-            return Err(Error::BadRequest("快捷键缺少按键".into()));
+            return Err(Error::BadRequest(Reason::new(
+                "快捷键缺少按键",
+                "the shortcut has no key",
+            )));
         }
         let modifier_of = |p: &str| -> Option<Modifier> {
             match p {
@@ -77,14 +83,21 @@ impl Binding {
                 }
                 None => {
                     if i != parts.len() - 1 {
-                        return Err(Error::BadRequest(format!("无法识别的修饰键：{part}")));
+                        return Err(Error::BadRequest(Reason::arg(
+                            "无法识别的修饰键：{}",
+                            "unknown modifier: {}",
+                            part,
+                        )));
                     }
                     key = (*part).to_string();
                 }
             }
         }
         if modifiers.is_empty() && key.is_empty() {
-            return Err(Error::BadRequest("快捷键缺少按键".into()));
+            return Err(Error::BadRequest(Reason::new(
+                "快捷键缺少按键",
+                "the shortcut has no key",
+            )));
         }
         // A lone modifier is the trigger key (e.g. "fn").
         if modifiers.len() == 1 && key.is_empty() {

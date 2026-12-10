@@ -40,10 +40,13 @@ fn map(e: ureq::Error) -> Error {
     match e {
         ureq::Error::Status(code, resp) => {
             let body = resp.into_string().unwrap_or_default();
-            Error::BadRequest(format!(
-                "HTTP {code}: {}",
-                body.chars().take(200).collect::<String>()
-            ))
+            Error::BadRequest(
+                format!(
+                    "HTTP {code}: {}",
+                    body.chars().take(200).collect::<String>()
+                )
+                .into(),
+            )
         }
         ureq::Error::Transport(t) => {
             let msg = t.to_string();
@@ -173,10 +176,13 @@ impl HttpTransport for UreqTransport {
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) => {
                 let body = r.into_string().unwrap_or_default();
-                return Err(Error::BadRequest(format!(
-                    "HTTP {code}: {}",
-                    body.chars().take(200).collect::<String>()
-                )));
+                return Err(Error::BadRequest(
+                    format!(
+                        "HTTP {code}: {}",
+                        body.chars().take(200).collect::<String>()
+                    )
+                    .into(),
+                ));
             }
             Err(e) => return Err(map(e)),
         };

@@ -231,7 +231,7 @@ pub fn parse_chat(body: &str) -> Result<ChatResponse> {
     let v: Value =
         serde_json::from_str(body).map_err(|e| Error::Protocol(format!("invalid json: {e}")))?;
     if let Some(err) = v.get("error") {
-        return Err(Error::BadRequest(truncate(&err.to_string(), 200)));
+        return Err(Error::BadRequest(truncate(&err.to_string(), 200).into()));
     }
     let message = &v["choices"][0]["message"];
     let text = match &message["content"] {

@@ -11,7 +11,7 @@ use chrono::{Local, Utc};
 
 use crate::annotations::{self, ParsedReply};
 use crate::deps::Deps;
-use crate::error::{Error, Result};
+use crate::error::{Error, Reason, Result};
 use crate::ports::{ChatMessage, ChatRequest, InjectOutcome, Role, SpeechOptions};
 use crate::privacy::CaptureReason;
 use crate::prompt::{self, PromptContext};
@@ -671,7 +671,10 @@ impl VoiceEngine {
     /// Text question path (double-tap Control). No audio, no capture.
     pub fn ask_typed(&self, text: &str) -> Result<AskOutcome> {
         if text.trim().is_empty() {
-            return Err(Error::BadRequest("问题为空".into()));
+            return Err(Error::BadRequest(Reason::new(
+                "问题为空",
+                "the question is empty",
+            )));
         }
         // Budget first: a blocked engine must not change state or write usage.
         let budget_now = self.deps.clock.now();

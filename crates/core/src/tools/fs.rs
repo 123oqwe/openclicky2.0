@@ -2,7 +2,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Reason, Result};
 
 /// Resolve `rel` inside `root`, rejecting absolute paths, `..` escapes and
 /// symlinks that point outside the workspace.
@@ -13,13 +13,24 @@ pub fn resolve_in_workspace(root: &Path, rel: &str) -> Result<PathBuf> {
     }
     let candidate = Path::new(rel);
     if candidate.is_absolute() {
-        return Err(Error::PolicyDenied("不允许绝对路径".into()));
+        return Err(Error::PolicyDenied(Reason::new(
+            "不允许绝对路径",
+            "absolute paths are not allowed",
+        )));
     }
     for comp in candidate.components() {
         match comp {
-            Component::ParentDir => return Err(Error::PolicyDenied("不允许 .. 跳出工作区".into())),
+            Component::ParentDir => {
+                return Err(Error::PolicyDenied(Reason::new(
+                    "不允许 .. 跳出工作区",
+                    ".. cannot leave the workspace",
+                )))
+            }
             Component::Prefix(_) | Component::RootDir => {
-                return Err(Error::PolicyDenied("不允许绝对路径".into()))
+                return Err(Error::PolicyDenied(Reason::new(
+                    "不允许绝对路径",
+                    "absolute paths are not allowed",
+                )))
             }
             _ => {}
         }
@@ -31,7 +42,10 @@ pub fn resolve_in_workspace(root: &Path, rel: &str) -> Result<PathBuf> {
     if joined.exists() {
         let canonical = std::fs::canonicalize(&joined).map_err(|e| Error::Io(e.to_string()))?;
         if !canonical.starts_with(&root_canonical) {
-            return Err(Error::PolicyDenied("路径指向工作区之外".into()));
+            return Err(Error::PolicyDenied(Reason::new(
+                "路径指向工作区之外",
+                "the path points outside the workspace",
+            )));
         }
         return Ok(canonical);
     }
@@ -45,7 +59,10 @@ pub fn resolve_in_workspace(root: &Path, rel: &str) -> Result<PathBuf> {
     }
     let ancestor_canonical = std::fs::canonicalize(&ancestor).unwrap_or_else(|_| ancestor.clone());
     if !ancestor_canonical.starts_with(&root_canonical) {
-        return Err(Error::PolicyDenied("路径指向工作区之外".into()));
+        return Err(Error::PolicyDenied(Reason::new(
+            "路径指向工作区之外",
+            "the path points outside the workspace",
+        )));
     }
     Ok(joined)
 }
@@ -172,9 +189,10 @@ pub fn protected_hit(path: &Path, protected: &[std::path::PathBuf]) -> Option<st
 
 fn refuse_if_protected(path: &Path, protected: &[std::path::PathBuf]) -> Result<()> {
     match protected_hit(path, protected) {
-        Some(hit) => Err(Error::PolicyDenied(format!(
+        Some(hit) => Err(Error::PolicyDenied(Reason::arg(
             "这是应用的配置或数据文件，工具不能改：{}（不受「允许越界写」影响）",
-            hit.display()
+            "this is the app's own config or data file and a tool cannot change it: {} (not covered by the write-outside allowance)",
+            hit.display(),
         ))),
         None => Ok(()),
     }
@@ -196,11 +214,17 @@ pub fn write_text_with(
             root.join(candidate)
         };
         let normalised = normalise(&abs)?;
-        let parent = normalised
-            .parent()
-            .ok_or_else(|| Error::PolicyDenied("路径没有父目录".into()))?;
+        let parent = normalised.parent().ok_or_else(|| {
+            Error::PolicyDenied(Reason::new(
+                "路径没有父目录",
+                "the path has no parent directory",
+            ))
+        })?;
         if !parent.exists() {
-            return Err(Error::PolicyDenied("批准的目标目录不存在".into()));
+            return Err(Error::PolicyDenied(Reason::new(
+                "批准的目标目录不存在",
+                "the approved target directory does not exist",
+            )));
         }
         normalised
     } else {
@@ -240,7 +264,10 @@ fn normalise(path: &Path) -> Result<PathBuf> {
         match comp {
             Component::ParentDir => {
                 if !out.pop() {
-                    return Err(Error::PolicyDenied("路径跳出了根目录".into()));
+                    return Err(Error::PolicyDenied(Reason::new(
+                        "路径跳出了根目录",
+                        "the path escapes the root",
+                    )));
                 }
             }
             Component::CurDir => {}
@@ -256,7 +283,11 @@ pub fn trash(root: &Path, rel: &str, protected: &[std::path::PathBuf]) -> Result
     // later change that lets delete reach outside cannot silently reach these.
     refuse_if_protected(&path, protected)?;
     if !path.exists() {
-        return Err(Error::BadRequest(format!("文件不存在：{rel}")));
+        return Err(Error::BadRequest(Reason::arg(
+            "文件不存在：{}",
+            "no such file: {}",
+            rel,
+        )));
     }
     let trash_dir = root.join(".trash");
     std::fs::create_dir_all(&trash_dir).map_err(|e| Error::Io(e.to_string()))?;
@@ -284,6 +315,29 @@ mod tests {
     fn rejects_absolute() {
         let dir = tempfile::tempdir().unwrap();
         assert!(resolve_in_workspace(dir.path(), "/etc/passwd").is_err());
+    }
+
+    /// The reason travels with the error, so it has to read in the reader's
+    /// language. A Chinese literal inside `PolicyDenied` reached the English UI
+    /// as "This needs your approval: 不允许绝对路径".
+    #[test]
+    fn the_refusal_reads_in_the_readers_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = resolve_in_workspace(dir.path(), "/etc/passwd").unwrap_err();
+        let english = err.user_message_in(crate::error::Lang::En);
+        assert!(
+            !english
+                .chars()
+                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "English text still carries Chinese: {english}"
+        );
+        let chinese = err.user_message_in(crate::error::Lang::Zh);
+        assert!(
+            chinese
+                .chars()
+                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "Chinese text lost its Chinese: {chinese}"
+        );
     }
 
     #[cfg(unix)]

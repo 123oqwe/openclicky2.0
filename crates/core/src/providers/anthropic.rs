@@ -192,10 +192,9 @@ pub fn parse_messages(body: &str) -> Result<ChatResponse> {
     let v: Value =
         serde_json::from_str(body).map_err(|e| Error::Protocol(format!("invalid json: {e}")))?;
     if v["type"] == "error" {
-        return Err(Error::BadRequest(truncate(
-            &v["error"]["message"].to_string(),
-            200,
-        )));
+        return Err(Error::BadRequest(
+            truncate(&v["error"]["message"].to_string(), 200).into(),
+        ));
     }
     let mut text = String::new();
     let mut tool_calls = Vec::new();
