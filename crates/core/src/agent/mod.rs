@@ -88,7 +88,6 @@ pub fn transition(from: TaskState, to: TaskState) -> Result<TaskState> {
         (WaitingUser, Running) | (WaitingUser, Paused) | (WaitingUser, Canceled) => true,
         (Paused, Running) | (Paused, Canceled) => true,
         (Failed, Running) | (Failed, Canceled) => true,
-        (a, b) if a == b => true,
         _ => false,
     };
     if ok {
@@ -279,6 +278,36 @@ mod tests {
         assert!(transition(TaskState::Running, TaskState::Running).is_ok());
         assert!(transition(TaskState::Completed, TaskState::Running).is_err());
         assert!(transition(TaskState::Canceled, TaskState::Running).is_err());
+    }
+
+    /// The `(a, b) if a == b` catch-all made every self-loop legal, so setting a
+    /// finished task back to its own state passed silently and refreshed
+    /// `updated_at` on the way. A second `Completed` write moved "recently
+    /// finished" without anything having finished.
+    #[test]
+    fn a_self_loop_is_only_legal_where_it_is_listed() {
+        use TaskState::*;
+        for (from, to) in [
+            (Queued, Queued),
+            (Completed, Completed),
+            (CompletedUnverified, CompletedUnverified),
+            (Canceled, Canceled),
+            (Failed, Failed),
+            (Paused, Paused),
+            (WaitingApproval, WaitingApproval),
+            (WaitingUser, WaitingUser),
+        ] {
+            assert!(
+                transition(from, to).is_err(),
+                "{} → {} was accepted as a self-loop",
+                from.as_str(),
+                to.as_str()
+            );
+        }
+        assert!(
+            transition(Running, Running).is_ok(),
+            "a running task reporting progress is listed in the table on purpose"
+        );
     }
 
     #[test]

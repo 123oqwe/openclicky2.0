@@ -205,6 +205,8 @@ ROWS = [
   "crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking", "退出前先叫停，app.exit 不跑析构；stop_live/begin_request 都走这里"),
  ("TC-ERROR-001", "任务错误码是封闭集合，写错或重复都编译或测试失败", "TC-ERROR-001", "已实现",
   "crates/core/src/error.rs::the_task_codes_are_a_closed_set", "14 处字面量改成 TaskCode，宏生成变体与清单"),
+ ("TC-STATE-001", "只有表里列出的转换合法，未列出的自环不再被静默接受", "TC-STATE-001", "已实现",
+  "crates/core/src/agent/mod.rs::a_self_loop_is_only_legal_where_it_is_listed", "删掉 (a,b) if a==b 兜底；Running→Running 是表里唯一自环"),
  ("TC-ERROR-002", "拒绝理由在两种语言里都完整，英文界面不出现中文", "TC-ERROR-002", "已实现",
   "crates/core/src/error.rs::the_reason_travels_in_both_languages", "31 处中文载荷改成 Reason；scripts/check-error-reasons.py 守住新增"),
  ("TC-AGENT-007", "所有者是进程实例，重试次数真实计数且到顶会说明", "TC-AGENT-007", "已实现",

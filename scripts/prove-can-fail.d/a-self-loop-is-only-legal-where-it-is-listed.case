@@ -1,0 +1,2 @@
+platform: any
+a-self-loop-is-only-legal-where-it-is-listed|python3 scripts/break-one.py crates/core/src/agent/mod.rs "        _ => false," "        (a, b) if a == b => true,\n        _ => false,"|cargo test -q -p openclicky-core --lib a_self_loop_is_only_legal
