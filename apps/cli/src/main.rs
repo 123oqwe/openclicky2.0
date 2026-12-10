@@ -899,7 +899,13 @@ fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str
     }
 }
 
-fn runner_for(app: &App) -> anyhow::Result<TaskRunner> {
+/// The runner, with the workspace the agent may see.
+///
+/// `task` is a command the person runs in a directory and asks a question about;
+/// answering "list the files here" from an empty app folder is not a narrower
+/// answer, it is a wrong one. The daemon keeps the app folder, because it has no
+/// directory of its own to inherit.
+fn runner_for(app: &App, workspace: std::path::PathBuf) -> anyhow::Result<TaskRunner> {
     // The task path never transcribes, so building the speech stack here would
     // demand an STT key a local-only or dry-run user does not have.
     let memory = Arc::new(Memory::load(&app.paths.memory_dir())?);
@@ -922,7 +928,7 @@ fn runner_for(app: &App) -> anyhow::Result<TaskRunner> {
         http: app.http.clone(),
         commands: Arc::new(SystemCommands),
         permissions: Arc::new(permissions::SystemProbe),
-        workspace: app.paths.workspace_dir(),
+        workspace,
         protected: vec![
             app.paths.config_file(),
             app.paths.db_file(),
@@ -948,7 +954,11 @@ fn runner_for(app: &App) -> anyhow::Result<TaskRunner> {
 }
 
 fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
-    let runner = runner_for(app)?;
+    // Where the person ran the command. `current_dir` can fail on a deleted cwd,
+    // and the app folder is the fallback then: a task that runs somewhere is
+    // better than a task that refuses.
+    let workspace = std::env::current_dir().unwrap_or_else(|_| app.paths.workspace_dir());
+    let runner = runner_for(app, workspace)?;
     let t = runner.create(goal)?;
     println!("task {} ({})", t.id, t.name);
     if dry_run {
@@ -977,7 +987,7 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
 /// daemon has nothing else to do, and running it inline means the routine's outcome is
 /// recorded before the next tick asks what is due.
 fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
-    let runner = runner_for(app)?;
+    let runner = runner_for(app, app.paths.workspace_dir())?;
     let cancel = std::sync::Arc::new(CancelToken::new());
     let interval = std::time::Duration::from_secs(interval_secs.max(1));
     // Parks rows whose checkpoint will not parse -- queued ones included, and that is
