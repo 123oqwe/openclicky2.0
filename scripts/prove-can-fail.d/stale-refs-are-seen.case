@@ -1,0 +1,2 @@
+platform: any
+a-stale-reference-is-seen|python3 scripts/break-one.py scripts/stale-issue-refs.py "    full = ROOT / path" "    full = ROOT / path\n    return None"|python3 scripts/stale-issue-refs.py --self-test
