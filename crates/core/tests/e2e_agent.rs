@@ -185,10 +185,26 @@ fn a_step_that_errors_fails_the_task_instead_of_leaving_it_running() {
 }
 
 #[test]
+fn resuming_a_queued_task_leaves_it_queued() {
+    // The task-level charge happens in `step()`, and only for a task that is still
+    // `Queued`. `resume()` used to promote it, so the charge never landed (#41).
+    let c = script(vec![tool_call("finish", json!({"result":"done"}))]);
+    let task = c.runner.create("做点什么").unwrap();
+    let resumed = c.runner.resume(&task.id).unwrap();
+    assert_eq!(resumed.state, TaskState::Queued);
+    assert_eq!(
+        c.runner.get(&task.id).unwrap().epoch,
+        task.epoch + 1,
+        "the epoch still moves, so a stale runner can tell it lost the task"
+    );
+}
+
+#[test]
 fn a_runner_that_lost_the_task_does_not_execute_it() {
-    // `resume` bumps the epoch and keeps the task Running. The runner that started before
-    // the resume is not the owner any more: it must not run a step, and it must not report
-    // a failure for work it did not do.
+    // `resume` bumps the epoch. A task that had not started yet stays `Queued`, because
+    // `step()` is what promotes it and charges the task-level unit (#41); the runner that
+    // started before the resume is not the owner any more either way: it must not run a
+    // step, and it must not report a failure for work it did not do.
     let c = script(vec![tool_call("finish", json!({"result":"done"}))]);
     let task = c.runner.create("做点什么").unwrap();
     let stale = c.runner.get(&task.id).unwrap().epoch;
@@ -198,7 +214,11 @@ fn a_runner_that_lost_the_task_does_not_execute_it() {
         outcome.message, "stale runner: the task changed hands",
         "the stale runner must refuse rather than step"
     );
-    assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Running);
+    assert_eq!(
+        c.runner.get(&task.id).unwrap().state,
+        TaskState::Queued,
+        "resuming a task that never started must not skip the charge `step()` makes"
+    );
     assert!(
         c.chat.requests.lock().unwrap().is_empty(),
         "the stale runner must not call the provider before refusing"
