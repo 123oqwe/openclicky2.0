@@ -1,0 +1,2 @@
+platform: any
+error-reasons-speak-both|python3 scripts/break-one.py crates/core/src/routines.rs "Error::BadRequest(Reason::arg(\"不认识的星期：{}\", \"unknown weekday: {}\", d))" "Error::BadRequest(format!(\"不认识的星期：{d}\").into())"|python3 scripts/check-error-reasons.py

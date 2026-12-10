@@ -151,7 +151,7 @@ impl Registry {
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key)
         .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::BadRequest(format!("missing string argument: {key}")))
+        .ok_or_else(|| Error::BadRequest(format!("missing string argument: {key}").into()))
 }
 
 fn spec(name: &str, description: &str, props: Value, required: &[&str]) -> ToolSpec {

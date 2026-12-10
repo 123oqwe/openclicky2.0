@@ -220,13 +220,13 @@ impl Config {
             return Ok(Self::default());
         }
         let raw = std::fs::read_to_string(path).map_err(|e| Error::Io(e.to_string()))?;
-        let cfg: Config =
-            toml::from_str(&raw).map_err(|e| Error::BadRequest(format!("config.toml: {e}")))?;
+        let cfg: Config = toml::from_str(&raw)
+            .map_err(|e| Error::BadRequest(format!("config.toml: {e}").into()))?;
         Ok(cfg)
     }
 
     pub fn from_toml(raw: &str) -> Result<Self> {
-        toml::from_str(raw).map_err(|e| Error::BadRequest(format!("config.toml: {e}")))
+        toml::from_str(raw).map_err(|e| Error::BadRequest(format!("config.toml: {e}").into()))
     }
 
     pub fn to_toml(&self) -> String {

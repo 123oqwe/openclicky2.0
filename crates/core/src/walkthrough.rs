@@ -7,7 +7,7 @@
 //! table landed and made this file look more missing than it is. See #47.
 
 use crate::annotations::{Point, Rect};
-use crate::error::{Error, Result};
+use crate::error::{Error, Reason, Result};
 
 pub const MAX_STEPS: usize = 15;
 pub const HIT_TOLERANCE: f64 = 8.0;
@@ -38,7 +38,10 @@ pub struct Walkthrough {
 impl Walkthrough {
     pub fn new(mut steps: Vec<Step>) -> Result<Self> {
         if steps.is_empty() {
-            return Err(Error::BadRequest("带做没有任何步骤".into()));
+            return Err(Error::BadRequest(Reason::new(
+                "带做没有任何步骤",
+                "the walkthrough has no steps",
+            )));
         }
         if steps.len() > MAX_STEPS {
             steps.truncate(MAX_STEPS);

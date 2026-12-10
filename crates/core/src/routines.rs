@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Weekday};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Reason, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Schedule {
@@ -56,10 +56,18 @@ pub fn parse(spec: &str) -> Result<Schedule> {
                 let minutes = match unit {
                     "minute" => n,
                     "hour" => n * 60,
-                    _ => return Err(Error::BadRequest("只支持分钟或小时".into())),
+                    _ => {
+                        return Err(Error::BadRequest(Reason::new(
+                            "只支持分钟或小时",
+                            "only minutes or hours are supported",
+                        )))
+                    }
                 };
                 if minutes == 0 {
-                    return Err(Error::BadRequest("间隔必须大于 0".into()));
+                    return Err(Error::BadRequest(Reason::new(
+                        "间隔必须大于 0",
+                        "the interval has to be greater than 0",
+                    )));
                 }
                 return Ok(Schedule::Interval { minutes });
             }
@@ -70,11 +78,17 @@ pub fn parse(spec: &str) -> Result<Schedule> {
             let days: Vec<Weekday> = days
                 .split(',')
                 .map(|d| {
-                    parse_day(d).ok_or_else(|| Error::BadRequest(format!("不认识的星期：{d}")))
+                    parse_day(d).ok_or_else(|| {
+                        Error::BadRequest(Reason::arg("不认识的星期：{}", "unknown weekday: {}", d))
+                    })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let (h, m) =
-                parse_hhmm(time).ok_or_else(|| Error::BadRequest("时间要写成 HH:MM".into()))?;
+            let (h, m) = parse_hhmm(time).ok_or_else(|| {
+                Error::BadRequest(Reason::new(
+                    "时间要写成 HH:MM",
+                    "the time has to be written as HH:MM",
+                ))
+            })?;
             return Ok(Schedule::Weekly {
                 days,
                 hour: h,
@@ -83,11 +97,19 @@ pub fn parse(spec: &str) -> Result<Schedule> {
         }
     }
     if let Some(time) = s.strip_prefix("daily at ") {
-        let (h, m) =
-            parse_hhmm(time).ok_or_else(|| Error::BadRequest("时间要写成 HH:MM".into()))?;
+        let (h, m) = parse_hhmm(time).ok_or_else(|| {
+            Error::BadRequest(Reason::new(
+                "时间要写成 HH:MM",
+                "the time has to be written as HH:MM",
+            ))
+        })?;
         return Ok(Schedule::Daily { hour: h, minute: m });
     }
-    Err(Error::BadRequest(format!("看不懂的时间表：{spec}")))
+    Err(Error::BadRequest(Reason::arg(
+        "看不懂的时间表：{}",
+        "cannot read this schedule: {}",
+        spec,
+    )))
 }
 
 /// A fresh routine id. Here rather than in the caller so the format lives in one
@@ -261,7 +283,7 @@ pub fn resume(store: &crate::store::Store, id: &str) -> Result<crate::store::Rou
         .routines()?
         .into_iter()
         .find(|r| r.id == id)
-        .ok_or_else(|| Error::BadRequest(format!("no routine with id {id}")))?;
+        .ok_or_else(|| Error::BadRequest(format!("no routine with id {id}").into()))?;
     store.resume_routine(id)?;
     Ok(routine)
 }

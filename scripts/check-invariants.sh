@@ -88,6 +88,8 @@ python3 scripts/check-test-counts.py \
   || bad "the test count in docs/06-acceptance.md section 6 is not what the tree has (scripts/check-test-counts.py)"
 python3 scripts/check-tc-ids.py \
   || bad "a test case named in docs has no row in the matrix (scripts/check-tc-ids.py)"
+python3 scripts/check-error-reasons.py \
+  || bad "a refusal reason is Chinese at the call site, so the English UI shows Chinese (scripts/check-error-reasons.py)"
 python3 scripts/check-doc-debt.py \
   || bad "documentation debt changed: new debt appeared, a recorded entry went stale, or the record grew (scripts/check-doc-debt.py)"
 python3 scripts/ref-check.py >/dev/null || bad "broken cross-reference (section, ADR id or path)"
