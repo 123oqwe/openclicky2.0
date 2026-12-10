@@ -4,7 +4,7 @@
 //! transaction and the whole batch is preceded by a file backup (see
 //! `Store::open`).
 
-pub const LATEST: i32 = 3;
+pub const LATEST: i32 = 4;
 
 pub const M001: &str = r#"
 CREATE TABLE IF NOT EXISTS sessions (
@@ -176,11 +176,21 @@ END;
 INSERT INTO messages_fts(rowid, content) SELECT rowid, content FROM messages;
 "#;
 
+/// A step charge gets a key, so a crash between the charge and the step record cannot
+/// buy the same turn twice (#37).
+pub const M004: &str = r#"
+ALTER TABLE usage_events ADD COLUMN step INTEGER;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_step_unique
+  ON usage_events(task_id, step, kind) WHERE step IS NOT NULL;
+"#;
+
 pub fn script(version: i32) -> Option<&'static str> {
     match version {
         1 => Some(M001),
         2 => Some(M002),
         3 => Some(M003),
+        4 => Some(M004),
         _ => None,
     }
 }
