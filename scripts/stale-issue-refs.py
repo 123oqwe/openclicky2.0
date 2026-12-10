@@ -58,7 +58,10 @@ def main(argv):
     out = subprocess.run(
         ["gh", "issue", "list", "--state", "open", "--limit", "100",
          "--json", "number,title,body"],
-        cwd=ROOT, capture_output=True, text=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     if out.returncode != 0:
         print(f"could not list issues: {out.stderr.strip()}", file=sys.stderr)
