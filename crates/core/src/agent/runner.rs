@@ -178,7 +178,11 @@ impl TaskRunner {
 
     pub fn tool_ctx_with(&self, task: &Task, allow_outside_write: bool) -> ToolCtx {
         ToolCtx {
-            workspace: self.deps.workspace.join("tasks").join(&task.id),
+            // The workspace itself, not a per-task folder inside it. A task asked
+            // "list the files here" was handed a directory that had just been
+            // created and could only ever answer "0 entries", which looked like a
+            // failure, got retried, and was killed as a loop.
+            workspace: self.deps.workspace.clone(),
             allow_outside_write,
             protected: self.deps.protected.clone(),
             task_id: task.id.clone(),
