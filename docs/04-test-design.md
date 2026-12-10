@@ -93,7 +93,7 @@
 | TC-AGT-004 | 取消终态且保留检查点 | TC-AGT-004 | **已实现** | `crates/core/tests/e2e_agent.rs::cancellation_is_terminal_and_keeps_the_checkpoint` | — |
 | TC-AGT-005 | 启动恢复置 Paused | TC-AGT-005 | **已实现** | `crates/core/tests/e2e_agent.rs::startup_recovery_pauses_stale_running_tasks` | — |
 | TC-AGT-006 | 批准后动作只执行一次 | TC-AGT-006 | **已实现** | `crates/core/tests/e2e_agent.rs::approval_lets_the_action_run_once` | — |
-| TC-AGT-007 | 循环检测停止任务 | TC-AGT-007 | **已实现** | `crates/core/tests/e2e_agent.rs::repeated_identical_calls_stop_the_task` | 当前是 Failed(loop)，规范要求改道 + 事件（F3） |
+| TC-AGT-007 | 循环检测停止任务 | TC-AGT-007 | **已实现** | `crates/core/tests/e2e_agent.rs::a_repeated_read_is_steered_before_it_stops_the_task` | 当前是 Failed(loop)，规范要求改道 + 事件（F3） |
 | TC-AGT-008 | shell 关闭时拒绝 | TC-AGT-008 | **已实现** | `crates/core/tests/e2e_agent.rs::shell_is_denied_when_disabled` | — |
 | TC-AGT-009 | 状态机转换表 | TC-AGT-009 | **已实现** | `crates/core/src/agent/mod.rs::transitions_follow_the_table` | 覆盖 SDD 表全部允许/禁止边 |
 | TC-RTN-001 | 条件不满足等待 | TC-RTN-001 | **已实现** | `crates/core/src/routines.rs::wakes_up_only_when_conditions_are_met` | — |
