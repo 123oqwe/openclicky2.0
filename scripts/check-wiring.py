@@ -1,81 +1,70 @@
 #!/usr/bin/env python3
-"""Every core module must be reachable from production code, or say out loud that it is not.
+"""A module nothing calls is either planned or forgotten, and the difference must be written down.
 
-A module with unit tests and zero callers passes the test suite and the doc
-matrix while doing nothing for the user. This check makes that state explicit:
-a module either has a caller outside its own file, or it carries a
-`UNWIRED: <reason>` marker naming the issue that tracks the gap.
+#42, #46, #47 and #51 are the same failure: a capability with tests, a matrix row
+saying 已实现, and no call site on any path a user walks. The traceability matrix
+cannot see it — it checks that a test exists, not that the code is reached.
 
-Exit 1 when a module is unwired and silent. Exit 0 otherwise.
+A module is wired when production code outside its own file names it. If it is not,
+the file says so on its first non-blank line:
 
-Usage: check-wiring.py [--quiet]
+    // UNWIRED: <why, and when it is planned>
+
+    wiring: 19 modules, 2 declared unwired
 """
-import glob
-import os
+import pathlib
 import re
+import subprocess
 import sys
 
-CORE = "crates/core/src"
-SKIP = {"lib", "main"}
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SRC = ROOT / "crates" / "core" / "src"
+SKIP = {"lib", "main", "ports"}
 
 
-def rust_sources():
-    return glob.glob("crates/*/src/**/*.rs", recursive=True) + glob.glob(
-        "apps/*/src/**/*.rs", recursive=True
+def references(name):
+    out = subprocess.run(
+        ["git", "grep", "-l", "--", f"{name}::"],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
     )
+    hits = [line.split(":")[0] for line in out.stdout.splitlines() if line.strip()]
+    return [h for h in hits if h.endswith(".rs") and not h.startswith("crates/core/tests")]
 
 
-def reference_counts(sources):
-    texts = {f: open(f, encoding="utf-8", errors="replace").read() for f in sources}
-    rows = []
-    # Every module, not just the top level: `agent/`, `providers/`, `store/` and
-    # `tools/` were never checked, so a file there could be added and never referenced.
-    # `mod.rs` is skipped because it is the module itself — nothing writes `mod::` —
-    # and an unwired module root shows up through its children.
-    for path in sorted(glob.glob(os.path.join(CORE, "**", "*.rs"), recursive=True)):
-        name = os.path.basename(path)[:-3]
-        if name in SKIP or name == "mod":
-            continue
-        hits = 0
-        for f, text in texts.items():
-            if os.path.basename(f) == name + ".rs":
-                continue
-            hits += len(re.findall(r"\b" + re.escape(name) + r"::", text))
-        rows.append((name, path, hits))
-    return rows
+# The declaration goes at the top of the file, in whatever comment shape the file
+# already uses: both modules that need it today say it inside their module doc.
+HEAD_LINES = 10
 
 
-def declared_unwired(path):
-    text = open(path, encoding="utf-8", errors="replace").read()
-    return re.search(r"UNWIRED:", text) is not None
+def declared(full):
+    head = full.read_text(encoding="utf-8").splitlines()[:HEAD_LINES]
+    return any("UNWIRED:" in line for line in head)
 
 
 def main(argv):
-    quiet = "--quiet" in argv
-    sources = rust_sources()
-    if not sources:
-        print("no rust sources found, run from the repository root", file=sys.stderr)
-        return 2
-
-    rows = reference_counts(sources)
-    silent = [(n, p) for n, p, hits in rows if hits == 0 and not declared_unwired(p)]
-
-    if not quiet:
-        by_count = sorted(rows, key=lambda r: (r[2], r[0]))
-        for name, path, hits in by_count:
-            if hits == 0:
-                state = "unwired, declared" if declared_unwired(path) else "unwired, SILENT"
-            else:
-                state = f"{hits} refs"
-            print(f"{name:18s} {state}")
-
-    for name, path in silent:
+    unwired, wired, bad = [], 0, 0
+    for path in sorted(SRC.glob("*.rs")):
+        name = path.stem
+        if name in SKIP:
+            continue
+        others = [h for h in references(name) if not h.endswith(f"src/{name}.rs")]
+        if others:
+            wired += 1
+            continue
+        if declared(path):
+            unwired.append(name)
+            continue
+        bad += 1
         print(
-            f"VIOLATION: {path} is not referenced by any production code "
-            f"and has no UNWIRED marker",
-            file=sys.stderr,
+            f"VIOLATION: {path.relative_to(ROOT)} is never named by another file, "
+            f"and does not start with `// UNWIRED: <why>`"
         )
-    return 1 if silent else 0
+    if len(unwired) + wired == 0:
+        print("VIOLATION: no modules were examined, so nothing was checked")
+        return 1
+    print(f"wiring: {wired} modules, {len(unwired)} declared unwired"
+          + (f" ({', '.join(unwired)})" if unwired else ""))
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

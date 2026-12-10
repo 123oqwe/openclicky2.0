@@ -213,6 +213,10 @@ if [ "$has_code" -eq 1 ]; then
   python3 scripts/check-new-tests.py \
     || bad "a new public function has no case in docs/04-test-design.md"
 
+  note "== a module nobody calls says so =="
+  python3 scripts/check-wiring.py \
+    || bad "a core module has no production caller and no UNWIRED note (#51)"
+
   note "== a break cannot eat uncommitted work =="
   bash scripts/check-break-and-restore.sh \
     || bad "the break wrapper touches uncommitted work, so it can throw away an edit"

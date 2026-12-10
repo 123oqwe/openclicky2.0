@@ -1,0 +1,2 @@
+platform: any
+a-module-with-no-caller-and-no-note-is-caught|python3 scripts/break-one.py crates/core/src/suggest.rs "// UNWIRED: nothing emits or records suggestions yet, so the budget never runs. See #46." ""|python3 scripts/check-wiring.py
