@@ -28,6 +28,30 @@ CALL = re.compile(r"\btransition\w*\s*\(")
 FALLBACK = re.compile(r"\s*\.\s*(unwrap_or|unwrap_or_else|ok|unwrap|expect)\b")
 
 
+def self_test() -> int:
+    """The scanner reads code, not prose. A guard that fires on a comment is gone."""
+    pattern = CALL
+    probes = [
+        ("// was: transition(a, b).unwrap_or(a)", 0),
+        ('let note = "transition(a, b).unwrap_or(a)";', 0),
+        ("task.state = transition(a, b).unwrap_or(task.state);", 1),
+        # A char literal holding a quote desynchronised the scan: everything after
+        # it read as code or as string. `security.rs` has this literal.
+        ("""let q = '"'; let n = "text"; task.state = transition(a, b).unwrap_or(task.state);""", 1),
+        ("""let q = '"'; let n = "transition(a, b).unwrap_or(a)";""", 0),
+    ]
+    failures = 0
+    for text, want in probes:
+        got = len(list(rust_scan.find_calls(pattern, text)))
+        if got != want:
+            print(f"self-test: {text!r} found {got}, wanted {want}")
+            failures += 1
+    if failures:
+        return 1
+    print(f"self-test: {len(probes)} probes, prose is not code")
+    return 0
+
+
 def sources():
     for base in ("crates", "apps"):
         root = ROOT / base
@@ -39,10 +63,12 @@ def sources():
 
 
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return self_test()
     problems = []
     for path in sources():
         text = path.read_text(encoding="utf-8")
-        for match in CALL.finditer(text):
+        for match in rust_scan.find_calls(CALL, text):
             end = rust_scan.balanced_end(text, match.end() - 1)
             fallback = FALLBACK.match(text, end)
             if not fallback:
