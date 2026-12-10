@@ -10,12 +10,10 @@ transition is not in the table" into "nothing happened", which is exactly the
 case the state machine exists to make visible (#29). A task stranded in its old
 state has no error, no code and no log line.
 
-Both shapes are refused, by name and by pattern, because the next person will not
-re-use the name. The pattern needs the arguments to be paren-free; a call carrying a
-nested call escapes it, which is why the name is matched too:
-
-    task.state = transitioned(a, b);
-    task.state = transition(a, b).unwrap_or(task.state);
+So a transition call is followed to its closing parenthesis, past any string or
+comment, and what comes next decides: `.unwrap_or`, `.unwrap_or_else`, `.ok`,
+`.unwrap` or `.expect` on the result is a swallowed rejection. The call is found
+by name, so `transitioned(` is refused too, whatever it is given.
 
 Exit 1 with one line per site, exit 0 when clean.
 """
@@ -23,8 +21,11 @@ import re
 import sys
 from pathlib import Path
 
+import rust_scan
+
 ROOT = Path(__file__).resolve().parent.parent
-SWALLOWED = re.compile(r"transitioned\(|transition\([^()]*\)\s*\.unwrap_or")
+CALL = re.compile(r"\btransition\w*\s*\(")
+FALLBACK = re.compile(r"\s*\.\s*(unwrap_or|unwrap_or_else|ok|unwrap|expect)\b")
 
 
 def sources():
@@ -41,7 +42,11 @@ def main() -> int:
     problems = []
     for path in sources():
         text = path.read_text(encoding="utf-8")
-        for match in SWALLOWED.finditer(text):
+        for match in CALL.finditer(text):
+            end = rust_scan.balanced_end(text, match.end() - 1)
+            fallback = FALLBACK.match(text, end)
+            if not fallback:
+                continue
             line = text[: match.start()].count("\n") + 1
             site = text.splitlines()[line - 1].strip()
             problems.append(f"{path.relative_to(ROOT)}:{line}: {site}")
