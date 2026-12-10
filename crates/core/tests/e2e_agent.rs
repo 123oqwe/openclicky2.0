@@ -582,9 +582,15 @@ fn approval_lets_the_action_run_once() {
 }
 
 #[test]
-fn repeated_identical_calls_stop_the_task() {
+fn a_repeated_read_is_steered_before_it_stops_the_task() {
+    // #332: the third identical call used to end the task, because the model had
+    // never been told the repeated answer was not going to change. Now it is told,
+    // twice, and the task only fails if it keeps going anyway.
     let same = json!({"path":"loop.txt","content":"x"});
     let c = script(vec![
+        tool_call("fs_read", same.clone()),
+        tool_call("fs_read", same.clone()),
+        tool_call("fs_read", same.clone()),
         tool_call("fs_read", same.clone()),
         tool_call("fs_read", same.clone()),
         tool_call("fs_read", same.clone()),
@@ -592,8 +598,26 @@ fn repeated_identical_calls_stop_the_task() {
     let task = c.runner.create("读一个文件").unwrap();
     c.runner.step(&task.id).unwrap();
     c.runner.step(&task.id).unwrap();
+
+    let steered = c.runner.step(&task.id).unwrap();
+    assert_ne!(
+        steered.state,
+        TaskState::Failed,
+        "the third identical call is a warning, not a verdict"
+    );
+    let facts = c.runner.get(&task.id).unwrap().checkpoint.facts;
+    assert!(
+        facts.iter().any(|f| f.starts_with("LOOP:")),
+        "the model has to be told, or the next call is the same guess: {facts:?}"
+    );
+
+    c.runner.step(&task.id).unwrap();
     let outcome = c.runner.step(&task.id).unwrap();
-    assert_eq!(outcome.state, TaskState::Failed);
+    assert_eq!(
+        outcome.state,
+        TaskState::Failed,
+        "two warnings ignored is where the task ends"
+    );
     assert_eq!(
         c.runner.get(&task.id).unwrap().error_code.as_deref(),
         Some("loop")
