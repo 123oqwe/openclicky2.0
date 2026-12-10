@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 93 条：已实现 91、部分 1、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 94 条：已实现 92、部分 1、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -127,6 +127,7 @@
 | TC-TOOL-001 | 工具不能写应用自己的配置与数据 | TC-TOOL-001 | **已实现** | `crates/core/tests/e2e_agent.rs::an_approved_outside_write_still_cannot_touch_the_apps_own_files` | protected_hit 拦配置、app.db 同族、符号链接，并保留普通越界写 |
 | TC-AUDIO-004 | 取消也要让正在朗读的答案停下来，而不只是停掉请求 | TC-AUDIO-004 | **已实现** | `crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking` | 退出前先叫停，app.exit 不跑析构；stop_live/begin_request 都走这里 |
 | TC-ERROR-001 | 任务错误码是封闭集合，写错或重复都编译或测试失败 | TC-ERROR-001 | **已实现** | `crates/core/src/error.rs::the_task_codes_are_a_closed_set` | 14 处字面量改成 TaskCode，宏生成变体与清单 |
+| TC-ERROR-002 | 拒绝理由在两种语言里都完整，英文界面不出现中文 | TC-ERROR-002 | **已实现** | `crates/core/src/error.rs::the_reason_travels_in_both_languages` | 31 处中文载荷改成 Reason；scripts/check-error-reasons.py 守住新增 |
 | TC-AGENT-007 | 所有者是进程实例，重试次数真实计数且到顶会说明 | TC-AGENT-007 | **已实现** | `crates/core/tests/e2e_agent.rs::a_stale_resume_cannot_lift_a_row_twice` | 两个字段都不再是常量；resume_failed 是条件写 |
 | TC-QUEUE-001 | 从未开始的任务不占队列名额，启动时全部释放 | TC-QUEUE-001 | **已实现** | `crates/core/tests/e2e_agent.rs::a_task_that_never_started_stops_holding_a_slot` | park_queued_older_than 的两个入口都在这里 |
 | TC-TOOL-005 | 一条事实既有条数上限也有长度上限，超了就说 | TC-TOOL-005 | **已实现** | `crates/core/tests/e2e_agent.rs::facts_are_bounded_by_count_size_and_prompt_budget` | push_fact/facts_block 三条上限都在这里 |
