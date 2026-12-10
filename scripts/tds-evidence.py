@@ -137,7 +137,7 @@ ROWS = [
  ("TC-AGT-006", "批准后动作只执行一次", "TC-AGT-006", "已实现",
   "crates/core/tests/e2e_agent.rs::approval_lets_the_action_run_once", ""),
  ("TC-AGT-007", "循环检测停止任务", "TC-AGT-007", "已实现",
-  "crates/core/tests/e2e_agent.rs::repeated_identical_calls_stop_the_task",
+  "crates/core/tests/e2e_agent.rs::a_repeated_read_is_steered_before_it_stops_the_task",
   "当前是 Failed(loop)，规范要求改道 + 事件（F3）"),
  ("TC-AGT-008", "shell 关闭时拒绝", "TC-AGT-008", "已实现",
   "crates/core/tests/e2e_agent.rs::shell_is_denied_when_disabled", ""),

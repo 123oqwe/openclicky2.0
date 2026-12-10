@@ -1,5 +1,8 @@
 //! The task loop: context → model → policy → tool → checkpoint.
 
+/// Marks a loop warning fact, so the count and the wording agree.
+const LOOP_FACT_PREFIX: &str = "LOOP:";
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -678,7 +681,29 @@ impl TaskRunner {
         }
 
         if self.is_loop(task, &name, &args)? {
-            let msg = "检测到重复调用，已停止".to_string();
+            // A read tool that answers the same thing twice is not progress, but it
+            // is not a reason to end the task: the model has not been told anything
+            // is wrong. Say so, in the channel the runner already uses to tell the
+            // model what happened in this task, and only fail if it ignores that.
+            const STEERS_ALLOWED: usize = 2;
+            let steered = task
+                .checkpoint
+                .facts
+                .iter()
+                .filter(|f| f.starts_with(LOOP_FACT_PREFIX))
+                .count();
+            if steered < STEERS_ALLOWED {
+                task.checkpoint.facts.push(format!(
+                    "{LOOP_FACT_PREFIX} {name} 已经用相同参数调用过两次，结果不会变。不要再用相同参数调用它：换一个做法，或者用已经拿到的结果直接回答。"
+                ));
+                self.persist(task, TaskState::Running, None, None)?;
+                return Ok(StepOutcome {
+                    state: task.state,
+                    tool: Some(name),
+                    message: "已提示模型不要重复调用".into(),
+                });
+            }
+            let msg = "同一个调用重复了太多次，已停止".to_string();
             self.persist(
                 task,
                 TaskState::Failed,
