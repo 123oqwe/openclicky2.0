@@ -1,0 +1,2 @@
+platform: any
+the-code-set-is-closed|python3 scripts/break-one.py crates/core/src/error.rs 'Permission => "permission",' '    Permission => "loop",'|cargo test -q -p openclicky-core --lib the_task_codes

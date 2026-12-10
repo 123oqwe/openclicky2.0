@@ -219,9 +219,59 @@ impl Error {
     }
 }
 
+/// The codes a task can end with, other than the `E_*` ones `Error::code` already returns.
+///
+/// `Error::code` is closed by construction: a new variant will not compile without its
+/// string. These were free string literals at fourteen call sites, so `waiting_timeout`
+/// written as `waiting-timeout` compiled, reached the row, and showed the user a code no
+/// branch matched.
+///
+/// One macro defines the variants, their strings and the list, so a variant cannot exist
+/// without appearing in `all()`. A hand-written list beside the enum was the first version
+/// of this, and it could not catch the one mistake that matters — a new variant the list
+/// forgot.
+macro_rules! task_codes {
+    ($($variant:ident => $text:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum TaskCode {
+            $($variant),+
+        }
+
+        impl TaskCode {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(TaskCode::$variant => $text),+
+                }
+            }
+
+            /// Every code, from the same declaration that made the variants.
+            pub fn all() -> &'static [TaskCode] {
+                &[$(TaskCode::$variant),+]
+            }
+        }
+    };
+}
+
+task_codes! {
+    Denied => "denied",
+    WaitingTimeout => "waiting_timeout",
+    Interrupted => "interrupted",
+    NeverStarted => "never_started",
+    Unreadable => "unreadable",
+    NoEvidence => "no_evidence",
+    UnknownTool => "unknown_tool",
+    TooManySteps => "too_many_steps",
+    Budget => "budget",
+    Permission => "permission",
+    Loop => "loop",
+    Http => "http",
+    TooLarge => "too_large",
+    Exit => "exit",
+}
+
 #[cfg(test)]
 mod lang_tests {
-    use super::{Error, Lang, Permission};
+    use super::{Error, Lang, Permission, TaskCode};
 
     fn every_variant() -> Vec<Error> {
         vec![
@@ -276,6 +326,40 @@ mod lang_tests {
             Lang::Zh,
             "only the documented variable name switches the language"
         );
+    }
+
+    #[test]
+    fn the_task_codes_are_a_closed_set() {
+        // The macro generates the variants and `all()` together, so completeness is a
+        // property of the declaration. What this pins is the *mapping*: a string that
+        // drifts, duplicates another, or stops matching what the window expects fails here.
+        let expected = [
+            "denied",
+            "waiting_timeout",
+            "interrupted",
+            "never_started",
+            "unreadable",
+            "no_evidence",
+            "unknown_tool",
+            "too_many_steps",
+            "budget",
+            "permission",
+            "loop",
+            "http",
+            "too_large",
+            "exit",
+        ];
+        let actual: Vec<&str> = TaskCode::all().iter().map(|c| c.as_str()).collect();
+        assert_eq!(
+            actual, expected,
+            "the code set is what the window matches on"
+        );
+        for code in &actual {
+            assert!(
+                code.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{code} is not the snake_case the window matches on"
+            );
+        }
     }
 
     #[test]
