@@ -1,7 +1,6 @@
 //! Prompt construction. Deterministic and snapshot-tested: the same inputs must
 //! always produce byte-identical prompts, so behaviour changes are visible.
 
-use crate::annotations::picture_shrink;
 use crate::ports::DisplayInfo;
 
 pub const PROMPT_VERSION: &str = "oc2-p1";
@@ -24,10 +23,6 @@ pub struct PromptContext<'a> {
 /// The image the model receives is downscaled to `PICTURE_MAX_EDGE`, so a size
 /// quoted in physical pixels describes a picture the model never sees. Every
 /// coordinate in a reply is a pixel of that smaller image.
-fn picture_px(physical: u32, display: &DisplayInfo) -> i64 {
-    (physical as f64 * picture_shrink(display)).round() as i64
-}
-
 pub fn system_prompt(ctx: &PromptContext<'_>) -> String {
     let mut out = String::new();
     out.push_str(
@@ -45,8 +40,8 @@ pub fn system_prompt(ctx: &PromptContext<'_>) -> String {
         out.push_str(&format!(
             "- screen{}: {}x{} picture px (logical {}x{} at {},{}), scale {}{}\n",
             d.index,
-            picture_px(d.width_px(), d),
-            picture_px(d.height_px(), d),
+            d.picture_width(),
+            d.picture_height(),
             d.width.round() as i64,
             d.height.round() as i64,
             d.origin_x.round() as i64,
@@ -377,8 +372,8 @@ mod tests {
         let ds = displays();
         let p = system_prompt(&ctx(&ds, &[]));
         for d in &ds {
-            let expected_w = (d.width_px() as f64 * picture_shrink(d)).round() as i64;
-            let expected_h = (d.height_px() as f64 * picture_shrink(d)).round() as i64;
+            let expected_w = d.picture_width();
+            let expected_h = d.picture_height();
             let line = format!(
                 "screen{}: {}x{} picture px",
                 d.index, expected_w, expected_h
