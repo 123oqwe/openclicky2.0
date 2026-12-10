@@ -40,12 +40,53 @@ def sources():
             yield path
 
 
+def skip_string(text, at):
+    """Index just past the string literal starting at `at`, escapes and raw hashes."""
+    hashes = ""
+    start = at
+    if text[at] == "r":
+        at += 1
+        while at < len(text) and text[at] == "#":
+            hashes += "#"
+            at += 1
+        if at >= len(text) or text[at] != '"':
+            return start + 1
+        closing = '"' + hashes
+    else:
+        closing = '"'
+    at += 1
+    while at < len(text):
+        if text[at] == "\\" and not hashes:
+            at += 2
+            continue
+        if text.startswith(closing, at):
+            return at + len(closing)
+        at += 1
+    return at
+
+
+def skip_comment(text, at):
+    end = text.find("\n", at)
+    return len(text) if end < 0 else end
+
+
 def argument(text, open_paren):
-    """The balanced text between `open_paren` and its closing paren."""
+    """The balanced text between `open_paren` and its closing paren.
+
+    Strings and comments are skipped on the way: a `)` inside a literal closed the
+    argument early, and the Chinese after it was never inspected, so
+    `Error::BadRequest("bad ) 中文".into())` passed the guard.
+    """
     depth = 1
     i = open_paren
     while i < len(text) and depth:
         char = text[i]
+        if char in '"r' and (char == '"' or text[i + 1 : i + 2] in ('"', "#")):
+            i = skip_string(text, i)
+            continue
+        if text.startswith("//", i):
+            i = skip_comment(text, i)
+            continue
         if char == "(":
             depth += 1
         elif char == ")":
@@ -62,7 +103,10 @@ def main() -> int:
         for match in CALL.finditer(text):
             checked += 1
             reason = argument(text, match.end())
-            if not CJK.search(reason) or TABLE in reason:
+            # The constructors themselves live in the table, so a reason built by
+            # one is already translated. Leading whitespace only: `TABLE in reason`
+            # let `"… Reason:: …"` through as an exemption.
+            if not CJK.search(reason) or reason.lstrip().startswith(TABLE):
                 continue
             line = text[: match.start()].count("\n") + 1
             site = " ".join(reason.split())[:90]

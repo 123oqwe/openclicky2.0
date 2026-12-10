@@ -109,15 +109,24 @@ pub fn save_provider(
             // lost it still answers a read from memory, so leaving the key there
             // makes `has_key` true, `ready` true, and the settings card hide, for
             // a key that dies with the process.
-            let why = secrets
-                .degraded_reason()
-                .unwrap_or_else(|| "钥匙串拒绝了写入".to_string());
+            let why = secrets.degraded_reason();
             secrets.delete(KEY_NAME)?;
-            return Err(Error::BadRequest(Reason::arg(
-                "这个系统没有接受写入钥匙串,key 会在这个进程结束时消失。改为存到本目录的加密文件。原因:{} (E_KEY_NOT_STORED)",
-                "this system did not accept the keychain write, so the key would vanish when this process exits. Storing it in an encrypted file here instead. Reason: {} (E_KEY_NOT_STORED)",
-                why,
-            )));
+            // `why` comes from the platform and is already in whatever language it
+            // is in, so the sentence around it carries the translation instead of the
+            // value: the fallback is a translated clause, not a Chinese one copied
+            // into both.
+            let reason = match why {
+                Some(why) => Reason::arg(
+                    "这个系统没有接受写入钥匙串,key 会在这个进程结束时消失。请改成存到本目录的加密文件。原因：{} (E_KEY_NOT_STORED)",
+                    "this system did not accept the keychain write, so the key would vanish when this process exits. Switch to storing it in an encrypted file here instead. Reason: {} (E_KEY_NOT_STORED)",
+                    why,
+                ),
+                None => Reason::new(
+                    "这个系统没有接受写入钥匙串,key 会在这个进程结束时消失。请改成存到本目录的加密文件。(E_KEY_NOT_STORED)",
+                    "this system did not accept the keychain write, so the key would vanish when this process exits. Switch to storing it in an encrypted file here instead. (E_KEY_NOT_STORED)",
+                ),
+            };
+            return Err(Error::BadRequest(reason));
         }
     }
     config.save(path)
