@@ -20,59 +20,42 @@ pub struct DeletionPaths {
     pub marker_file: PathBuf,
 }
 
-/// What happened to one step. `Skipped` exists because a resumed run is the same
-/// operation finishing: reporting an already-completed step as done again would be
-/// a claim that this run removed something it did not touch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Done,
-    Failed,
-    Skipped,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepResult {
     pub step: &'static str,
-    pub outcome: Outcome,
+    pub ok: bool,
     pub detail: String,
-}
-
-impl StepResult {
-    pub fn is_ok(&self) -> bool {
-        matches!(self.outcome, Outcome::Done | Outcome::Skipped)
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Report {
     pub steps: Vec<StepResult>,
     pub out_of_scope: Vec<&'static str>,
-    /// The paths a failed run left behind, so "half deleted" is a list rather than
-    /// a suspicion.
+    /// What a failed run left behind, so "half deleted" is a list rather than a
+    /// suspicion. Entries are paths, except the keychain, which names its keys.
     pub remaining: Vec<String>,
 }
 
 impl Report {
     pub fn all_ok(&self) -> bool {
-        self.steps.iter().all(StepResult::is_ok)
+        self.steps.iter().all(|s| s.ok)
     }
     pub fn failures(&self) -> Vec<String> {
         self.steps
             .iter()
-            .filter(|s| !s.is_ok())
+            .filter(|s| !s.ok)
             .map(|s| format!("{}: {}", s.step, s.detail))
             .collect()
     }
 }
 
-/// Record one step and return whether it finished, so the marker can be updated
-/// straight after it.
+/// Record one step and return whether it finished.
 fn record(report: &mut Report, step: &'static str, result: Result<()>) -> bool {
     match result {
         Ok(()) => {
             report.steps.push(StepResult {
                 step,
-                outcome: Outcome::Done,
+                ok: true,
                 detail: String::new(),
             });
             true
@@ -80,7 +63,7 @@ fn record(report: &mut Report, step: &'static str, result: Result<()>) -> bool {
         Err(e) => {
             report.steps.push(StepResult {
                 step,
-                outcome: Outcome::Failed,
+                ok: false,
                 detail: e.user_message(),
             });
             false
@@ -88,39 +71,7 @@ fn record(report: &mut Report, step: &'static str, result: Result<()>) -> bool {
     }
 }
 
-/// The steps that finished in an earlier run, by name. A marker that cannot be
-/// read is treated as empty: the operation is idempotent, so the worst case of
-/// forgetting is repeating work that already succeeds when repeated.
-fn already_done(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|v| {
-            v.get("done").and_then(|d| d.as_array()).map(|items| {
-                items
-                    .iter()
-                    .filter_map(|i| i.as_str().map(str::to_string))
-                    .collect()
-            })
-        })
-        .unwrap_or_default()
-}
-
-fn write_marker(path: &Path, done: &[String]) -> Result<()> {
-    let body = serde_json::json!({ "done": done });
-    std::fs::write(path, body.to_string())
-        .map_err(|e| crate::error::Error::Io(format!("{}: {e}", path.display())))
-}
-
-fn finish_marker(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(crate::error::Error::Io(format!("{}: {e}", path.display()))),
-    }
-}
+const KEYCHAIN_KEYS: [&str; 3] = ["provider/default", "provider/openai", "provider/anthropic"];
 
 fn remove_dir(path: &Path) -> Result<()> {
     match std::fs::remove_dir_all(path) {
@@ -138,8 +89,48 @@ fn remove_file(path: &Path) -> Result<()> {
     }
 }
 
+/// A marker that cannot be read is treated as no marker. Every step tolerates a
+/// target that is already gone, so the cost of forgetting is a repeated attempt.
+fn left_last_time(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| {
+            v.get("remaining").and_then(|r| r.as_array()).map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_string))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+fn write_marker(path: &Path, remaining: &[String]) -> Result<()> {
+    let body = serde_json::json!({ "remaining": remaining });
+    std::fs::write(path, body.to_string())
+        .map_err(|e| crate::error::Error::Io(format!("{}: {e}", path.display())))
+}
+
+fn finish_marker(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(crate::error::Error::Io(format!("{}: {e}", path.display()))),
+    }
+}
+
 /// Execute the deletion plan in order. Stops recording only on panic; every step
 /// is attempted so the report shows exactly what remains.
+///
+/// A previous interrupted run is recorded but not resumed step by step. Skipping a
+/// step because it succeeded once is wrong for this operation: the app recreates
+/// the database and the data directories at start-up, so a skipped "close the
+/// handle" leaves a live connection holding a file that step 5 then cannot unlink
+/// on Windows, forever. Every step here is idempotent, which makes re-running the
+/// whole plan the safe form of resuming.
 pub fn execute(paths: &DeletionPaths, store: &Store, secrets: &dyn Secrets) -> Report {
     let mut report = Report {
         out_of_scope: vec![
@@ -148,75 +139,67 @@ pub fn execute(paths: &DeletionPaths, store: &Store, secrets: &dyn Secrets) -> R
         ],
         ..Default::default()
     };
-    // The marker is written before the first step: a run that dies between steps
-    // still leaves the list of what it was attempting.
-    let done_before = already_done(&paths.marker_file);
-    if let Err(e) = write_marker(&paths.marker_file, &done_before) {
-        report
-            .remaining
-            .push(paths.marker_file.display().to_string());
-        let _ = e;
-    }
-    let mut done: Vec<String> = done_before.clone();
+    // Written before the first step, so a run that dies mid-step still leaves the
+    // evidence that a wipe was started and did not finish.
+    let interrupted = left_last_time(&paths.marker_file);
+    let _ = write_marker(&paths.marker_file, &interrupted);
 
-    let mut step = |report: &mut Report,
-                    name: &'static str,
-                    remains: &Path,
-                    run: &mut dyn FnMut() -> Result<()>| {
-        if done.iter().any(|d| d == name) {
-            report.steps.push(StepResult {
-                step: name,
-                outcome: Outcome::Skipped,
-                detail: String::new(),
-            });
-            return;
-        }
-        let result = run();
-        if record(report, name, result) {
-            done.push(name.to_string());
-            let _ = write_marker(&paths.marker_file, &done);
-        } else {
-            report.remaining.push(remains.display().to_string());
+    let step = |report: &mut Report,
+                name: &'static str,
+                remains: Vec<String>,
+                run: &mut dyn FnMut() -> Result<()>| {
+        if !record(report, name, run()) {
+            report.remaining.extend(remains);
         }
     };
 
     step(
         &mut report,
         "1/8 sqlite rows and handle",
-        &paths.db_file,
+        vec![paths.db_file.display().to_string()],
         &mut || {
-            store.delete_everything().and_then(|r| match r.all_ok() {
+            // The handle closes whether or not the rows went: leaving it open keeps
+            // the file locked on Windows, and step 5 would report a failure that
+            // says nothing about what really happened.
+            let rows = store.delete_everything().and_then(|r| match r.all_ok() {
                 true => Ok(()),
                 false => Err(crate::error::Error::Store(r.failures().join("; "))),
-            })?;
-            store.close()
+            });
+            let closed = store.close();
+            rows.and(closed)
         },
     );
     step(
         &mut report,
         "2/8 memory files",
-        &paths.memory_dir,
+        vec![paths.memory_dir.display().to_string()],
         &mut || remove_dir(&paths.memory_dir),
     );
     step(
         &mut report,
         "3/8 workspace and task artifacts",
-        &paths.workspace_dir,
+        vec![paths.workspace_dir.display().to_string()],
         &mut || remove_dir(&paths.workspace_dir),
     );
-    step(&mut report, "4/8 logs", &paths.log_dir, &mut || {
-        remove_dir(&paths.log_dir)
-    });
+    step(
+        &mut report,
+        "4/8 logs",
+        vec![paths.log_dir.display().to_string()],
+        &mut || remove_dir(&paths.log_dir),
+    );
     step(
         &mut report,
         "5/8 database file",
-        &paths.db_file,
+        vec![paths.db_file.display().to_string()],
         &mut || remove_file(&paths.db_file),
     );
     step(
         &mut report,
         "6/8 sqlite side files",
-        &paths.db_file,
+        vec![
+            paths.db_file.with_extension("db-wal").display().to_string(),
+            paths.db_file.with_extension("db-shm").display().to_string(),
+        ],
         &mut || {
             remove_file(&paths.db_file.with_extension("db-wal"))
                 .and_then(|_| remove_file(&paths.db_file.with_extension("db-shm")))
@@ -225,16 +208,19 @@ pub fn execute(paths: &DeletionPaths, store: &Store, secrets: &dyn Secrets) -> R
     step(
         &mut report,
         "7/8 migration backup",
-        &paths.db_file,
+        vec![paths.db_file.with_extension("db.bak").display().to_string()],
         &mut || remove_file(&paths.db_file.with_extension("db.bak")),
     );
     step(
         &mut report,
         "8/8 keychain entries",
-        &paths.marker_file,
+        KEYCHAIN_KEYS
+            .iter()
+            .map(|k| format!("keychain {k}"))
+            .collect(),
         &mut || {
             let mut secret_result = Ok(());
-            for key in ["provider/default", "provider/openai", "provider/anthropic"] {
+            for key in KEYCHAIN_KEYS {
                 if let Err(e) = secrets.delete(key) {
                     secret_result = Err(e);
                 }
@@ -247,6 +233,8 @@ pub fn execute(paths: &DeletionPaths, store: &Store, secrets: &dyn Secrets) -> R
         if let Err(e) = finish_marker(&paths.marker_file) {
             report.remaining.push(e.to_string());
         }
+    } else {
+        let _ = write_marker(&paths.marker_file, &report.remaining);
     }
     report
 }
@@ -340,19 +328,6 @@ mod tests {
 
     #[test]
     fn deletion_releases_the_database_handle_before_removing_files() {
-        struct NoSecrets;
-        impl Secrets for NoSecrets {
-            fn get(&self, _k: &str) -> Result<Option<SecretString>> {
-                Ok(None)
-            }
-            fn set(&self, _k: &str, _v: &SecretString) -> Result<()> {
-                Ok(())
-            }
-            fn delete(&self, _k: &str) -> Result<()> {
-                Ok(())
-            }
-        }
-
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("app.db");
         let store = Store::open(&db).unwrap();
@@ -365,7 +340,7 @@ mod tests {
                 marker_file: dir.path().join("delete-in-progress.json"),
             },
             &store,
-            &NoSecrets,
+            &EmptyVault,
         );
 
         assert!(report.all_ok(), "failures: {:?}", report.failures());
@@ -379,19 +354,6 @@ mod tests {
 
     #[test]
     fn a_table_that_refuses_to_empty_fails_step_one() {
-        struct NoSecrets;
-        impl Secrets for NoSecrets {
-            fn get(&self, _k: &str) -> Result<Option<SecretString>> {
-                Ok(None)
-            }
-            fn set(&self, _k: &str, _v: &SecretString) -> Result<()> {
-                Ok(())
-            }
-            fn delete(&self, _k: &str) -> Result<()> {
-                Ok(())
-            }
-        }
-
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("app.db");
         let store = Store::open(&db).unwrap();
@@ -405,7 +367,7 @@ mod tests {
                 marker_file: dir.path().join("delete-in-progress.json"),
             },
             &store,
-            &NoSecrets,
+            &EmptyVault,
         );
 
         assert!(
@@ -474,21 +436,23 @@ mod tests {
         );
         let written = std::fs::read_to_string(&markers).unwrap();
         assert!(
-            written.contains("1/8") && written.contains("2/8"),
-            "the marker keeps the steps that finished: {written}"
+            written.contains(&workspace.display().to_string()),
+            "the marker keeps what survived, so the next launch can say it: {written}"
         );
         assert!(
-            !written.contains("3/8"),
-            "the step that failed is not recorded as done: {written}"
+            !written.contains(&memory.display().to_string()),
+            "a path that is gone is not left on the list: {written}"
         );
         assert!(!memory.exists(), "the steps before the failure still ran");
     }
 
-    /// The second run is the same operation finishing, not a new one: the steps
-    /// that already completed are reported as skipped, the marker disappears, and
-    /// nothing is attempted twice.
+    /// The second run is the same operation finishing. It re-runs every step
+    /// rather than skipping the ones that succeeded before: the app recreates the
+    /// database and the data directories at start-up, so a skipped "close the
+    /// handle" would leave a live connection holding a file that step 5 cannot
+    /// unlink on Windows.
     #[test]
-    fn the_second_run_retries_only_what_is_left() {
+    fn the_second_run_finishes_the_job_and_clears_the_marker() {
         let dir = tempfile::tempdir().unwrap();
         let memory = dir.path().join("memory");
         std::fs::create_dir_all(&memory).unwrap();
@@ -507,10 +471,10 @@ mod tests {
         let store = Store::open(&db).unwrap();
         let first = execute(&paths_with(&blocked), &store, &EmptyVault);
         assert!(!first.all_ok());
-        assert!(markers.exists());
+        assert!(markers.exists(), "the interrupted run leaves a marker");
 
-        // A fresh handle: the first run closed the store, which is what a restart
-        // looks like.
+        // A restart: the handle from the first run is gone and the workspace exists
+        // again, which is what the app does on the next launch.
         std::fs::remove_file(&blocked).unwrap();
         let workspace = dir.path().join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
@@ -519,22 +483,8 @@ mod tests {
         let second = execute(&paths_with(&workspace), &store, &EmptyVault);
 
         assert!(second.all_ok(), "failures: {:?}", second.failures());
-        let skipped: Vec<&str> = second
-            .steps
-            .iter()
-            .filter(|s| s.outcome == Outcome::Skipped)
-            .map(|s| s.step)
-            .collect();
-        assert!(
-            skipped.iter().any(|s| s.starts_with("1/8")),
-            "the row wipe already ran, so it is skipped: {:?}",
-            second.steps
-        );
-        assert!(
-            skipped.iter().any(|s| s.starts_with("2/8")),
-            "the memory directory is gone, so it is skipped: {:?}",
-            second.steps
-        );
+        assert_eq!(second.steps.len(), 8, "every step is attempted again");
+        assert!(second.remaining.is_empty(), "{:?}", second.remaining);
         assert!(!workspace.exists(), "the leftover workspace is removed now");
         assert!(
             !markers.exists(),
