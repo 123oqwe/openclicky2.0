@@ -1,0 +1,2 @@
+platform: any
+a-dirty-tree-is-refused-by-the-break-wrapper|python3 scripts/break-one.py scripts/break-and-restore.sh 'if [ -n "$(git status --porcelain -- "$file")" ]; then' 'if false; then'|bash scripts/check-break-and-restore.sh
