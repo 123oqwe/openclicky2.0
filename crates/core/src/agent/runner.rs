@@ -1034,7 +1034,10 @@ impl TaskRunner {
         }
         task.epoch += 1;
         let next = match task.state {
-            TaskState::Queued => TaskState::Running,
+            // `Queued` stays queued. `step()` is what moves it to `Running`, and it
+            // charges the task-level unit while doing so; promoting it here skipped
+            // that charge for anyone who resumed a task before its first step (#41).
+            TaskState::Queued => TaskState::Queued,
             TaskState::Paused
             | TaskState::Failed
             | TaskState::WaitingApproval
