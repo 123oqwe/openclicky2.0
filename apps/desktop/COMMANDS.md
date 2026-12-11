@@ -47,7 +47,33 @@ CLI differ, and this is where that difference can be checked.
 - `remember`
 - `routine`
 - `selftest`
-- `setkey`
+- `set-key`
 - `task`
 - `usage`
 - `voice`
+
+## What each surface can do
+
+Every capability names the command that provides it on each side, and the
+script refuses a name that is not in the lists above. A row that says
+`CLI only` is the asymmetry #57 describes, written down where it can be
+counted: 5 capabilities the app has and the terminal does not,
+2 the other way.
+
+| capability | app | CLI | |
+|---|---|---|---|
+| ask a question | `ask_text` | `ask`, `voice` | **both** |
+| run a task | `create_task` | `task` | **both** |
+| approve or deny a waiting call | `approve_task`, `deny_task` | — | **app only** |
+| answer a question the task asked | `answer_question` | — | **app only** |
+| watch a task | `tasks`, `task_detail` | — | **app only** |
+| see what was spent | `usage` | `usage` | **both** |
+| change the provider, model or key | `save_provider`, `list_models` | `set-key`, `model` | **both** |
+| check the four things that break it | `health` | `doctor` | **both** |
+| what it remembers | `memory_report`, `remember`, `forget` | `memory`, `remember`, `forget` | **both** |
+| delete everything | `wipe_all_data` | `delete` | **both** |
+| screen self-test | `selftest` | `selftest` | **both** |
+| dictate without the shell | — | `dictate` | **CLI only** |
+| schedule a routine | — | `routine`, `daemon` | **CLI only** |
+| reload the config from disk | `reload_config` | — | **app only** |
+| see and grant a system permission | `permissions`, `request_permission` | — | **app only** |

@@ -1,0 +1,2 @@
+platform: any
+the-gap-table-names-real-commands|python3 scripts/break-one.py scripts/command-surface.py '("screen self-test", ["selftest"], ["selftest"]),' '("screen self-test", ["selftest"], ["selftestt"]),'|python3 scripts/command-surface.py
