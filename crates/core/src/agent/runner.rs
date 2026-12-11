@@ -303,6 +303,7 @@ impl TaskRunner {
                 kind: UsageKind::AgentTask,
                 task_id: Some(task.id.clone()),
                 session_id: None,
+                step: None,
                 started_at: task.created_at,
                 now: start_now,
                 outcome: UsageOutcome::Completed,
@@ -370,6 +371,10 @@ impl TaskRunner {
             kind: UsageKind::AgentStep,
             task_id: Some(task.id.clone()),
             session_id: None,
+            // The step this turn is for, which is what makes the charge idempotent:
+            // a retry that re-enters here with the same `steps_done` collides with the
+            // row already written instead of buying the turn again (#37).
+            step: Some(task.steps_done as u32),
             started_at: task.created_at,
             now,
             outcome: UsageOutcome::Completed,

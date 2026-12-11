@@ -33,6 +33,9 @@ pub struct UsageRow {
     pub waived: bool,
     pub created_at: DateTime<Utc>,
     pub meta_json: Option<String>,
+    /// The step this charge is for, when it is one. Part of the row's idempotency key
+    /// (#37); `None` for charges that are not per-step.
+    pub step: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -587,7 +590,7 @@ impl Store {
     pub fn usage_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<UsageRow>> {
         let conn = self.conn_guard()?;
         let mut stmt = conn
-            .prepare("SELECT kind, units, task_id, session_id, waived, created_at, meta_json FROM usage_events WHERE created_at >= ?1 AND created_at <= ?2")
+            .prepare("SELECT kind, units, task_id, session_id, waived, created_at, meta_json, step FROM usage_events WHERE created_at >= ?1 AND created_at <= ?2")
             .map_err(map_err)?;
         let rows = stmt
             .query_map(params![from.to_rfc3339(), to.to_rfc3339()], |r| {
@@ -599,6 +602,7 @@ impl Store {
                     waived: r.get::<_, i64>(4)? != 0,
                     created_at: parse_time(r.get::<_, String>(5)?),
                     meta_json: r.get(6)?,
+                    step: r.get(7)?,
                 })
             })
             .map_err(map_err)?;
@@ -1075,8 +1079,8 @@ fn row_to_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRow> {
 /// not in their row.
 fn exec_usage(conn: &rusqlite::Connection, u: &UsageRow) -> Result<()> {
     conn.execute(
-        "INSERT INTO usage_events (kind, units, task_id, session_id, waived, created_at, meta_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO usage_events (kind, units, task_id, session_id, waived, created_at, meta_json, step)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             u.kind,
             u.units,
@@ -1084,7 +1088,8 @@ fn exec_usage(conn: &rusqlite::Connection, u: &UsageRow) -> Result<()> {
             u.session_id,
             u.waived as i64,
             u.created_at.to_rfc3339(),
-            u.meta_json
+            u.meta_json,
+            u.step
         ],
     )
     .map_err(map_err)?;
@@ -1351,6 +1356,45 @@ mod tests {
             again.is_err(),
             "two rows for one step is how a retry charges twice"
         );
+    }
+
+    fn usage_row(step: Option<i64>) -> UsageRow {
+        UsageRow {
+            kind: "agent_step".into(),
+            units: 1.0,
+            task_id: Some("t1".into()),
+            session_id: None,
+            waived: false,
+            created_at: Utc::now(),
+            meta_json: None,
+            step,
+        }
+    }
+
+    #[test]
+    fn the_same_step_cannot_be_charged_twice() {
+        // The charge lands before the step record, so the retry after a crash arrives
+        // here with the same step. The row it collides with is the point (#37).
+        let s = mem();
+        s.insert_usage(&usage_row(Some(3))).unwrap();
+        assert!(
+            s.insert_usage(&usage_row(Some(3))).is_err(),
+            "a retried step must not buy the turn again"
+        );
+        assert_eq!(
+            s.usage_between(Utc::now() - chrono::Duration::days(1), Utc::now())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_charge_without_a_step_is_not_held_to_that_key() {
+        // Voice asks and dictations have no step; two of them are two real charges.
+        let s = mem();
+        s.insert_usage(&usage_row(None)).unwrap();
+        s.insert_usage(&usage_row(None)).unwrap();
     }
 
     #[test]
