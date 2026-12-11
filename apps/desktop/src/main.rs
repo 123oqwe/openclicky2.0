@@ -78,8 +78,8 @@ impl Transcriber for ReloadableStt {
         let cfg = self.config.read().unwrap().clone();
         // One door, shared with the CLI: an Anthropic key without `stt_base_url`
         // has no endpoint, and finding that out by speaking is finding out too late.
-        let key = self.secrets.get(providers::KEY_NAME)?;
-        providers::transcriber(&cfg, self.http.clone(), key)?.transcribe(clip, prompt)
+        providers::transcriber(&cfg, self.secrets.as_ref(), self.http.clone())?
+            .transcribe(clip, prompt)
     }
 }
 

@@ -252,14 +252,17 @@ impl App {
     }
 
     fn stt(&self) -> anyhow::Result<Arc<dyn Transcriber>> {
-        // One door, shared with the shell. The refusal it returns names the setting
-        // that fixes it, so this function no longer carries its own copy of the rule.
-        let key = self.secrets.get(providers::KEY_NAME)?;
-        Ok(providers::transcriber(
-            &self.config,
-            self.http.clone(),
-            key,
-        )?)
+        // One door, shared with the shell. `user_message` rather than `?`: the
+        // error's Display is the log line ("bad request"), and what a person needs is
+        // the sentence naming `stt_base_url`.
+        providers::transcriber(&self.config, self.secrets.as_ref(), self.http.clone()).map_err(
+            |e| match e {
+                openclicky_core::Error::NoApiKey => {
+                    anyhow!("no api key; run: openclicky set-key")
+                }
+                other => anyhow!("{}", other.user_message()),
+            },
+        )
     }
 
     fn deps(&self) -> anyhow::Result<(Arc<Deps>, Arc<VoiceEngine>, Arc<Memory>)> {

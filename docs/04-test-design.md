@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 103 条：已实现 90、部分 12、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 103 条：已实现 89、部分 13、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -127,7 +127,7 @@
 | TC-TOOL-001 | 工具不能写应用自己的配置与数据 | TC-TOOL-001 | **已实现** | `crates/core/tests/e2e_agent.rs::an_approved_outside_write_still_cannot_touch_the_apps_own_files` | protected_hit 拦配置、app.db 同族、符号链接，并保留普通越界写 |
 | TC-AUDIO-004 | 取消也要让正在朗读的答案停下来，而不只是停掉请求 | TC-AUDIO-004 | **已实现** | `crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking` | 退出前先叫停，app.exit 不跑析构；stop_live/begin_request 都走这里 |
 | TC-ERROR-001 | 任务错误码是封闭集合，写错或重复都编译或测试失败 | TC-ERROR-001 | **已实现** | `crates/core/src/error.rs::the_task_codes_are_a_closed_set` | 14 处字面量改成 TaskCode，宏生成变体与清单 |
-| TC-VOICE-004 | 没有转写端点的 provider 在开口之前被拒，且句子点名 stt_base_url；两端口径同一处 | TC-VOICE-004 | **已实现** | `crates/core/src/providers/mod.rs::an_anthropic_key_without_an_stt_endpoint_is_refused_by_name` | providers::transcriber 一个门；桌面端以前无条件构造 OpenAiStt，会 404 |
+| TC-VOICE-004 | 没有转写端点的 provider 在开口之前被拒，且句子点名 stt_base_url；两端口径同一处 | TC-VOICE-004 | **部分** | `crates/core/src/providers/mod.rs::an_anthropic_key_without_an_stt_endpoint_is_refused_by_name` | provider 接缝有测试；两个 shell 的调用路径与按下热键前的时点没有，需真机 |
 | TC-VOICE-003 | 选一个没有转写端点的 provider 时，语音在开口之前就被拒绝并说明原因 | TC-VOICE-003 | **已实现** | `crates/core/src/providers/mod.rs::an_anthropic_key_cannot_transcribe` | stt_supported 是规则本身；CLI 在取 key 之前就问它 |
 | TC-DEL-002 | 桌面端可以触发删除，且需要第二次确认；报告逐行给出每步结果和残留 | TC-DEL-002 | **部分** | `apps/desktop/src/main.rs::the_report_the_app_shows_names_what_survived` | 命令与报告视图有测试；IPC 调用与两击流程没有，需要真机窗口 |
 | TC-DEL-001 | 删除是一个可续跑的操作：未完成的步骤会被记下，报告列出还剩什么 | TC-DEL-001 | **已实现** | `crates/core/src/deletion.rs::the_second_run_finishes_the_job_and_clears_the_marker` | 标记文件 + Report.remaining；第二次运行重跑全部步骤（跳过不安全），完成后删标记 |
