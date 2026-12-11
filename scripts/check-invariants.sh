@@ -88,6 +88,8 @@ python3 scripts/check-test-counts.py \
   || bad "the test count in docs/06-acceptance.md section 6 is not what the tree has (scripts/check-test-counts.py)"
 python3 scripts/check-tc-ids.py \
   || bad "a test case named in docs has no row in the matrix (scripts/check-tc-ids.py)"
+python3 scripts/check-ui-strings.py >/dev/null \
+  || bad "a visible string in the shell has no i18n key, so it stays Chinese in English (scripts/check-ui-strings.py)"
 python3 scripts/check-unwired-claims.py >/dev/null \
   || bad "the matrix calls a capability implemented while its file says nothing reaches it (scripts/check-unwired-claims.py)"
 python3 scripts/check-error-reasons.py \
