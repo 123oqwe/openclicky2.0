@@ -65,6 +65,12 @@ pub struct MeterInput {
     pub tokens: Option<(u32, u32)>,
     pub task_id: Option<String>,
     pub session_id: Option<String>,
+    /// Which step of the task this charge is for, when it is one.
+    ///
+    /// The charge lands before the step record, so a crash in between used to buy the
+    /// same turn again on the retry (#37). Charges that are not per-step, a voice ask
+    /// or a dictation, leave it `None` and the unique index ignores those rows.
+    pub step: Option<u32>,
     pub started_at: DateTime<Utc>,
     pub now: DateTime<Utc>,
     pub outcome: UsageOutcome,
@@ -78,6 +84,7 @@ impl MeterInput {
             kind,
             task_id: None,
             session_id: None,
+            step: None,
             started_at: now,
             now,
             outcome: UsageOutcome::Completed,
@@ -195,6 +202,7 @@ impl UsageMeter {
             waived,
             created_at: input.now,
             meta_json: token_meta(input.tokens),
+            step: input.step.map(|s| s as i64),
         };
         self.store.insert_usage(&row)?;
         Ok(units)
@@ -231,6 +239,7 @@ impl UsageMeter {
             kind,
             task_id: None,
             session_id: Some(session_id.to_string()),
+            step: None,
             started_at,
             now,
             outcome: UsageOutcome::Cancelled,
@@ -248,6 +257,7 @@ impl UsageMeter {
             waived,
             created_at: now,
             meta_json: Some(cancelled_meta(tokens)),
+            step: None,
         })?;
         Ok(units)
     }
@@ -296,6 +306,7 @@ impl UsageMeter {
             waived: true,
             created_at: now,
             meta_json: Some(serde_json::json!({ "date": today, "pct": pct }).to_string()),
+            step: None,
         })?;
         Ok(extra)
     }
@@ -538,6 +549,7 @@ mod tests {
             kind: UsageKind::Voice,
             task_id: None,
             session_id: None,
+            step: None,
             started_at: now - chrono::Duration::milliseconds(elapsed_ms),
             now,
             outcome,
@@ -585,6 +597,7 @@ mod tests {
             kind: UsageKind::AgentTask,
             task_id: Some("t1".into()),
             session_id: None,
+            step: None,
             started_at: started,
             now: clock.now(),
             outcome: UsageOutcome::Completed,
@@ -612,6 +625,7 @@ mod tests {
             kind: UsageKind::AgentStep,
             task_id: Some("t3".into()),
             session_id: None,
+            step: None,
             started_at: started,
             now: clock.now(),
             outcome: UsageOutcome::Completed,
@@ -630,6 +644,7 @@ mod tests {
             kind: UsageKind::AgentTask,
             task_id: Some("t2".into()),
             session_id: None,
+            step: None,
             started_at: started,
             now: clock.now(),
             outcome: UsageOutcome::Completed,
@@ -694,6 +709,7 @@ mod tests {
             kind: UsageKind::Voice,
             task_id: None,
             session_id: Some("s1".into()),
+            step: None,
             started_at: now,
             now,
             outcome: UsageOutcome::Completed,
@@ -736,6 +752,7 @@ mod tests {
             kind: UsageKind::Voice,
             task_id: None,
             session_id: Some("s1".into()),
+            step: None,
             started_at: now,
             now,
             outcome: UsageOutcome::Completed,
