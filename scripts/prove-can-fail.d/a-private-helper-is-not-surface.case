@@ -1,0 +1,2 @@
+platform: any
+a-private-helper-is-not-surface|python3 scripts/break-one.py scripts/check-new-tests.py "    if block == TRAIT:" "    if False:"|python3 scripts/check-new-tests.py --self-test

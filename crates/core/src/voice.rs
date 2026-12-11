@@ -180,6 +180,29 @@ impl VoiceEngine {
         Ok(id)
     }
 
+    /// Whether this press is allowed to become a turn.
+    ///
+    /// Two refusals, and the order between them is the point: a press too short to
+    /// hold speech is not worth charging for, so the length is checked before the
+    /// budget. Both leave the engine idle — a refused press has started nothing.
+    /// `Thinking` is set between them, because a press that passes the length check
+    /// has begun and the person should see that.
+    fn open_turn(&self, clip: &crate::ports::AudioClip) -> Result<()> {
+        if clip.duration_ms() < 200 {
+            self.set_state(State::Idle);
+            return Err(Error::TooShort);
+        }
+        self.set_state(State::Thinking);
+        // Budget is checked before anything expensive: no capture, no STT, no
+        // request when the day is spent (ADR-0010).
+        let now = self.deps.clock.now();
+        if !self.deps.usage.can_start(now)? {
+            self.set_state(State::Idle);
+            return Err(Error::BudgetExhausted);
+        }
+        Ok(())
+    }
+
     /// Authorise the capture, take it, and report how long it took.
     ///
     /// The gate is opened here and closed before the result is handled, and the
@@ -239,18 +262,7 @@ impl VoiceEngine {
         let started = self.deps.clock.monotonic_ms();
         let started_at = self.deps.clock.now();
         let clip = self.deps.audio.stop()?;
-        if clip.duration_ms() < 200 {
-            self.set_state(State::Idle);
-            return Err(Error::TooShort);
-        }
-        self.set_state(State::Thinking);
-        // Budget is checked before anything expensive: no capture, no STT, no
-        // request when the day is spent (ADR-0010).
-        let now = self.deps.clock.now();
-        if !self.deps.usage.can_start(now)? {
-            self.set_state(State::Idle);
-            return Err(Error::BudgetExhausted);
-        }
+        self.open_turn(&clip)?;
         self.begin_request();
 
         let config = self.deps.config_snapshot();
