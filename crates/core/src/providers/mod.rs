@@ -23,6 +23,35 @@ pub fn stt_supported(kind: crate::config::ProviderKind, stt_base_url: &str) -> b
     !matches!(kind, crate::config::ProviderKind::Anthropic) || !stt_base_url.trim().is_empty()
 }
 
+/// One door for speech-to-text, so both shells refuse the same combinations.
+///
+/// `build` already picks the chat provider by `kind`; STT had no equivalent, so the
+/// shell constructed `OpenAiStt` unconditionally and an Anthropic key POSTed to
+/// `api.anthropic.com/v1/audio/transcriptions` on the first press.
+///
+/// The endpoint is checked before the keychain is touched, so a locked keychain
+/// cannot hide the sentence that names `stt_base_url` (#91).
+pub fn transcriber(
+    config: &Config,
+    secrets: &dyn Secrets,
+    http: Arc<dyn HttpTransport>,
+) -> Result<Arc<dyn crate::ports::Transcriber>> {
+    if !stt_supported(config.provider.kind, &config.provider.stt_base_url) {
+        return Err(Error::BadRequest(Reason::new(
+            "这个 provider 没有转写端点，语音用不了。设置 stt_base_url 指向一个 OpenAI 兼容的转写服务，或者换一个 OpenAI 兼容的 provider。",
+            "this provider has no transcription endpoint, so speech cannot work. Point stt_base_url at an OpenAI-compatible transcriber that accepts this same key, or switch to an OpenAI-compatible provider.",
+        )));
+    }
+    let key = secrets.get(KEY_NAME)?.or_else(|| {
+        secrets
+            .get(&format!("provider/{}", config.provider.kind.as_str()))
+            .ok()
+            .flatten()
+    });
+    let key = key.ok_or(Error::NoApiKey)?;
+    Ok(Arc::new(openai::OpenAiStt::new(http, config.clone(), key)))
+}
+
 pub const KEY_NAME: &str = "provider/default";
 
 /// Build the provider described by the configuration.
@@ -341,5 +370,119 @@ mod stt_tests {
     fn the_openai_shaped_providers_keep_their_endpoint() {
         assert!(stt_supported(ProviderKind::Openai, ""));
         assert!(stt_supported(ProviderKind::OpenaiCompatible, ""));
+    }
+}
+
+#[cfg(test)]
+mod transcriber_tests {
+    use super::*;
+    use crate::error::Lang;
+
+    /// A key that cannot transcribe has to fail before a person speaks, with a
+    /// sentence naming the setting, not with a 404 after they spoke (#91). The CLI
+    /// checked this and the shell did not, so the app's first press still POSTed to
+    /// `api.anthropic.com/v1/audio/transcriptions`.
+    #[test]
+    fn an_anthropic_key_without_an_stt_endpoint_is_refused_by_name() {
+        let mut config = Config::default();
+        config.provider.kind = ProviderKind::Anthropic;
+        config.provider.stt_base_url = String::new();
+
+        let err = match transcriber(&config, &NoVault, Arc::new(NoHttp)) {
+            Ok(_) => panic!("there is no endpoint to call"),
+            Err(e) => e,
+        };
+        let english = err.user_message_in(Lang::En);
+        assert!(
+            english.contains("stt_base_url"),
+            "the sentence has to name the setting that fixes it: {english}"
+        );
+        assert!(
+            !english.contains("404"),
+            "a 404 is the symptom, not the answer"
+        );
+    }
+
+    /// The way out is an OpenAI-compatible transcriber, whatever the chat provider
+    /// is. Reaching `NoApiKey` means the endpoint check let it through, which is the
+    /// part this rule owns.
+    #[test]
+    fn an_anthropic_key_with_its_own_stt_endpoint_and_a_key_builds() {
+        let mut config = Config::default();
+        config.provider.kind = ProviderKind::Anthropic;
+        config.provider.stt_base_url = "https://transcribe.example/v1".into();
+        assert!(
+            transcriber(&config, &OneKey, Arc::new(NoHttp)).is_ok(),
+            "the endpoint is there and the key is too"
+        );
+    }
+
+    /// Nothing in these cases should reach the network.
+    struct NoHttp;
+
+    /// Nothing in these cases should reach the keychain either: the endpoint check
+    /// comes first, so a keychain that refuses cannot hide the refusal.
+    struct NoVault;
+    impl Secrets for NoVault {
+        fn get(&self, _k: &str) -> Result<Option<SecretString>> {
+            panic!("the endpoint check must come before the keychain")
+        }
+        fn set(&self, _k: &str, _v: &SecretString) -> Result<()> {
+            panic!("the endpoint check must come before the keychain")
+        }
+        fn delete(&self, _k: &str) -> Result<()> {
+            panic!("the endpoint check must come before the keychain")
+        }
+    }
+
+    /// A vault with a key in it, for the case that gets past the endpoint check.
+    struct OneKey;
+    impl Secrets for OneKey {
+        fn get(&self, key: &str) -> Result<Option<SecretString>> {
+            Ok((key == super::KEY_NAME).then(|| SecretString::from("sk-test")))
+        }
+        fn set(&self, _k: &str, _v: &SecretString) -> Result<()> {
+            Ok(())
+        }
+        fn delete(&self, _k: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl HttpTransport for NoHttp {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _timeout: std::time::Duration,
+        ) -> Result<crate::ports::HttpResponse> {
+            unreachable!("the endpoint check is what is under test")
+        }
+        fn post_json(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &serde_json::Value,
+            _timeout: std::time::Duration,
+        ) -> Result<crate::ports::HttpResponse> {
+            unreachable!("the endpoint check is what is under test")
+        }
+        fn post_multipart(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _form: &crate::ports::MultipartForm,
+            _timeout: std::time::Duration,
+        ) -> Result<crate::ports::HttpResponse> {
+            unreachable!("the endpoint check is what is under test")
+        }
+        fn post_json_stream(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &serde_json::Value,
+            _timeout: std::time::Duration,
+        ) -> Result<Box<dyn crate::ports::LineStream>> {
+            unreachable!("the endpoint check is what is under test")
+        }
     }
 }
