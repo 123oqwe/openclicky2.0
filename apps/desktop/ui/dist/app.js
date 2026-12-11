@@ -418,6 +418,15 @@ const T = window.__TAURI__;
       try { await refreshPermissions(); await refresh(); } catch (e) { showError(e); }
     };
 
+    $('health').onclick = async () => {
+      try {
+        const report = await invoke('health');
+        $('healthLines').textContent = report.lines
+          .map((l) => `${l.verdict === 'ok' ? 'ok  ' : l.verdict === 'not_checked' ? 'skip' : 'FAIL'} ${l.text}`)
+          .join('\n');
+      } catch (e) { showError(e); }
+    };
+
     // Two clicks, two calls: the second one is the only one that carries
     // `confirmed`. A checkbox the page remembers would be one decision, and this
     // is the one action that cannot be undone.

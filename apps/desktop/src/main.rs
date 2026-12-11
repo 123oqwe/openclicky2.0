@@ -870,6 +870,82 @@ fn permission_snapshot() -> serde_json::Value {
     })
 }
 
+/// The four checks, from the app. Same rule as the CLI's `doctor`, same lines
+/// (#56): a permission that needs a restart, a missing key and a refused request
+/// all look like "the app does nothing" from the outside.
+///
+/// One request is made to prove the model answers, so this is `async`: a
+/// synchronous command would hold the window thread for the round trip.
+#[tauri::command]
+async fn health(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
+    let permissions = platform_permissions::probe();
+    let key = state
+        .secrets
+        .get(providers::KEY_NAME)
+        .map_err(|e| e.user_message())?;
+    let config = state
+        .config
+        .read()
+        .map_err(|_| "配置被污染".to_string())?
+        .clone();
+    let model = config.provider.chat_model.clone();
+    let probe = (key.clone(), model.clone(), state.http.clone(), config);
+    let listing = tauri::async_runtime::spawn_blocking(move || {
+        let (key, model, http, config) = probe;
+        match key {
+            Some(secret) if !model.trim().is_empty() => {
+                match providers::check_save(&config, http, Some(&secret), &model) {
+                    Ok(_) => openclicky_core::health::Listing::Accepted,
+                    Err(e) => openclicky_core::health::Listing::Refused(e.user_message()),
+                }
+            }
+            _ => openclicky_core::health::Listing::NotChecked,
+        }
+    })
+    .await
+    .map_err(|e| format!("the check did not finish: {e}"))?;
+
+    let report = openclicky_core::health::report(&openclicky_core::health::Probe {
+        screen_recording: permissions.screen_recording,
+        accessibility: permissions.accessibility,
+        mic: match permissions.microphone {
+            platform_permissions::MicrophoneAccess::Granted => {
+                openclicky_core::health::MicState::Granted
+            }
+            platform_permissions::MicrophoneAccess::NotDetermined => {
+                openclicky_core::health::MicState::NotAsked
+            }
+            platform_permissions::MicrophoneAccess::Denied => {
+                openclicky_core::health::MicState::Denied
+            }
+        },
+        has_key: key.is_some(),
+        model,
+        listing,
+    });
+    Ok(health_view(&report))
+}
+
+fn health_view(report: &[openclicky_core::health::HealthLine]) -> serde_json::Value {
+    let lang = openclicky_core::error::Lang::from_env();
+    let lines: Vec<serde_json::Value> = report
+        .iter()
+        .map(|line| {
+            serde_json::json!({
+                "check": line.check.as_str(),
+                "ok": line.ok(),
+                "verdict": match line.verdict {
+                    openclicky_core::health::Verdict::Ok => "ok",
+                    openclicky_core::health::Verdict::NotChecked => "not_checked",
+                    openclicky_core::health::Verdict::Fail => "fail",
+                },
+                "text": line.text_in(lang),
+            })
+        })
+        .collect();
+    serde_json::json!({ "ok": report.iter().all(|l| l.ok()), "lines": lines })
+}
+
 #[tauri::command]
 fn permissions() -> serde_json::Value {
     permission_snapshot()
@@ -1414,6 +1490,7 @@ fn main() {
             task_detail,
             answer_question,
             permissions,
+            health,
             request_permission,
             allow_file_store,
             wipe_all_data,
@@ -2227,6 +2304,37 @@ mod data_root_tests {
 /// The wipe is the one command that cannot be undone, so it takes two decisions:
 /// the button, then the confirmation. A single boolean keeps the refusal in one
 /// place instead of relying on the frontend to ask twice (#48).
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+
+    #[test]
+    fn the_shell_gets_one_line_per_check_in_order() {
+        let report = openclicky_core::health::report(&openclicky_core::health::Probe::default());
+        let view = health_view(&report);
+        let checks: Vec<&str> = view["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["check"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            checks,
+            vec!["screen_recording", "accessibility", "microphone", "model"],
+            "the shell renders this array and cannot drop a line"
+        );
+        assert_eq!(view["ok"], serde_json::json!(false));
+        assert!(
+            view["lines"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("screen_recording: "),
+            "{}",
+            view["lines"][0]
+        );
+    }
+}
+
 #[cfg(test)]
 mod wipe_tests {
     use super::*;

@@ -68,6 +68,20 @@ fn with_key(
 /// chosen model against that list is the only way to tell a real model from a
 /// stale one. Nothing is persisted here, so the rule is testable without a
 /// keychain or a config file.
+/// Is `typed` the model `listed` names?
+///
+/// Gemini's compatible endpoint lists `models/gemini-3.5-flash-lite` and refuses
+/// `gemini-3.5-flash-lite` by name in a doc, then 404s when it is called. Comparing
+/// the tails makes a listed model usable under either spelling, which is what a
+/// person copying the name from a page has. The CLI had this rule privately, so the
+/// save path and the health check disagreed about a prefixed name (#56).
+pub fn same_model(listed: &str, typed: &str) -> bool {
+    fn tail(name: &str) -> &str {
+        name.rsplit('/').next().unwrap_or(name)
+    }
+    listed == typed || tail(listed) == tail(typed.trim())
+}
+
 pub fn check_save(
     config: &Config,
     http: Arc<dyn HttpTransport>,
@@ -82,7 +96,7 @@ pub fn check_save(
     if wanted.is_empty() {
         return Ok(models);
     }
-    if !models.iter().any(|m| m == wanted) {
+    if !models.iter().any(|m| same_model(m, wanted)) {
         return Err(Error::BadRequest(Reason::arg(
             "模型 {} 不在这个 provider 的列表里",
             "the model {} is not in this provider's list",
@@ -239,6 +253,25 @@ pub(crate) fn retry_after(headers: &[(String, String)]) -> Option<f64> {
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
         .and_then(|(_, v)| v.trim().parse::<f64>().ok())
+}
+
+#[cfg(test)]
+mod same_model_tests {
+    use super::same_model;
+
+    /// The listing says `models/gemini-3.5-flash-lite` and the config says
+    /// `gemini-3.5-flash-lite`. A person copying the name from a page must not be
+    /// told their model does not exist.
+    #[test]
+    fn a_model_is_the_same_with_or_without_its_prefix() {
+        assert!(same_model(
+            "models/gemini-3.5-flash-lite",
+            "gemini-3.5-flash-lite"
+        ));
+        assert!(same_model("gpt-5", " gpt-5 "));
+        assert!(!same_model("gpt-5", "gpt-5-mini"));
+        assert!(!same_model("openai/gpt-5", "azure/gpt-5-mini"));
+    }
 }
 
 #[cfg(test)]

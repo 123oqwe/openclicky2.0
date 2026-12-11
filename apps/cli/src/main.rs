@@ -709,6 +709,55 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
             println!("config: {}", i.text());
         }
     }
+    // The same four lines the app's self-check renders, from the same rule
+    // (#56). `--online` is what decides whether the model line is measured at all:
+    // asking a provider when the person did not ask for the network turned a
+    // diagnostic into a timeout.
+    let permissions = openclicky_platform::permissions::probe();
+    let key = app.secrets.get(providers::KEY_NAME)?;
+    let listing = match (&key, online) {
+        (Some(secret), true) if !app.config.provider.chat_model.trim().is_empty() => {
+            match providers::check_save(
+                &app.config,
+                app.http.clone(),
+                Some(secret),
+                &app.config.provider.chat_model,
+            ) {
+                Ok(_) => openclicky_core::health::Listing::Accepted,
+                Err(e) => openclicky_core::health::Listing::Refused(e.user_message()),
+            }
+        }
+        _ => openclicky_core::health::Listing::NotChecked,
+    };
+    let report = openclicky_core::health::report(&openclicky_core::health::Probe {
+        screen_recording: permissions.screen_recording,
+        accessibility: permissions.accessibility,
+        mic: match permissions.microphone {
+            openclicky_platform::permissions::MicrophoneAccess::Granted => {
+                openclicky_core::health::MicState::Granted
+            }
+            openclicky_platform::permissions::MicrophoneAccess::NotDetermined => {
+                openclicky_core::health::MicState::NotAsked
+            }
+            openclicky_platform::permissions::MicrophoneAccess::Denied => {
+                openclicky_core::health::MicState::Denied
+            }
+        },
+        has_key: key.is_some(),
+        model: app.config.provider.chat_model.clone(),
+        listing,
+    });
+    for line in &report {
+        println!(
+            "health: {} {}",
+            match line.verdict {
+                openclicky_core::health::Verdict::Ok => "ok  ",
+                openclicky_core::health::Verdict::NotChecked => "skip",
+                openclicky_core::health::Verdict::Fail => "FAIL",
+            },
+            line.text()
+        );
+    }
     let key = app.secrets.get(providers::KEY_NAME)?;
     println!(
         "api key: {}",
@@ -858,10 +907,8 @@ const PROBE_COLOUR_WORDS: &[&str] = &["blue", "藍", "蓝", "青"];
 /// the tails makes a listed model usable under either spelling, which is what a
 /// person copying the name from a page has.
 fn same_model(listed: &str, typed: &str) -> bool {
-    fn tail(name: &str) -> &str {
-        name.rsplit('/').next().unwrap_or(name)
-    }
-    listed == typed || tail(listed) == tail(typed)
+    // One rule, in core, so the health check and the save path cannot disagree.
+    openclicky_core::providers::same_model(listed, typed)
 }
 
 /// Which listed display contains a point, by the same rule the capture path uses.

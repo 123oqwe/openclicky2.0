@@ -1,2 +1,2 @@
 platform: any
-a-model-name-is-the-same-with-or-without-its-prefix|python3 scripts/break-one.py apps/cli/src/main.rs "    listed == typed || tail(listed) == tail(typed)" "    listed == typed"|cargo test -q -p openclicky-cli --bins a_model_is_the_same
+a-model-name-is-the-same-with-or-without-its-prefix|python3 scripts/break-one.py crates/core/src/providers/mod.rs "    listed == typed || tail(listed) == tail(typed.trim())" "    listed == typed"|cargo test -q -p openclicky-core --lib a_model_is_the_same
