@@ -400,6 +400,8 @@ fn build_state(
         http: http.clone(),
         commands: Arc::from(SystemCommands),
         permissions: Arc::from(platform_permissions::SystemProbe),
+        screen: Arc::from(XcapScreen),
+        capture_gate: Arc::from(openclicky_core::privacy::CaptureGate::default()),
         workspace: paths.workspace_dir(),
         // What a tool may never write, whatever the user approved. Filled from
         // the same Paths the rest of the app uses, so it cannot drift.
