@@ -1,0 +1,2 @@
+platform: any
+a-citation-of-a-name-that-is-gone-is-found|python3 scripts/break-one.py scripts/stale-issue-refs.py "    if name not in tests_in(full):" "    if False:"|python3 scripts/stale-issue-refs.py --self-test
