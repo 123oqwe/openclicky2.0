@@ -130,7 +130,7 @@
 | TC-VOICE-003 | 选一个没有转写端点的 provider 时，语音在开口之前就被拒绝并说明原因 | TC-VOICE-003 | **已实现** | `crates/core/src/providers/mod.rs::an_anthropic_key_cannot_transcribe` | stt_supported 是规则本身；CLI 在取 key 之前就问它 |
 | TC-DEL-002 | 桌面端可以触发删除，且需要第二次确认；报告逐行给出每步结果和残留 | TC-DEL-002 | **部分** | `apps/desktop/src/main.rs::the_report_the_app_shows_names_what_survived` | 命令与报告视图有测试；IPC 调用与两击流程没有，需要真机窗口 |
 | TC-DEL-001 | 删除是一个可续跑的操作：未完成的步骤会被记下，报告列出还剩什么 | TC-DEL-001 | **已实现** | `crates/core/src/deletion.rs::the_second_run_finishes_the_job_and_clears_the_marker` | 标记文件 + Report.remaining；第二次运行重跑全部步骤（跳过不安全），完成后删标记 |
-| TC-UI-001 | 界面上每一句用户可见的中文都有 i18n key，英文窗口里不会漏出中文 | TC-UI-001 | **已实现** | `crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ` | 7 处裸中文接上 key；scripts/check-ui-strings.py 守住新增 |
+| TC-I18N-003 | 界面上每一句用户可见的中文都有 i18n key，英文窗口里不会漏出中文 | TC-I18N-003 | **已实现** | `crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ` | 7 处裸中文接上 key（含 overlay 那句）；scripts/check-ui-strings.py 守住新增 |
 | TC-CONFIG-001 | 配置问题带字段名，且两种语言都能读 | TC-CONFIG-001 | **已实现** | `crates/core/tests/config.rs::a_config_issue_names_its_field_in_both_languages` | validate() 换成 issues()：ConfigIssue{field, Reason}；横幅文案随语言 |
 | TC-STATE-001 | 只有表里列出的转换合法，未列出的自环不再被静默接受 | TC-STATE-001 | **已实现** | `crates/core/src/agent/mod.rs::a_self_loop_is_only_legal_where_it_is_listed` | 删掉 (a,b) if a==b 兜底；Running→Running 是表里唯一自环 |
 | TC-ERROR-002 | 拒绝理由在两种语言里都完整，英文界面不出现中文 | TC-ERROR-002 | **已实现** | `crates/core/src/error.rs::the_reason_travels_in_both_languages` | 31 处中文载荷改成 Reason；scripts/check-error-reasons.py 守住新增 |

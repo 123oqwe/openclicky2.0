@@ -19,6 +19,7 @@ pub const KEYS: &[&str] = &[
     "reload_config",
     "start_here",
     "paste_key",
+    "key_storage_note",
     "fetch_models",
     "fetch_first",
     "save_and_start",
@@ -87,8 +88,8 @@ pub const KEYS: &[&str] = &[
 
 pub fn label(key: &str, lang: Lang) -> &'static str {
     match (key, lang) {
-        ("config_fix_hint", Lang::Zh) => "改好之后点上面的按钮。",
-        ("config_fix_hint", Lang::En) => "then press the button above.",
+        ("config_fix_hint", Lang::Zh) => "改好之后点上面的按钮：",
+        ("config_fix_hint", Lang::En) => "Fix it, then press the button above:",
         ("base_url_placeholder", Lang::Zh) => "服务地址，留空用官方地址",
         ("base_url_placeholder", Lang::En) => "Service address; leave blank for the official one",
         ("ask_placeholder", Lang::Zh) => "问点什么，或按住 Ctrl+Alt+Space 说话",
@@ -107,6 +108,8 @@ pub fn label(key: &str, lang: Lang) -> &'static str {
         ("reload_config", Lang::En) => "Reload the config",
         ("start_here", Lang::Zh) => "三步开始",
         ("start_here", Lang::En) => "Three steps",
+        ("key_storage_note", Lang::Zh) => "放在系统钥匙串里；钥匙串不可用时才会退到本机的 secrets.enc，那是一层混淆，不是加密。",
+        ("key_storage_note", Lang::En) => "It goes in the system keychain. Only when that is unavailable does it fall back to secrets.enc on this machine, which is obfuscation rather than encryption.",
         ("paste_key", Lang::Zh) => "粘贴你自己的 API key",
         ("paste_key", Lang::En) => "Paste your own API key",
         ("fetch_models", Lang::Zh) => "拉取模型",

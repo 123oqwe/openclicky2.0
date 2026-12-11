@@ -67,7 +67,7 @@
     <!-- 首跑向导：没有 key、没有模型、或系统权限缺失时出现 -->
     <div id="onboard" class="card" hidden>
       <h2 style="margin-top:0" data-i18n="start_here">三步开始</h2>
-      <div class="muted" data-i18n="paste_key">粘贴你自己的 API key（放在系统钥匙串里；钥匙串不可用时才会退到本机的 secrets.enc，那是一层混淆，不是加密）</div>
+      <div class="muted"><span data-i18n="paste_key">粘贴你自己的 API key</span> <span data-i18n="key_storage_note">放在系统钥匙串里；钥匙串不可用时才会退到本机的 secrets.enc，那是一层混淆，不是加密。</span></div>
       <div class="row"><input id="key" type="password" placeholder="sk-…" autocomplete="off" /></div>
       <div class="row"><input id="baseUrl" type="text" placeholder="服务地址，留空用官方地址" data-i18n-placeholder="base_url_placeholder" autocomplete="off" /></div>
       <div class="row"><span class="muted" id="targetNow"></span></div>
@@ -79,7 +79,7 @@
       <div class="row"><button id="save" disabled data-i18n="save_and_start">保存并开始</button></div>
 
       <div id="permStep" hidden>
-        <h2 data-i18n="permissions_three">3. 打开这三项系统权限</h2>
+        <h2><span>3.</span> <span data-i18n="permissions_three">打开这三项系统权限</span></h2>
         <div class="muted" data-i18n="permissions_hint">缺哪项就点哪项；改完回到这里会自动刷新。</div>
         <div id="perms"></div>
         <div id="permGuide" class="muted"></div>
@@ -99,7 +99,7 @@
       <div class="row">
         <input id="q" placeholder="问点什么，或按住 Ctrl+Alt+Space 说话" data-i18n-placeholder="ask_placeholder" />
         <button id="send" data-i18n="send">发送</button>
-        <button id="stop" title="停止" data-i18n="stop">停止</button>
+        <button id="stop" data-i18n="stop">停止</button>
       </div>
       <div class="card"><div class="muted" data-i18n="answer">回答</div><pre id="answer">—</pre></div>
       <div class="subtitle" id="subtitle"></div>

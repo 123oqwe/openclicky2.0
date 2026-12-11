@@ -1,2 +1,2 @@
 platform: any
-a-visible-string-has-a-key|python3 scripts/break-one.py apps/desktop/ui/dist/index.html "<h2 data-i18n=\"permissions_three\">3. 打开这三项系统权限</h2>" "<h2>3. 打开这三项系统权限</h2>"|python3 scripts/check-ui-strings.py
+a-visible-string-has-a-key|python3 scripts/break-one.py apps/desktop/ui/dist/index.html "<span data-i18n=\"permissions_three\">打开这三项系统权限</span>" "<span>打开这三项系统权限</span>"|python3 scripts/check-ui-strings.py

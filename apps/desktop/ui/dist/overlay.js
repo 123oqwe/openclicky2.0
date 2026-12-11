@@ -6,6 +6,20 @@ const T = window.__TAURI__;
     const ctx = canvas.getContext('2d');
     const dpr = window.devicePixelRatio || 1;
 
+    // The overlay is its own webview, so it gets its own copy of the table. Without
+    // this its one sentence stayed Chinese in an English session (#55).
+    (async () => {
+      try {
+        const table = await T.core.invoke('ui_strings');
+        for (const node of document.querySelectorAll('[data-i18n]')) {
+          const label = table[node.getAttribute('data-i18n')];
+          if (label) node.textContent = label;
+        }
+      } catch (e) {
+        /* the Chinese first paint stays, which is what it looked like before */
+      }
+    })();
+
     let last = null;
     let origin = { x: 0, y: 0 };
     let settled = Promise.resolve();
