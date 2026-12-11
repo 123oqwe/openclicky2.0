@@ -25,6 +25,67 @@ CLI_ENUM = re.compile(r"enum Command \{(.*?)\n\}", re.S)
 CLI_VARIANT = re.compile(r"^    ([A-Z][A-Za-z0-9]*)", re.M)
 
 
+# What a person can do, and which command on each side does it. Every name is
+# checked against the parsed surface, so a row cannot outlive the command it points
+# at. A capability that exists on one side only is what #57 is about, and the point
+# of writing it down here is that the gap becomes a line someone has to keep.
+CAPABILITIES = [
+    ("ask a question", ["ask_text"], ["ask", "voice"]),
+    ("run a task", ["create_task"], ["task"]),
+    ("approve or deny a waiting call", ["approve_task", "deny_task"], []),
+    ("answer a question the task asked", ["answer_question"], []),
+    ("watch a task", ["tasks", "task_detail"], []),
+    ("see what was spent", ["usage"], ["usage"]),
+    ("change the provider, model or key", ["save_provider", "list_models"], ["set-key", "model"]),
+    ("check the four things that break it", ["health"], ["doctor"]),
+    ("what it remembers", ["memory_report", "remember", "forget"], ["memory", "remember", "forget"]),
+    ("delete everything", ["wipe_all_data"], ["delete"]),
+    ("screen self-test", ["selftest"], ["selftest"]),
+    ("dictate without the shell", [], ["dictate"]),
+    ("schedule a routine", [], ["routine", "daemon"]),
+    ("reload the config from disk", ["reload_config"], []),
+    ("see and grant a system permission", ["permissions", "request_permission"], []),
+]
+
+
+def gap_table(desktop, cli):
+    """One row per capability, with a verdict the reader can act on."""
+    known_desktop = set(desktop)
+    known_cli = {cli_name(name) for name in cli}
+    rows = []
+    problems = []
+    for label, wanted_desktop, wanted_cli in CAPABILITIES:
+        for name in wanted_desktop:
+            if name not in known_desktop:
+                problems.append(f"{label}: desktop command `{name}` does not exist")
+        for name in wanted_cli:
+            if name not in known_cli:
+                problems.append(f"{label}: CLI command `{name}` does not exist")
+        here = ", ".join(f"`{n}`" for n in wanted_desktop) or "—"
+        there = ", ".join(f"`{n}`" for n in wanted_cli) or "—"
+        if wanted_desktop and wanted_cli:
+            verdict = "both"
+        elif wanted_desktop:
+            verdict = "app only"
+        elif wanted_cli:
+            verdict = "CLI only"
+        else:
+            verdict = "neither"
+        rows.append((label, here, there, verdict))
+    return rows, problems
+
+
+def cli_name(variant):
+    """`SetKey` is typed as `set-key`. The list printed `setkey` for a while, which
+    is not a command anyone can run."""
+    out = []
+    for i, char in enumerate(variant):
+        if char.isupper() and i:
+            out.append("-")
+        out.append(char.lower())
+    return "".join(out)
+
+
 def render():
     desktop = sorted(set(TAURI.findall(DESKTOP.read_text(encoding="utf-8"))))
     body = CLI_ENUM.search(CLI.read_text(encoding="utf-8"))
@@ -41,12 +102,38 @@ def render():
     ]
     lines += [f"- `{name}`" for name in desktop]
     lines += ["", f"## CLI subcommands (`apps/cli/src/main.rs`, {len(cli)})", ""]
-    lines += [f"- `{name.lower()}`" for name in cli]
+    lines += [f"- `{cli_name(name)}`" for name in cli]
+    rows, _ = gap_table(desktop, cli)
+    app_only = sum(1 for r in rows if r[3] == "app only")
+    cli_only = sum(1 for r in rows if r[3] == "CLI only")
+    lines += [
+        "",
+        "## What each surface can do",
+        "",
+        "Every capability names the command that provides it on each side, and the",
+        "script refuses a name that is not in the lists above. A row that says",
+        "`CLI only` is the asymmetry #57 describes, written down where it can be",
+        f"counted: {app_only} capabilities the app has and the terminal does not,",
+        f"{cli_only} the other way.",
+        "",
+        "| capability | app | CLI | |",
+        "|---|---|---|---|",
+    ]
+    lines += [f"| {label} | {here} | {there} | **{verdict}** |" for label, here, there, verdict in rows]
     lines += [""]
     return "\n".join(lines)
 
 
 def main(argv):
+    desktop = sorted(set(TAURI.findall(DESKTOP.read_text(encoding="utf-8"))))
+    body = CLI_ENUM.search(CLI.read_text(encoding="utf-8"))
+    cli = sorted(set(CLI_VARIANT.findall(body.group(1)))) if body else []
+    _, problems = gap_table(desktop, cli)
+    if problems:
+        for problem in problems:
+            print(problem)
+        print("the capability table names a command that does not exist")
+        return 1
     wanted = render()
     if "--check" in argv:
         current = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
