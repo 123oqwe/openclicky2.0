@@ -15,7 +15,12 @@ DESKTOP = ROOT / "apps" / "desktop" / "src" / "main.rs"
 CLI = ROOT / "apps" / "cli" / "src" / "main.rs"
 OUT = ROOT / "apps" / "desktop" / "COMMANDS.md"
 
-TAURI = re.compile(r"#\[tauri::command\]\s*(?:\n\s*)*fn\s+([a-z0-9_]+)")
+# `async fn` too. The first pattern demanded `fn` right after the attribute, so
+# `request_permission` and `wipe_all_data` were missing from the surface this script
+# exists to write down, and the count it printed was smaller than the truth.
+TAURI = re.compile(
+    r"#\[tauri::command\]\s*(?:\n\s*)*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)"
+)
 CLI_ENUM = re.compile(r"enum Command \{(.*?)\n\}", re.S)
 CLI_VARIANT = re.compile(r"^    ([A-Z][A-Za-z0-9]*)", re.M)
 
