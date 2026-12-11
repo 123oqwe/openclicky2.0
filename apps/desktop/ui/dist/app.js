@@ -418,6 +418,36 @@ const T = window.__TAURI__;
       try { await refreshPermissions(); await refresh(); } catch (e) { showError(e); }
     };
 
+    function renderMemory(view) {
+      const parts = [];
+      if (view.preferences) parts.push(view.preferences);
+      if (view.projects) parts.push(view.projects);
+      $('memoryLines').textContent = parts.join('\n');
+      if (view.over_budget) $('memoryLines').textContent += '\n(over budget, will be compacted)';
+    }
+
+    async function refreshMemory() {
+      try { renderMemory(await invoke('memory_report')); } catch (e) { showError(e); }
+    }
+
+    $('remember').onclick = async () => {
+      const text = $('rememberText').value;
+      if (!text.trim()) return;
+      try {
+        renderMemory(await invoke('remember', { text }));
+        $('rememberText').value = '';
+      } catch (e) { showError(e); }
+    };
+
+    $('forget').onclick = async () => {
+      const needle = $('forgetText').value;
+      if (!needle.trim()) return;
+      try {
+        renderMemory(await invoke('forget', { needle }));
+        $('forgetText').value = '';
+      } catch (e) { showError(e); }
+    };
+
     $('health').onclick = async () => {
       try {
         const report = await invoke('health');

@@ -88,6 +88,9 @@ struct AppState {
     engine: Arc<VoiceEngine>,
     runner: Arc<TaskRunner>,
     store: Arc<Store>,
+    /// The same buffer the prompt reads. The settings card shows and edits it, so
+    /// what a person sees there is what the model was told.
+    memory: Arc<Memory>,
     config: Arc<RwLock<Config>>,
     secrets: Arc<dyn Secrets>,
     http: Arc<dyn HttpTransport>,
@@ -396,7 +399,7 @@ fn build_state(
         tools: tools.clone(),
         clock,
         usage,
-        memory,
+        memory: memory.clone(),
         http: http.clone(),
         commands: Arc::from(SystemCommands),
         permissions: Arc::from(platform_permissions::SystemProbe),
@@ -427,6 +430,7 @@ fn build_state(
         engine,
         runner,
         store,
+        memory: memory.clone(),
         config,
         secrets,
         http,
@@ -868,6 +872,52 @@ fn permission_snapshot() -> serde_json::Value {
         "microphone": probe.microphone.as_str(),
         "guidance": platform_permissions::missing_guidance(probe),
     })
+}
+
+/// What the app has been told to remember, in the same words the prompt reads.
+///
+/// Memory could be written only from the CLI until now: `openclicky remember` had a
+/// caller and the window did not (#42, #57). Reads were always wired — the prompt has
+/// been getting `profile_text` and `projects_text` all along — so the gap was that
+/// nothing in the app could put anything in them.
+fn memory_view(memory: &Memory) -> serde_json::Value {
+    serde_json::json!({
+        "preferences": memory.profile_text().trim().to_string(),
+        "projects": memory.projects_text().trim().to_string(),
+        "over_budget": memory.profile_over_budget(),
+    })
+}
+
+/// A remembered line becomes context on every later turn, so an empty one is noise
+/// the model reads forever.
+fn remember_guard(line: &str) -> Result<String, String> {
+    let line = line.trim();
+    if line.is_empty() {
+        return Err("there is nothing to remember".into());
+    }
+    Ok(line.to_string())
+}
+
+#[tauri::command]
+fn memory_report(state: TauriState<'_, AppState>) -> serde_json::Value {
+    memory_view(state.memory.as_ref())
+}
+
+#[tauri::command]
+fn remember(state: TauriState<'_, AppState>, text: String) -> Result<serde_json::Value, String> {
+    let line = remember_guard(&text)?;
+    state
+        .memory
+        .add_preference(&line)
+        .map_err(|e| e.user_message())?;
+    Ok(memory_view(state.memory.as_ref()))
+}
+
+#[tauri::command]
+fn forget(state: TauriState<'_, AppState>, needle: String) -> Result<serde_json::Value, String> {
+    let needle = remember_guard(&needle)?;
+    state.memory.forget(&needle).map_err(|e| e.user_message())?;
+    Ok(memory_view(state.memory.as_ref()))
 }
 
 /// The four checks, from the app. Same rule as the CLI's `doctor`, same lines
@@ -1491,6 +1541,9 @@ fn main() {
             answer_question,
             permissions,
             health,
+            memory_report,
+            remember,
+            forget,
             request_permission,
             allow_file_store,
             wipe_all_data,
@@ -2304,6 +2357,49 @@ mod data_root_tests {
 /// The wipe is the one command that cannot be undone, so it takes two decisions:
 /// the button, then the confirmation. A single boolean keeps the refusal in one
 /// place instead of relying on the frontend to ask twice (#48).
+#[cfg(test)]
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    /// What the settings card renders: two lists and whether the first one is over
+    /// its budget. The text is the same text the prompt gets, so a person can see
+    /// exactly what the model was told.
+    #[test]
+    fn the_report_shows_the_text_the_prompt_gets() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = openclicky_core::memory::Memory::load(&dir.path().join("memory")).unwrap();
+        memory.add_preference("说话短一点").unwrap();
+        memory.add_project_fact("播客第三期在剪").unwrap();
+
+        let view = memory_view(&memory);
+        assert_eq!(
+            view["preferences"].as_str().unwrap().trim(),
+            "说话短一点",
+            "the card and the prompt must not be two different strings"
+        );
+        // Project facts carry the day they were learned, so the assertion is on the
+        // fact rather than on the whole line.
+        assert!(
+            view["projects"]
+                .as_str()
+                .unwrap()
+                .contains("播客第三期在剪"),
+            "{}",
+            view["projects"]
+        );
+        assert_eq!(view["over_budget"], serde_json::json!(false));
+    }
+
+    /// A remembered line is the model's context, so an empty one is noise it will
+    /// read on every turn.
+    #[test]
+    fn an_empty_line_is_not_remembered() {
+        assert!(remember_guard("   ").is_err());
+        assert!(remember_guard("说短一点").is_ok());
+    }
+}
+
 #[cfg(test)]
 mod health_tests {
     use super::*;
