@@ -2358,7 +2358,6 @@ mod data_root_tests {
 /// the button, then the confirmation. A single boolean keeps the refusal in one
 /// place instead of relying on the frontend to ask twice (#48).
 #[cfg(test)]
-#[cfg(test)]
 mod memory_tests {
     use super::*;
 
