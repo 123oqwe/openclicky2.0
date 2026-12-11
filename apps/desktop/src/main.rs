@@ -109,6 +109,9 @@ struct AppState {
     talk_shortcut: Arc<Mutex<Option<Shortcut>>>,
     /// A key change that arrived mid-utterance, waiting for the turn to end.
     rebind: Arc<Mutex<Rebinder>>,
+    /// Set while a wipe is running. New work is refused instead of being allowed to
+    /// write a file into a directory the report is about to call deleted.
+    wiping: Arc<std::sync::atomic::AtomicBool>,
     /// Every problem `Config::validate` reports, recomputed on start-up and on a
     /// reload. Held here rather than derived per request because a file that no
     /// longer parses has to be able to say so, and that failure has no config to
@@ -428,6 +431,7 @@ fn build_state(
         paths,
         tools,
         cancels: Arc::from(Mutex::new(HashMap::new())),
+        wiping: Arc::from(std::sync::atomic::AtomicBool::new(false)),
         dictation,
         app: app.clone(),
         dictation_shortcut: Arc::from(Mutex::new(None)),
@@ -800,6 +804,11 @@ fn task_detail(state: TauriState<'_, AppState>, id: String) -> Result<serde_json
 
 #[tauri::command]
 fn create_task(state: TauriState<'_, AppState>, goal: String) -> Result<String, String> {
+    // A task started mid-wipe writes into a directory the report is about to call
+    // deleted, so it is refused rather than queued.
+    if state.wiping.load(Ordering::SeqCst) {
+        return Err("正在删除本机数据，等它结束再交办".into());
+    }
     let task = state.runner.create(&goal).map_err(|e| e.user_message())?;
     spawn_run(&state, task.id.clone());
     Ok(task.id)
@@ -922,7 +931,7 @@ fn wipe_report_view(report: &openclicky_core::deletion::Report) -> serde_json::V
         })
         .collect();
     serde_json::json!({
-        "all_ok": report.all_ok(),
+        "all_ok": report.all_ok() && report.remaining.is_empty(),
         "steps": steps,
         "remaining": report.remaining,
         "out_of_scope": report.out_of_scope,
@@ -931,15 +940,57 @@ fn wipe_report_view(report: &openclicky_core::deletion::Report) -> serde_json::V
 
 /// Delete every local artifact, from the app rather than only the CLI (#48).
 ///
-/// The report is returned instead of printed: the point of this operation is that
-/// the person can see which step failed and what survived, and a silent success
-/// would be a claim rather than evidence.
+/// Three things have to be true before the files go, and each of them was a review
+/// finding on the first version of this command.
+///
+/// 1. Nothing is running. A live task can write a file after the report said the
+///    workspace was gone, so every in-flight run is cancelled and the registry is
+///    waited on, and new work is refused while the flag is up.
+/// 2. The deletion does not run on the window thread. Removing a workspace is
+///    recursive and the keychain can block.
+/// 3. The store comes back afterwards. `execute` closes it and deletes the file; the
+///    shell holds the same `Arc`, so without `reopen` every later `usage` and
+///    `tasks` call answers "database closed" until the app restarts.
 #[tauri::command]
-fn wipe_all_data(
+async fn wipe_all_data(
     state: TauriState<'_, AppState>,
     confirmed: bool,
 ) -> Result<serde_json::Value, String> {
     wipe_guard(confirmed)?;
+    if state
+        .wiping
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("a wipe is already running".into());
+    }
+    let _guard = WipingGuard(state.wiping.clone());
+
+    let tokens: Vec<Arc<CancelToken>> = state
+        .cancels
+        .lock()
+        .map_err(|_| "the task registry is poisoned".to_string())?
+        .values()
+        .cloned()
+        .collect();
+    for token in &tokens {
+        token.cancel();
+    }
+    // Bounded: a tool that ignores its token must not turn the wipe into a hang.
+    // The report says what remained either way, so waiting forever buys nothing.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        let live = state
+            .cancels
+            .lock()
+            .map_err(|_| "the task registry is poisoned".to_string())?
+            .len();
+        if live == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
     let paths = openclicky_core::deletion::DeletionPaths {
         memory_dir: state.paths.memory_dir(),
         workspace_dir: state.paths.workspace_dir(),
@@ -947,8 +998,31 @@ fn wipe_all_data(
         db_file: state.paths.db_file(),
         marker_file: state.paths.data_dir.join("delete-in-progress.json"),
     };
-    let report = openclicky_core::deletion::execute(&paths, &state.store, state.secrets.as_ref());
+    let store = state.store.clone();
+    let secrets = state.secrets.clone();
+    let db_file = state.paths.db_file();
+    let mut report = tauri::async_runtime::spawn_blocking(move || {
+        openclicky_core::deletion::execute(&paths, &store, secrets.as_ref())
+    })
+    .await
+    .map_err(|e| format!("the wipe did not finish: {e}"))?;
+
+    if let Err(e) = state.store.reopen(&db_file) {
+        report
+            .remaining
+            .push(format!("database: {}", e.user_message()));
+    }
     Ok(wipe_report_view(&report))
+}
+
+/// Clears the flag even when the command returns early, so a failed wipe does not
+/// leave the app unable to start a task until it restarts.
+struct WipingGuard(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for WipingGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 #[tauri::command]
@@ -2159,6 +2233,28 @@ mod wipe_tests {
     fn a_wipe_without_a_second_decision_is_refused() {
         assert!(wipe_guard(false).is_err(), "one click must not wipe");
         assert!(wipe_guard(true).is_ok());
+    }
+
+    /// A step can succeed and the marker still fail to go, which leaves `remaining`
+    /// non-empty. Reporting "Deleted" then would be a claim the report itself
+    /// contradicts.
+    #[test]
+    fn a_leftover_path_is_not_a_success() {
+        let report = openclicky_core::deletion::Report {
+            steps: vec![openclicky_core::deletion::StepResult {
+                step: "1/8 sqlite rows and handle",
+                ok: true,
+                detail: String::new(),
+            }],
+            out_of_scope: Vec::new(),
+            remaining: vec!["database: the marker would not go".into()],
+        };
+        assert!(report.all_ok(), "every step did finish");
+        assert_eq!(
+            wipe_report_view(&report)["all_ok"],
+            serde_json::json!(false),
+            "a leftover path makes the wipe incomplete whatever the steps said"
+        );
     }
 
     #[test]

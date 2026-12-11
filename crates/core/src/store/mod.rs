@@ -225,6 +225,32 @@ impl Store {
         }
     }
 
+    /// Take the handle back after `close`, against the file as it is now.
+    ///
+    /// Account deletion closes this store and then removes the database file, and
+    /// the shell keeps holding the same `Arc`. Without reopening, every later
+    /// `usage` or `tasks` call answers "database closed" until the app restarts,
+    /// which is a wipe that also quietly kills the window it was started from.
+    /// Reopening runs the same open path, so the tables and the modes come back the
+    /// way a fresh launch would leave them. Already-open is a no-op.
+    pub fn reopen(&self, path: &Path) -> Result<()> {
+        let mut guard = self
+            .conn
+            .lock()
+            .map_err(|_| Error::Store("数据库连接已被污染，请重启应用".into()))?;
+        if guard.is_some() {
+            return Ok(());
+        }
+        let fresh = Self::open(path)?;
+        let conn = fresh
+            .conn
+            .lock()
+            .map_err(|_| Error::Store("数据库连接已被污染，请重启应用".into()))?
+            .take();
+        *guard = conn;
+        Ok(())
+    }
+
     /// Test seam: a table that refuses to empty is the only way to prove the
     /// deletion report tells the truth about a failed step.
     #[cfg(test)]
@@ -1126,6 +1152,28 @@ fn private_file(_path: &std::path::Path) -> Result<()> {
 mod store_privacy_tests {
     use super::Store;
     use std::os::unix::fs::PermissionsExt;
+
+    /// The shell holds one `Arc<Store>` for the life of the window. A wipe closes
+    /// it and deletes the file, so the same handle has to be able to come back on
+    /// a fresh database rather than answering "closed" forever (#48).
+    #[test]
+    fn a_store_can_come_back_after_a_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.db");
+        let store = Store::open(&db).unwrap();
+        store.close().unwrap();
+        assert!(store.version().is_err(), "closed means closed");
+
+        std::fs::remove_file(&db).unwrap();
+        store.reopen(&db).unwrap();
+        assert!(
+            store.version().is_ok(),
+            "the handle works again on the recreated file"
+        );
+        assert!(db.exists(), "reopening creates the database it was denied");
+        store.reopen(&db).unwrap();
+        assert!(store.version().is_ok(), "reopening twice stays a no-op");
+    }
 
     #[test]
     fn the_database_is_readable_only_by_this_user() {
