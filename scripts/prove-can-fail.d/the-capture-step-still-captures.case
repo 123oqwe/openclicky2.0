@@ -1,2 +1,2 @@
 platform: any
-the-hotkey-path-still-captures-through-the-step|python3 scripts/break-one.py crates/core/src/voice.rs "        let (shots, capture_ms) = self.capture_for_hotkey(started)?;" "        let (shots, capture_ms) = (Vec::new(), 0);"|cargo test -q -p openclicky-core --test e2e_ask capture_happens_exactly_once
+the-hotkey-path-still-captures-through-the-step|python3 scripts/break-one.py crates/core/src/voice.rs "        let (shots, capture_ms) = self.capture_for_hotkey(started)?;" "        let (shots, capture_ms) = (Vec::<crate::ports::DisplayShot>::new(), 0);"|cargo test -q -p openclicky-core --test e2e_ask capture_happens_exactly_once
