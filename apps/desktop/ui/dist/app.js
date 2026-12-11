@@ -418,6 +418,31 @@ const T = window.__TAURI__;
       try { await refreshPermissions(); await refresh(); } catch (e) { showError(e); }
     };
 
+    // Two clicks, two calls: the second one is the only one that carries
+    // `confirmed`. A checkbox the page remembers would be one decision, and this
+    // is the one action that cannot be undone.
+    let wipeAsked = false;
+    $('wipe').onclick = async () => {
+      if (!wipeAsked) {
+        wipeAsked = true;
+        $('wipe').textContent = t('wipe_confirm');
+        $('wipeMsg').textContent = '';
+        return;
+      }
+      wipeAsked = false;
+      $('wipe').textContent = t('wipe_data');
+      try {
+        const report = await invoke('wipe_all_data', { confirmed: true });
+        $('wipeMsg').textContent = report.all_ok
+          ? t('wipe_done')
+          : report.remaining.join('\n');
+        $('wipeSteps').textContent = report.steps
+          .map((s) => `${s.ok ? 'ok  ' : 'FAIL'} ${s.step} ${s.detail}`.trim())
+          .join('\n');
+        await refresh();
+      } catch (e) { showError(e); }
+    };
+
     // act() re-enables its button as soon as the handler resolves. That is wrong
     // here, because a prompt is still on screen when the handler returns, so the
     // permission row owns its own enabled state.
