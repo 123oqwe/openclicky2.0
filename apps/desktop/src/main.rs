@@ -899,6 +899,58 @@ fn selftest(_state: TauriState<'_, AppState>) -> Result<serde_json::Value, Strin
 
 /// The recovery path when the system keychain refuses the write. Explicit,
 /// because it puts the key on disk.
+/// The wipe asks twice, and the second answer is a different value on purpose.
+/// A checkbox the frontend remembers is a single decision; two calls are two.
+fn wipe_guard(confirmed: bool) -> Result<(), String> {
+    if confirmed {
+        Ok(())
+    } else {
+        Err("deleting everything needs the confirmation step".into())
+    }
+}
+
+fn wipe_report_view(report: &openclicky_core::deletion::Report) -> serde_json::Value {
+    let steps: Vec<serde_json::Value> = report
+        .steps
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "step": s.step,
+                "ok": s.ok,
+                "detail": s.detail,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "all_ok": report.all_ok(),
+        "steps": steps,
+        "remaining": report.remaining,
+        "out_of_scope": report.out_of_scope,
+    })
+}
+
+/// Delete every local artifact, from the app rather than only the CLI (#48).
+///
+/// The report is returned instead of printed: the point of this operation is that
+/// the person can see which step failed and what survived, and a silent success
+/// would be a claim rather than evidence.
+#[tauri::command]
+fn wipe_all_data(
+    state: TauriState<'_, AppState>,
+    confirmed: bool,
+) -> Result<serde_json::Value, String> {
+    wipe_guard(confirmed)?;
+    let paths = openclicky_core::deletion::DeletionPaths {
+        memory_dir: state.paths.memory_dir(),
+        workspace_dir: state.paths.workspace_dir(),
+        log_dir: state.paths.data_dir.join("logs"),
+        db_file: state.paths.db_file(),
+        marker_file: state.paths.data_dir.join("delete-in-progress.json"),
+    };
+    let report = openclicky_core::deletion::execute(&paths, &state.store, state.secrets.as_ref());
+    Ok(wipe_report_view(&report))
+}
+
 #[tauri::command]
 fn allow_file_store(state: TauriState<'_, AppState>) -> Result<(), String> {
     state
@@ -1288,6 +1340,7 @@ fn main() {
             permissions,
             request_permission,
             allow_file_store,
+            wipe_all_data,
             create_task,
             approve_task,
             ui_strings,
@@ -2092,5 +2145,49 @@ mod data_root_tests {
         // everything to the current directory.
         assert_eq!(data_root(Some("")), None);
         assert_eq!(data_root(Some("   ")), None);
+    }
+}
+
+/// The wipe is the one command that cannot be undone, so it takes two decisions:
+/// the button, then the confirmation. A single boolean keeps the refusal in one
+/// place instead of relying on the frontend to ask twice (#48).
+#[cfg(test)]
+mod wipe_tests {
+    use super::*;
+
+    #[test]
+    fn a_wipe_without_a_second_decision_is_refused() {
+        assert!(wipe_guard(false).is_err(), "one click must not wipe");
+        assert!(wipe_guard(true).is_ok());
+    }
+
+    #[test]
+    fn the_report_the_app_shows_names_what_survived() {
+        let report = openclicky_core::deletion::Report {
+            steps: vec![
+                openclicky_core::deletion::StepResult {
+                    step: "1/8 sqlite rows and handle",
+                    ok: true,
+                    detail: String::new(),
+                },
+                openclicky_core::deletion::StepResult {
+                    step: "3/8 workspace and task artifacts",
+                    ok: false,
+                    detail: "busy".into(),
+                },
+            ],
+            out_of_scope: vec!["系统级备份"],
+            remaining: vec!["/tmp/workspace".into()],
+        };
+
+        let view = wipe_report_view(&report);
+        assert_eq!(view["all_ok"], serde_json::json!(false));
+        assert_eq!(view["remaining"], serde_json::json!(["/tmp/workspace"]));
+        assert_eq!(view["steps"].as_array().map(|a| a.len()), Some(2));
+        assert_eq!(view["steps"][1]["ok"], serde_json::json!(false));
+        assert_eq!(
+            view["steps"][1]["step"],
+            serde_json::json!("3/8 workspace and task artifacts")
+        );
     }
 }

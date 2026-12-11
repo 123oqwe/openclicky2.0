@@ -20,6 +20,10 @@ pub const KEYS: &[&str] = &[
     "permissions_three",
     "permissions_hint",
     "recheck",
+    "wipe_data",
+    "wipe_confirm",
+    "wipe_hint",
+    "wipe_done",
     "send",
     "stop",
     "answer",
@@ -102,6 +106,14 @@ pub fn label(key: &str, lang: Lang) -> &'static str {
         ("permissions_hint", Lang::En) => {
             "Click the one that is missing; coming back here refreshes it."
         }
+        ("wipe_data", Lang::Zh) => "删除全部本机数据",
+        ("wipe_data", Lang::En) => "Delete all local data",
+        ("wipe_confirm", Lang::Zh) => "再点一次确认删除",
+        ("wipe_confirm", Lang::En) => "Click again to confirm",
+        ("wipe_hint", Lang::Zh) => "会删掉任务、工作区、日志、本地库和钥匙串里的 key。系统备份不在范围内。",
+        ("wipe_hint", Lang::En) => "Removes tasks, workspace, logs, the local database and the keys in the keychain. System backups are out of scope.",
+        ("wipe_done", Lang::Zh) => "删除完成",
+        ("wipe_done", Lang::En) => "Deleted",
         ("recheck", Lang::Zh) => "重新检查",
         ("recheck", Lang::En) => "Check again",
         ("send", Lang::Zh) => "发送",

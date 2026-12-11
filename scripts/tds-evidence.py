@@ -207,6 +207,8 @@ ROWS = [
   "crates/core/src/error.rs::the_task_codes_are_a_closed_set", "14 处字面量改成 TaskCode，宏生成变体与清单"),
  ("TC-VOICE-003", "选一个没有转写端点的 provider 时，语音在开口之前就被拒绝并说明原因", "TC-VOICE-003", "已实现",
   "crates/core/src/providers/mod.rs::an_anthropic_key_cannot_transcribe", "stt_supported 是规则本身；CLI 在取 key 之前就问它"),
+ ("TC-DEL-002", "桌面端可以触发删除，且需要第二次确认；报告逐行给出每步结果和残留", "TC-DEL-002", "已实现",
+  "apps/desktop/src/main.rs::the_report_the_app_shows_names_what_survived", "wipe_all_data IPC + wipe_guard；两个决定，工具面已生成"),
  ("TC-DEL-001", "删除是一个可续跑的操作：未完成的步骤会被记下，报告列出还剩什么", "TC-DEL-001", "已实现",
   "crates/core/src/deletion.rs::the_second_run_finishes_the_job_and_clears_the_marker", "标记文件 + Report.remaining；第二次运行重跑全部步骤（跳过不安全），完成后删标记"),
  ("TC-CONFIG-001", "配置问题带字段名，且两种语言都能读", "TC-CONFIG-001", "已实现",
@@ -232,7 +234,10 @@ ROWS = [
 
 def tests_on_branch(branch):
     names = {}
-    out = subprocess.run(["git", "ls-tree", "-r", "--name-only", branch, "crates"],
+    # `apps` too: the desktop shell holds real cases (the wipe report, the config
+    # banner) and a matrix that cannot cite them sends the evidence somewhere it
+    # does not live.
+    out = subprocess.run(["git", "ls-tree", "-r", "--name-only", branch, "crates", "apps"],
                          cwd=ROOT, capture_output=True,
                          encoding="utf-8", errors="replace").stdout.split()
     for path in out:
