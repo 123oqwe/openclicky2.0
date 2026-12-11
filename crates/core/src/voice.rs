@@ -185,7 +185,10 @@ impl VoiceEngine {
     /// The gate is opened here and closed before the result is handled, and the
     /// permission refusal leaves the engine idle rather than thinking: a key press
     /// that ends in "no capture permission" has not started a turn.
-    pub(crate) fn capture_for_hotkey(&self, started: u64) -> Result<(Vec<crate::ports::DisplayShot>, u64)> {
+    pub(crate) fn capture_for_hotkey(
+        &self,
+        started: u64,
+    ) -> Result<(Vec<crate::ports::DisplayShot>, u64)> {
         // Capture is authorised here and nowhere else (TR-02).
         if !self.deps.permissions.screen_recording() {
             self.set_state(State::Idle);
