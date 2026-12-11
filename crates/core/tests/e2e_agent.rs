@@ -75,6 +75,8 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
         http: ScriptedHttp::new(vec![]),
         commands: FakeCommands::new(),
         permissions: probe.clone(),
+        screen: FakeScreen::new(),
+        capture_gate: Arc::new(openclicky_core::privacy::CaptureGate::default()),
         workspace,
         // The test workspace is not the app's config; the protected-path tests pass
         // their own list to prove the guard, these do not need one.
@@ -598,6 +600,30 @@ fn approval_lets_the_action_run_once() {
     assert!(
         c.store.pending_approvals().unwrap().is_empty(),
         "the granted call is no longer pending"
+    );
+}
+
+#[test]
+fn a_task_looks_at_the_screen_once() {
+    // A job handed over gets the picture the person had in front of them. Later steps
+    // work from the facts block: their own actions change the screen, and a screenshot
+    // per step is a screenshot of the agent's own work (#73).
+    let c = script(vec![
+        tool_call("fs_list", json!({"path":"."})),
+        tool_call("finish", json!({"result":"done"})),
+    ]);
+    let task = c.runner.create("看看这个窗口").unwrap();
+    c.runner.step(&task.id).unwrap();
+    c.runner.step(&task.id).unwrap();
+    let sent = c.chat.requests.lock().unwrap();
+    assert_eq!(sent.len(), 2, "two steps, two requests");
+    assert!(
+        !sent[0].images.is_empty(),
+        "the first look has the screen the person handed over"
+    );
+    assert!(
+        sent[1].images.is_empty(),
+        "the second step works from facts, not from a fresh picture"
     );
 }
 

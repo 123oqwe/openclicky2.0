@@ -976,6 +976,8 @@ fn runner_for(app: &App, workspace: std::path::PathBuf) -> anyhow::Result<TaskRu
         http: app.http.clone(),
         commands: Arc::new(SystemCommands),
         permissions: Arc::new(permissions::SystemProbe),
+        screen: Arc::new(XcapScreen::new()),
+        capture_gate: Arc::new(openclicky_core::privacy::CaptureGate::default()),
         workspace,
         protected: vec![
             app.paths.config_file(),
