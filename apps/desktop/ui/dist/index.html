@@ -61,15 +61,15 @@
         </span>
       </div>
       <ul id="issueItems"></ul>
-      <div class="fix">改好 <code id="configPath">config.toml</code> 后点上面的按钮。</div>
+      <div class="fix"><code id="configPath">config.toml</code> <span data-i18n="config_fix_hint">改好之后点上面的按钮。</span></div>
     </div>
 
     <!-- 首跑向导：没有 key、没有模型、或系统权限缺失时出现 -->
     <div id="onboard" class="card" hidden>
       <h2 style="margin-top:0" data-i18n="start_here">三步开始</h2>
-      <div class="muted">1. 粘贴你自己的 API key（放在系统钥匙串里；钥匙串不可用时才会退到本机的 secrets.enc，那是一层混淆，不是加密）</div>
+      <div class="muted" data-i18n="paste_key">粘贴你自己的 API key（放在系统钥匙串里；钥匙串不可用时才会退到本机的 secrets.enc，那是一层混淆，不是加密）</div>
       <div class="row"><input id="key" type="password" placeholder="sk-…" autocomplete="off" /></div>
-      <div class="row"><input id="baseUrl" type="text" placeholder="服务地址，留空用官方地址" autocomplete="off" /></div>
+      <div class="row"><input id="baseUrl" type="text" placeholder="服务地址，留空用官方地址" data-i18n-placeholder="base_url_placeholder" autocomplete="off" /></div>
       <div class="row"><span class="muted" id="targetNow"></span></div>
       <div class="row">
         <button id="fetch" data-i18n="fetch_models">拉取模型</button>
@@ -79,7 +79,7 @@
       <div class="row"><button id="save" disabled data-i18n="save_and_start">保存并开始</button></div>
 
       <div id="permStep" hidden>
-        <h2>3. 打开这三项系统权限</h2>
+        <h2 data-i18n="permissions_three">3. 打开这三项系统权限</h2>
         <div class="muted" data-i18n="permissions_hint">缺哪项就点哪项；改完回到这里会自动刷新。</div>
         <div id="perms"></div>
         <div id="permGuide" class="muted"></div>
@@ -97,7 +97,7 @@
 
     <div id="chat">
       <div class="row">
-        <input id="q" placeholder="问点什么，或按住 Ctrl+Alt+Space 说话" />
+        <input id="q" placeholder="问点什么，或按住 Ctrl+Alt+Space 说话" data-i18n-placeholder="ask_placeholder" />
         <button id="send" data-i18n="send">发送</button>
         <button id="stop" title="停止" data-i18n="stop">停止</button>
       </div>
@@ -119,7 +119,7 @@
     <h1 data-i18n="tasks">任务</h1>
     <div class="muted" data-i18n="placeholder">说一件事，或在这里写下来；需要你同意时会出现按钮</div>
     <div class="row">
-      <input id="goal" placeholder="例如：把桌面上的三张截图整理成一个清单" />
+      <input id="goal" placeholder="例如：把桌面上的三张截图整理成一个清单" data-i18n-placeholder="goal_placeholder" />
       <button id="create" data-i18n="dispatch">交办</button>
     </div>
     <div id="tasks"></div>

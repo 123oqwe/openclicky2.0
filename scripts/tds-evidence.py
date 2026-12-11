@@ -211,6 +211,8 @@ ROWS = [
   "apps/desktop/src/main.rs::the_report_the_app_shows_names_what_survived", "命令与报告视图有测试；IPC 调用与两击流程没有，需要真机窗口"),
  ("TC-DEL-001", "删除是一个可续跑的操作：未完成的步骤会被记下，报告列出还剩什么", "TC-DEL-001", "已实现",
   "crates/core/src/deletion.rs::the_second_run_finishes_the_job_and_clears_the_marker", "标记文件 + Report.remaining；第二次运行重跑全部步骤（跳过不安全），完成后删标记"),
+ ("TC-UI-001", "界面上每一句用户可见的中文都有 i18n key，英文窗口里不会漏出中文", "TC-UI-001", "已实现",
+  "crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ", "7 处裸中文接上 key；scripts/check-ui-strings.py 守住新增"),
  ("TC-CONFIG-001", "配置问题带字段名，且两种语言都能读", "TC-CONFIG-001", "已实现",
   "crates/core/tests/config.rs::a_config_issue_names_its_field_in_both_languages", "validate() 换成 issues()：ConfigIssue{field, Reason}；横幅文案随语言"),
  ("TC-STATE-001", "只有表里列出的转换合法，未列出的自环不再被静默接受", "TC-STATE-001", "已实现",

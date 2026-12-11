@@ -9,6 +9,11 @@ use crate::error::Lang;
 /// Every label, in the order the window uses them. `key` is what the HTML carries.
 pub const KEYS: &[&str] = &[
     "settings",
+    "config_fix_hint",
+    "base_url_placeholder",
+    "ask_placeholder",
+    "goal_placeholder",
+    "listening",
     "config_broken",
     "open_accessibility",
     "reload_config",
@@ -82,6 +87,16 @@ pub const KEYS: &[&str] = &[
 
 pub fn label(key: &str, lang: Lang) -> &'static str {
     match (key, lang) {
+        ("config_fix_hint", Lang::Zh) => "改好之后点上面的按钮。",
+        ("config_fix_hint", Lang::En) => "then press the button above.",
+        ("base_url_placeholder", Lang::Zh) => "服务地址，留空用官方地址",
+        ("base_url_placeholder", Lang::En) => "Service address; leave blank for the official one",
+        ("ask_placeholder", Lang::Zh) => "问点什么，或按住 Ctrl+Alt+Space 说话",
+        ("ask_placeholder", Lang::En) => "Ask something, or hold Ctrl+Alt+Space and speak",
+        ("goal_placeholder", Lang::Zh) => "例如：把桌面上的三张截图整理成一个清单",
+        ("goal_placeholder", Lang::En) => "For example: turn the three screenshots on my desktop into a checklist",
+        ("listening", Lang::Zh) => "正在听…",
+        ("listening", Lang::En) => "Listening…",
         ("settings", Lang::Zh) => "设置",
         ("settings", Lang::En) => "Settings",
         ("config_broken", Lang::Zh) => "配置有问题",
