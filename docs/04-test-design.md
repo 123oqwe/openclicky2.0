@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 98 条：已实现 87、部分 10、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 99 条：已实现 88、部分 10、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -128,6 +128,7 @@
 | TC-AUDIO-004 | 取消也要让正在朗读的答案停下来，而不只是停掉请求 | TC-AUDIO-004 | **已实现** | `crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking` | 退出前先叫停，app.exit 不跑析构；stop_live/begin_request 都走这里 |
 | TC-ERROR-001 | 任务错误码是封闭集合，写错或重复都编译或测试失败 | TC-ERROR-001 | **已实现** | `crates/core/src/error.rs::the_task_codes_are_a_closed_set` | 14 处字面量改成 TaskCode，宏生成变体与清单 |
 | TC-VOICE-003 | 选一个没有转写端点的 provider 时，语音在开口之前就被拒绝并说明原因 | TC-VOICE-003 | **已实现** | `crates/core/src/providers/mod.rs::an_anthropic_key_cannot_transcribe` | stt_supported 是规则本身；CLI 在取 key 之前就问它 |
+| TC-DEL-002 | 桌面端可以触发删除，且需要第二次确认；报告逐行给出每步结果和残留 | TC-DEL-002 | **已实现** | `apps/desktop/src/main.rs::the_report_the_app_shows_names_what_survived` | wipe_all_data IPC + wipe_guard；两个决定，工具面已生成 |
 | TC-DEL-001 | 删除是一个可续跑的操作：未完成的步骤会被记下，报告列出还剩什么 | TC-DEL-001 | **已实现** | `crates/core/src/deletion.rs::the_second_run_finishes_the_job_and_clears_the_marker` | 标记文件 + Report.remaining；第二次运行重跑全部步骤（跳过不安全），完成后删标记 |
 | TC-CONFIG-001 | 配置问题带字段名，且两种语言都能读 | TC-CONFIG-001 | **已实现** | `crates/core/tests/config.rs::a_config_issue_names_its_field_in_both_languages` | validate() 换成 issues()：ConfigIssue{field, Reason}；横幅文案随语言 |
 | TC-STATE-001 | 只有表里列出的转换合法，未列出的自环不再被静默接受 | TC-STATE-001 | **已实现** | `crates/core/src/agent/mod.rs::a_self_loop_is_only_legal_where_it_is_listed` | 删掉 (a,b) if a==b 兜底；Running→Running 是表里唯一自环 |
