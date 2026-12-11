@@ -180,7 +180,44 @@ impl VoiceEngine {
         Ok(id)
     }
 
-    /// Whether this press is allowed to become a turn.
+    // The region the person drew, in picture pixels, with the display it belongs to.
+    //
+    // It lives outside the handler because it is coordinate arithmetic between three
+    // spaces — the trail's global logical points, the display's logical origin, and the
+    // picture the model was given — and the shape of that mistake is a pointer on the
+    // wrong place, which is the hardest kind to notice from the outside.
+    fn drawing_region_for(
+        trail: Option<&crate::geom::Trail>,
+        displays: &[crate::ports::DisplayInfo],
+        cursor_display: usize,
+    ) -> Option<(usize, crate::geom::Rect)> {
+        let bbox = trail.filter(|t| t.is_meaningful()).and_then(|t| t.bbox())?;
+        let d = displays.get(cursor_display.min(displays.len().saturating_sub(1)))?;
+        let tl = crate::annotations::to_picture(
+            d,
+            crate::geom::Point {
+                x: bbox.x,
+                y: bbox.y,
+            },
+        );
+        let br = crate::annotations::to_picture(
+            d,
+            crate::geom::Point {
+                x: bbox.x + bbox.w,
+                y: bbox.y + bbox.h,
+            },
+        );
+        Some((
+            d.index,
+            crate::geom::Rect {
+                x: tl.x.min(br.x),
+                y: tl.y.min(br.y),
+                w: (br.x - tl.x).abs(),
+                h: (br.y - tl.y).abs(),
+            },
+        ))
+    }
+
     ///
     /// Two refusals, and the order between them is the point: a press too short to
     /// hold speech is not worth charging for, so the length is checked before the
@@ -302,34 +339,7 @@ impl VoiceEngine {
             .map(|l| l.to_string())
             .collect();
 
-        let drawing_region = trail
-            .as_ref()
-            .filter(|t| t.is_meaningful())
-            .and_then(|t| t.bbox())
-            .map(|bbox| {
-                let d = &displays[cursor_display.min(displays.len().saturating_sub(1))];
-                let tl = crate::annotations::to_picture(
-                    d,
-                    crate::geom::Point {
-                        x: bbox.x,
-                        y: bbox.y,
-                    },
-                );
-                let br = crate::annotations::to_picture(
-                    d,
-                    crate::geom::Point {
-                        x: bbox.x + bbox.w,
-                        y: bbox.y + bbox.h,
-                    },
-                );
-                let r = crate::geom::Rect {
-                    x: tl.x.min(br.x),
-                    y: tl.y.min(br.y),
-                    w: (br.x - tl.x).abs(),
-                    h: (br.y - tl.y).abs(),
-                };
-                (d.index, r)
-            });
+        let drawing_region = Self::drawing_region_for(trail.as_ref(), &displays, cursor_display);
 
         let ctx = PromptContext {
             app_name: target.as_ref().map(|t| t.app.as_str()),
@@ -931,5 +941,77 @@ impl VoiceEngine {
                 ..Default::default()
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod drawing_region_tests {
+    use super::VoiceEngine;
+    use crate::geom::{Point, Trail};
+    use crate::ports::DisplayInfo;
+
+    fn display(index: usize, width: f64, scale: f64, cursor: bool) -> DisplayInfo {
+        DisplayInfo {
+            index,
+            id: index as u32,
+            name: format!("screen{index}"),
+            origin_x: 0.0,
+            origin_y: 0.0,
+            width,
+            height: 800.0,
+            scale,
+            is_primary: index == 0,
+            is_cursor_display: cursor,
+        }
+    }
+
+    fn trail(from: (f64, f64), to: (f64, f64)) -> Trail {
+        Trail {
+            // Three points, because a gesture needs a few before it means anything.
+            points: vec![
+                Point {
+                    x: from.0,
+                    y: from.1,
+                },
+                Point { x: to.0, y: to.1 },
+                Point { x: to.0, y: from.1 },
+            ],
+        }
+    }
+
+    #[test]
+    fn the_region_is_measured_on_the_display_the_cursor_is_on() {
+        // Two displays, the second is the cursor's. The trail is in global logical
+        // points, so the region has to be mapped through that display's scale and
+        // picture shrink — using the first display would put the circle somewhere the
+        // person never drew (#88 was that mistake in the overlay).
+        let displays = vec![
+            display(0, 1440.0, 1.0, false),
+            display(1, 1920.0, 2.0, true),
+        ];
+        let region = VoiceEngine::drawing_region_for(
+            Some(&trail((100.0, 100.0), (300.0, 300.0))),
+            &displays,
+            1,
+        )
+        .expect("a meaningful trail has a region");
+        assert_eq!(region.0, 1, "the cursor's display");
+        let scale = displays[1].to_picture(300.0, 300.0);
+        assert!(
+            (region.1.w - (scale.0 - displays[1].to_picture(100.0, 100.0).0).abs()).abs() < 1e-6,
+            "the width is in picture pixels"
+        );
+    }
+
+    #[test]
+    fn a_trail_too_small_to_mean_anything_has_no_region() {
+        let displays = vec![display(0, 1440.0, 2.0, true)];
+        assert!(VoiceEngine::drawing_region_for(
+            Some(&trail((10.0, 10.0), (11.0, 11.0))),
+            &displays,
+            0
+        )
+        .is_none());
+        assert!(VoiceEngine::drawing_region_for(None, &displays, 0).is_none());
     }
 }
