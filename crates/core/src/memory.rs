@@ -141,9 +141,17 @@ impl Memory {
         Ok(())
     }
 
+    /// Empty the buffer in memory and on disk.
+    ///
+    /// The directory is recreated if it is gone, because the caller that needs this
+    /// most is the one that just deleted it: a wipe removes the memory directory and
+    /// the shell keeps the same `Memory`. Without this, the next `remember` updated
+    /// the buffer and then failed to persist, so the card showed a line the prompt
+    /// could never load again (#42).
     pub fn clear(&self) -> Result<()> {
         self.profile.lock().unwrap().clear();
         self.projects.lock().unwrap().clear();
+        std::fs::create_dir_all(&self.root).map_err(|e| Error::Io(e.to_string()))?;
         self.persist_profile()?;
         self.persist_projects()
     }
@@ -174,6 +182,26 @@ fn read_lines(path: &Path) -> Vec<String> {
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect()
+}
+
+/// The shell deletes the memory directory as part of a wipe and keeps this
+/// object. Emptying it has to leave a store that still works.
+#[test]
+fn clearing_recreates_a_deleted_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("memory");
+    let m = Memory::load(&root).unwrap();
+    m.add_preference("说话短一点").unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+
+    m.clear().unwrap();
+    assert_eq!(m.profile_text(), "");
+    m.add_preference("再来一次").unwrap();
+    assert_eq!(
+        Memory::load(&root).unwrap().profile_text(),
+        "再来一次",
+        "a remember after a wipe has to reach the disk"
+    );
 }
 
 #[cfg(test)]

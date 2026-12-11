@@ -211,6 +211,8 @@ ROWS = [
   "apps/desktop/src/main.rs::the_report_the_app_shows_names_what_survived", "命令与报告视图有测试；IPC 调用与两击流程没有，需要真机窗口"),
  ("TC-DEL-001", "删除是一个可续跑的操作：未完成的步骤会被记下，报告列出还剩什么", "TC-DEL-001", "已实现",
   "crates/core/src/deletion.rs::the_second_run_finishes_the_job_and_clears_the_marker", "标记文件 + Report.remaining；第二次运行重跑全部步骤（跳过不安全），完成后删标记"),
+ ("TC-MEM-005", "桌面端可以记住和忘掉，显示的就是提示词读到的同一段文字", "TC-MEM-005", "部分",
+  "apps/desktop/src/main.rs::the_report_shows_the_text_the_prompt_gets", "memory_view 与空行守卫有测试；三个 IPC 的调用与窗口流程没有，需要真机窗口"),
  ("TC-HEALTH-001", "自检固定四条（屏幕录制/辅助功能/麦克风/模型），缺哪条就说清怎么修，CLI 与桌面同一份规则", "TC-HEALTH-001", "已实现",
   "crates/core/src/health.rs::every_check_appears_once_in_a_fixed_order", "core::health::report 由两端共用；apps/desktop 的 health IPC 只负责取事实"),
  ("TC-I18N-003", "界面上每一句用户可见的中文都有 i18n key，英文窗口里不会漏出中文", "TC-I18N-003", "已实现",

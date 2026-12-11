@@ -86,6 +86,20 @@
         <div class="row"><button id="recheckPerm" data-i18n="recheck">重新检查</button></div>
       </div>
 
+      <div id="memoryStep">
+        <h2 data-i18n="memory">它记住的事</h2>
+        <div class="muted" data-i18n="memory_hint">这里写的会进每一轮的提示词。写一句就记一句，重复的不会记两次。</div>
+        <div class="row">
+          <input id="rememberText" placeholder="说短一点" data-i18n-placeholder="remember_placeholder" />
+          <button id="remember" data-i18n="remember">记住</button>
+        </div>
+        <div class="row">
+          <input id="forgetText" placeholder="关键词" data-i18n-placeholder="forget_placeholder" />
+          <button id="forget" data-i18n="forget">忘掉</button>
+        </div>
+        <div id="memoryLines" class="muted" style="white-space:pre-wrap"></div>
+      </div>
+
       <div id="healthStep">
         <h2 data-i18n="self_check">运行自检</h2>
         <div class="muted" data-i18n="self_check_hint">四项：屏幕录制、辅助功能、麦克风、模型。缺哪项这里会写清楚。</div>

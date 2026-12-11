@@ -22,3 +22,6 @@ chrono.workspace = true
 # binding surface this crate does not otherwise touch.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+
+[dev-dependencies]
+tempfile.workspace = true
