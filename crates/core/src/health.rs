@@ -39,23 +39,63 @@ impl Check {
     }
 }
 
-/// What the boundary knows. Three permissions, and the result of one small request.
+/// What the boundary knows: two booleans, the microphone's own state, and what one
+/// small request said.
+///
+/// The microphone is not a boolean. "Not asked yet" is fixed by holding the key,
+/// "denied" is fixed in system settings, and merging them told people to open a
+/// setting for a prompt they had never seen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MicState {
+    Granted,
+    #[default]
+    NotAsked,
+    Denied,
+}
+
+/// What the provider said about the configured model.
+///
+/// `NotChecked` exists because the CLI's `doctor` does not go online unless asked,
+/// and a line that reports "works" without asking is a claim. It also keeps the line
+/// honest about what was measured: listing is not chatting.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Listing {
+    #[default]
+    NotChecked,
+    Accepted,
+    Refused(String),
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Probe {
     pub screen_recording: bool,
     pub accessibility: bool,
-    pub microphone: bool,
+    pub mic: MicState,
     pub has_key: bool,
     pub model: String,
-    /// `None` means the request worked. `Some` is why it did not.
-    pub model_error: Option<String>,
+    pub listing: Listing,
+}
+
+/// Three answers, not two. A check that was not run is not a pass, and calling it
+/// one is how "all green" ends up meaning less than it looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Ok,
+    Fail,
+    NotChecked,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HealthLine {
     pub check: Check,
-    pub ok: bool,
+    pub verdict: Verdict,
     pub detail: Reason,
+}
+
+impl HealthLine {
+    pub fn ok(&self) -> bool {
+        self.verdict == Verdict::Ok
+    }
 }
 
 impl HealthLine {
@@ -70,81 +110,101 @@ impl HealthLine {
 
 /// One line per check, always four, in `Check::ALL` order.
 pub fn report(probe: &Probe) -> Vec<HealthLine> {
+    let line = |check, verdict, detail| HealthLine {
+        check,
+        verdict,
+        detail,
+    };
     Check::ALL
         .into_iter()
         .map(|check| match check {
-            Check::ScreenRecording if probe.screen_recording => HealthLine {
+            Check::ScreenRecording if probe.screen_recording => line(
                 check,
-                ok: true,
-                detail: Reason::new("已允许", "granted"),
-            },
-            Check::ScreenRecording => HealthLine {
+                Verdict::Ok,
+                Reason::new("已允许", "granted"),
+            ),
+            Check::ScreenRecording => line(
                 check,
-                ok: false,
-                detail: Reason::new(
+                Verdict::Fail,
+                Reason::new(
                     "没有权限。在系统设置里打开屏幕录制，然后重启应用",
                     "not granted. Turn on Screen Recording in system settings, then restart the app",
                 ),
-            },
-            Check::Accessibility if probe.accessibility => HealthLine {
+            ),
+            Check::Accessibility if probe.accessibility => {
+                line(check, Verdict::Ok, Reason::new("已允许", "granted"))
+            }
+            Check::Accessibility => line(
                 check,
-                ok: true,
-                detail: Reason::new("已允许", "granted"),
-            },
-            Check::Accessibility => HealthLine {
-                check,
-                ok: false,
-                detail: Reason::new(
+                Verdict::Fail,
+                Reason::new(
                     "没有权限。听写和工具都靠它，在系统设置里打开辅助功能",
                     "not granted. Dictation and the tools need it; turn on Accessibility in system settings",
                 ),
-            },
-            Check::Microphone if probe.microphone => HealthLine {
-                check,
-                ok: true,
-                detail: Reason::new("已允许", "granted"),
-            },
-            Check::Microphone => HealthLine {
-                check,
-                ok: false,
-                detail: Reason::new(
-                    "没有权限，或者没有输入设备。按住说话会没有声音",
-                    "not granted, or no input device. Holding the key produces silence",
+            ),
+            Check::Microphone => match probe.mic {
+                MicState::Granted => line(
+                    check,
+                    Verdict::Ok,
+                    Reason::new("已允许", "granted"),
+                ),
+                MicState::NotAsked => line(
+                    check,
+                    Verdict::Fail,
+                    Reason::new(
+                        "还没问过。按住说话一次，系统会弹窗；没弹就是被前面拒过",
+                        "not asked yet. Hold the key once and the system asks; no prompt means it was refused earlier",
+                    ),
+                ),
+                MicState::Denied => line(
+                    check,
+                    Verdict::Fail,
+                    Reason::new(
+                        "被拒绝了。在系统设置里打开麦克风，然后重启应用",
+                        "denied. Turn on the microphone in system settings, then restart the app",
+                    ),
                 ),
             },
-            Check::Model if !probe.has_key => HealthLine {
+            Check::Model if !probe.has_key => line(
                 check,
-                ok: false,
-                detail: Reason::new(
-                    "还没有存 API key",
-                    "no API key is stored",
-                ),
-            },
-            Check::Model if probe.model.trim().is_empty() => HealthLine {
+                Verdict::Fail,
+                Reason::new("还没有存 API key", "no API key is stored"),
+            ),
+            Check::Model if probe.model.trim().is_empty() => line(
                 check,
-                ok: false,
-                detail: Reason::new(
+                Verdict::Fail,
+                Reason::new(
                     "有 key，但还没选模型",
                     "the key is there, but no model is chosen",
                 ),
-            },
-            Check::Model => match &probe.model_error {
-                None => HealthLine {
+            ),
+            Check::Model => match &probe.listing {
+                Listing::NotChecked => line(
                     check,
-                    ok: true,
-                    detail: Reason::arg("{} 能正常回答", "{} answers", probe.model.trim()),
-                },
-                Some(why) => HealthLine {
+                    Verdict::NotChecked,
+                    Reason::new(
+                        "没检查（没开 online）",
+                        "not checked (it was not run online)",
+                    ),
+                ),
+                Listing::Accepted => line(
                     check,
-                    ok: false,
-                    // Model and reason are two facts, so they are two placeholders
-                    // rather than one string glued together.
-                    detail: Reason::args(
-                        "{} 的请求被拒绝：{}",
-                        "{} refused the request: {}",
+                    Verdict::Ok,
+                    Reason::arg(
+                        "{} 在这个 provider 的列表里",
+                        "{} is in this provider's list",
+                        probe.model.trim(),
+                    ),
+                ),
+                Listing::Refused(why) => line(
+                    check,
+                    Verdict::Fail,
+                    Reason::args(
+                        "{} 被这个 provider 拒绝了：{}",
+                        "{} was refused by this provider: {}",
                         &[&probe.model.trim(), why],
                     ),
-                },
+                ),
             },
         })
         .collect()
@@ -158,10 +218,10 @@ mod tests {
         Probe {
             screen_recording: true,
             accessibility: true,
-            microphone: true,
+            mic: MicState::Granted,
             has_key: true,
             model: "gpt-5".into(),
-            model_error: None,
+            listing: Listing::Accepted,
         }
     }
 
@@ -179,7 +239,7 @@ mod tests {
     #[test]
     fn a_healthy_setup_says_so_in_both_languages() {
         let lines = report(&healthy());
-        assert!(lines.iter().all(|l| l.ok), "{lines:?}");
+        assert!(lines.iter().all(HealthLine::ok), "{lines:?}");
         for line in &lines {
             let english = line.text_in(Lang::En);
             assert!(
@@ -208,7 +268,7 @@ mod tests {
             .iter()
             .find(|l| l.check == Check::ScreenRecording)
             .unwrap();
-        assert!(!line.ok);
+        assert!(!line.ok());
         assert!(
             line.text_in(Lang::En).contains("Screen Recording"),
             "{}",
@@ -216,32 +276,83 @@ mod tests {
         );
     }
 
+    /// "Not checked" is its own answer. Reporting a pass without asking is how a
+    /// green report stops meaning anything.
     #[test]
-    fn a_model_failure_carries_the_reason() {
+    fn an_unchecked_model_is_not_a_pass() {
         let lines = report(&Probe {
-            model_error: Some("401".into()),
+            listing: Listing::NotChecked,
             ..healthy()
         });
         let line = lines.iter().find(|l| l.check == Check::Model).unwrap();
-        assert!(!line.ok);
+        assert_eq!(line.verdict, Verdict::NotChecked);
+        assert!(!line.ok());
+        assert!(
+            line.text_in(Lang::En).contains("not checked"),
+            "{}",
+            line.text_in(Lang::En)
+        );
+    }
+
+    /// Listing the model is what was measured, so the line says that. Saying "it
+    /// answers" was a claim one step beyond the evidence.
+    #[test]
+    fn a_listed_model_says_listed_not_answered() {
+        let lines = report(&healthy());
+        let line = lines.iter().find(|l| l.check == Check::Model).unwrap();
+        let english = line.text_in(Lang::En);
+        assert!(english.contains("in this provider's list"), "{english}");
+        assert!(!english.contains("answers"), "{english}");
+    }
+
+    #[test]
+    fn a_refused_model_carries_the_reason() {
+        let lines = report(&Probe {
+            listing: Listing::Refused("404".into()),
+            ..healthy()
+        });
+        let line = lines.iter().find(|l| l.check == Check::Model).unwrap();
+        assert!(!line.ok());
         let english = line.text_in(Lang::En);
         assert!(
-            english.contains("gpt-5") && english.contains("401"),
+            english.contains("gpt-5") && english.contains("404"),
             "{english}"
         );
     }
 
     #[test]
-    fn a_missing_key_is_not_the_same_as_a_failed_request() {
-        let no_key = report(&Probe {
+    fn a_missing_key_is_not_the_same_as_a_refused_request() {
+        let lines = report(&Probe {
             has_key: false,
             ..healthy()
         });
-        let line = no_key.iter().find(|l| l.check == Check::Model).unwrap();
+        let line = lines.iter().find(|l| l.check == Check::Model).unwrap();
         assert!(
             line.text_in(Lang::En).contains("API key"),
             "{}",
             line.text_in(Lang::En)
         );
+    }
+
+    /// "Not asked" and "denied" are different fixes, so they are different lines.
+    #[test]
+    fn the_microphone_states_do_not_share_a_sentence() {
+        let asked = report(&Probe {
+            mic: MicState::NotAsked,
+            ..healthy()
+        });
+        let denied = report(&Probe {
+            mic: MicState::Denied,
+            ..healthy()
+        });
+        let pick = |lines: &[HealthLine]| {
+            lines
+                .iter()
+                .find(|l| l.check == Check::Microphone)
+                .unwrap()
+                .text_in(Lang::En)
+        };
+        assert_ne!(pick(&asked), pick(&denied));
+        assert!(pick(&denied).contains("denied"), "{}", pick(&denied));
     }
 }

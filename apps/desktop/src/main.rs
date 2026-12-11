@@ -890,15 +890,16 @@ async fn health(state: TauriState<'_, AppState>) -> Result<serde_json::Value, St
         .clone();
     let model = config.provider.chat_model.clone();
     let probe = (key.clone(), model.clone(), state.http.clone(), config);
-    let model_error = tauri::async_runtime::spawn_blocking(move || {
+    let listing = tauri::async_runtime::spawn_blocking(move || {
         let (key, model, http, config) = probe;
         match key {
             Some(secret) if !model.trim().is_empty() => {
-                providers::check_save(&config, http, Some(&secret), &model)
-                    .err()
-                    .map(|e| e.user_message())
+                match providers::check_save(&config, http, Some(&secret), &model) {
+                    Ok(_) => openclicky_core::health::Listing::Accepted,
+                    Err(e) => openclicky_core::health::Listing::Refused(e.user_message()),
+                }
             }
-            _ => None,
+            _ => openclicky_core::health::Listing::NotChecked,
         }
     })
     .await
@@ -907,10 +908,20 @@ async fn health(state: TauriState<'_, AppState>) -> Result<serde_json::Value, St
     let report = openclicky_core::health::report(&openclicky_core::health::Probe {
         screen_recording: permissions.screen_recording,
         accessibility: permissions.accessibility,
-        microphone: permissions.microphone == platform_permissions::MicrophoneAccess::Granted,
+        mic: match permissions.microphone {
+            platform_permissions::MicrophoneAccess::Granted => {
+                openclicky_core::health::MicState::Granted
+            }
+            platform_permissions::MicrophoneAccess::NotDetermined => {
+                openclicky_core::health::MicState::NotAsked
+            }
+            platform_permissions::MicrophoneAccess::Denied => {
+                openclicky_core::health::MicState::Denied
+            }
+        },
         has_key: key.is_some(),
         model,
-        model_error,
+        listing,
     });
     Ok(health_view(&report))
 }
@@ -922,12 +933,17 @@ fn health_view(report: &[openclicky_core::health::HealthLine]) -> serde_json::Va
         .map(|line| {
             serde_json::json!({
                 "check": line.check.as_str(),
-                "ok": line.ok,
+                "ok": line.ok(),
+                "verdict": match line.verdict {
+                    openclicky_core::health::Verdict::Ok => "ok",
+                    openclicky_core::health::Verdict::NotChecked => "not_checked",
+                    openclicky_core::health::Verdict::Fail => "fail",
+                },
                 "text": line.text_in(lang),
             })
         })
         .collect();
-    serde_json::json!({ "ok": report.iter().all(|l| l.ok), "lines": lines })
+    serde_json::json!({ "ok": report.iter().all(|l| l.ok()), "lines": lines })
 }
 
 #[tauri::command]

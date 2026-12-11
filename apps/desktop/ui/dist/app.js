@@ -422,7 +422,7 @@ const T = window.__TAURI__;
       try {
         const report = await invoke('health');
         $('healthLines').textContent = report.lines
-          .map((l) => `${l.ok ? 'ok  ' : 'FAIL'} ${l.text}`)
+          .map((l) => `${l.verdict === 'ok' ? 'ok  ' : l.verdict === 'not_checked' ? 'skip' : 'FAIL'} ${l.text}`)
           .join('\n');
       } catch (e) { showError(e); }
     };
