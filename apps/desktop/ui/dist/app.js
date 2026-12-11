@@ -423,12 +423,13 @@ const T = window.__TAURI__;
       if (view.preferences) parts.push(view.preferences);
       if (view.projects) parts.push(view.projects);
       $('memoryLines').textContent = parts.join('\n');
-      if (view.over_budget) $('memoryLines').textContent += '\n(over budget, will be compacted)';
+      if (view.over_budget) $('memoryLines').textContent += '\n' + t('memory_over_budget');
     }
 
     async function refreshMemory() {
       try { renderMemory(await invoke('memory_report')); } catch (e) { showError(e); }
     }
+    refreshMemory();
 
     $('remember').onclick = async () => {
       const text = $('rememberText').value;

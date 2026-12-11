@@ -905,6 +905,9 @@ fn memory_report(state: TauriState<'_, AppState>) -> serde_json::Value {
 
 #[tauri::command]
 fn remember(state: TauriState<'_, AppState>, text: String) -> Result<serde_json::Value, String> {
+    if state.wiping.load(Ordering::SeqCst) {
+        return Err("正在删除本机数据，等它结束再记".into());
+    }
     let line = remember_guard(&text)?;
     state
         .memory
@@ -915,6 +918,9 @@ fn remember(state: TauriState<'_, AppState>, text: String) -> Result<serde_json:
 
 #[tauri::command]
 fn forget(state: TauriState<'_, AppState>, needle: String) -> Result<serde_json::Value, String> {
+    if state.wiping.load(Ordering::SeqCst) {
+        return Err("正在删除本机数据，等它结束再改".into());
+    }
     let needle = remember_guard(&needle)?;
     state.memory.forget(&needle).map_err(|e| e.user_message())?;
     Ok(memory_view(state.memory.as_ref()))
@@ -1139,6 +1145,14 @@ async fn wipe_all_data(
         report
             .remaining
             .push(format!("database: {}", e.user_message()));
+    }
+    // The shell kept the same buffer the prompt reads, and the wipe just deleted the
+    // directory under it. Without this the card showed lines the prompt could never
+    // load again, and the next remember failed to persist.
+    if let Err(e) = state.memory.clear() {
+        report
+            .remaining
+            .push(format!("memory: {}", e.user_message()));
     }
     Ok(wipe_report_view(&report))
 }
