@@ -61,6 +61,16 @@ impl Default for CpalAudio {
     }
 }
 
+/// Take the lock even when a previous holder panicked.
+///
+/// The guarded value is a sample buffer: no panic can leave it in a state worth
+/// aborting for. In the capture callbacks the choice is starker — they run on the
+/// real-time audio thread, and a panic there takes the stream with it, so a poisoned
+/// lock would turn one unrelated panic into a dead microphone.
+fn lock_or_recover<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl AudioSource for CpalAudio {
     fn start(&self) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
@@ -92,7 +102,7 @@ impl AudioSource for CpalAudio {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 stream_config,
                 move |data: &[f32], _| {
-                    let mut buf = write.lock().unwrap();
+                    let mut buf = lock_or_recover(&write);
                     if buf.len() / channels.max(1) as usize
                         >= openclicky_core::ports::max_recording_frames(rate)
                     {
@@ -106,7 +116,7 @@ impl AudioSource for CpalAudio {
             cpal::SampleFormat::I16 => device.build_input_stream(
                 stream_config,
                 move |data: &[i16], _| {
-                    let mut b = write.lock().unwrap();
+                    let mut b = lock_or_recover(&write);
                     if b.len() / channels.max(1) as usize
                         >= openclicky_core::ports::max_recording_frames(rate)
                     {
@@ -120,7 +130,7 @@ impl AudioSource for CpalAudio {
             cpal::SampleFormat::U16 => device.build_input_stream(
                 stream_config,
                 move |data: &[u16], _| {
-                    let mut b = write.lock().unwrap();
+                    let mut b = lock_or_recover(&write);
                     if b.len() / channels.max(1) as usize
                         >= openclicky_core::ports::max_recording_frames(rate)
                     {
@@ -190,4 +200,24 @@ fn resample(input: &[f32], from: u32, to: u32) -> Vec<i16> {
         out.push((v.clamp(-1.0, 1.0) * 32767.0) as i16);
     }
     out
+}
+
+#[cfg(test)]
+mod poison_tests {
+    use super::lock_or_recover;
+
+    #[test]
+    fn a_poisoned_buffer_is_still_readable() {
+        // The audio thread cannot afford to panic because some other thread did. The
+        // buffer holds samples, which a panic cannot corrupt into nonsense.
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(vec![0.5f32]));
+        let poisoner = buffer.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock().unwrap();
+            panic!("something else went wrong");
+        })
+        .join();
+        assert!(buffer.is_poisoned(), "the test needs a poisoned lock");
+        assert_eq!(lock_or_recover(&buffer)[0], 0.5);
+    }
 }
