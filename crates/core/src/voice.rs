@@ -180,6 +180,29 @@ impl VoiceEngine {
         Ok(id)
     }
 
+    /// Authorise the capture, take it, and report how long it took.
+    ///
+    /// The gate is opened here and closed before the result is handled, and the
+    /// permission refusal leaves the engine idle rather than thinking: a key press
+    /// that ends in "no capture permission" has not started a turn.
+    pub(crate) fn capture_for_hotkey(&self, started: u64) -> Result<(Vec<crate::ports::DisplayShot>, u64)> {
+        // Capture is authorised here and nowhere else (TR-02).
+        if !self.deps.permissions.screen_recording() {
+            self.set_state(State::Idle);
+            return Err(Error::NoPermission(
+                crate::error::Permission::ScreenRecording,
+            ));
+        }
+        let shots = {
+            let guard = self.deps.gate.authorize(CaptureReason::Hotkey);
+            let result = self.deps.screen.capture_all(&guard);
+            guard.close();
+            result?
+        };
+        let capture_ms = self.deps.clock.monotonic_ms().saturating_sub(started);
+        Ok((shots, capture_ms))
+    }
+
     fn begin_request(&self) {
         // A new press interrupts the previous answer, spoken or streaming.
         stop_live(&self.speech);
@@ -230,20 +253,7 @@ impl VoiceEngine {
         let config = self.deps.config_snapshot();
         let session_id = self.conversation_session("ask")?;
 
-        // Capture is authorised here and nowhere else (TR-02).
-        if !self.deps.permissions.screen_recording() {
-            self.set_state(State::Idle);
-            return Err(Error::NoPermission(
-                crate::error::Permission::ScreenRecording,
-            ));
-        }
-        let shots = {
-            let guard = self.deps.gate.authorize(CaptureReason::Hotkey);
-            let result = self.deps.screen.capture_all(&guard);
-            guard.close();
-            result?
-        };
-        let capture_ms = self.deps.clock.monotonic_ms().saturating_sub(started);
+        let (shots, capture_ms) = self.capture_for_hotkey(started)?;
 
         let stt_started = self.deps.clock.monotonic_ms();
         let dict_hint = None;
