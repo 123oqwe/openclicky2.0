@@ -74,6 +74,11 @@ HEADER = re.compile(
 
 SELF_TEST = """impl Thing {
     fn method(&self) {}
+    pub fn contract(&self) {}
+}
+
+trait Contract {
+    fn promised(&self) {}
 }
 
 mod tests {
@@ -139,6 +144,16 @@ def self_test():
         problem.append(f"a method should read impl, got {kinds.get('fn method(&self) {}')}")
     if kinds.get("fn a_test_helper() {}") != "mod":
         problem.append(f"a fn in a mod should read mod, got {kinds.get('fn a_test_helper() {}')}")
+    if not is_surface(TRAIT, False):
+        problem.append("a trait signature is surface whether or not it is pub")
+    if is_surface(IMPL, False):
+        problem.append("a private helper in an inherent impl is not surface")
+    if not is_surface(IMPL, True):
+        problem.append("a pub method in an inherent impl is surface")
+    if kinds.get("fn promised(&self) {}") != "trait":
+        problem.append(
+            f"a trait signature should read trait, got {kinds.get('fn promised(&self) {}')}"
+        )
     if kinds.get("pub fn free() {}") is not None:
         problem.append(f"a free fn should read None, got {kinds.get('pub fn free() {}')}")
     # A double inside `#[cfg(test)] mod` is not contract surface. Checked through a
@@ -195,6 +210,22 @@ def in_cfg_test(path, line):
     return False
 
 
+TRAIT = "trait"
+IMPL = "impl"
+
+
+def is_surface(block, is_pub):
+    """Whether a signature added inside `block` is contract surface.
+
+    In a trait, any signature is: an implementor can be written against it. In an
+    inherent impl only `pub` is, because nobody outside can call a private helper and
+    no case can prove one.
+    """
+    if block == TRAIT:
+        return True
+    return block == IMPL and is_pub
+
+
 def trait_methods(diff):
     """Functions added inside a trait or an impl block.
 
@@ -215,10 +246,11 @@ def trait_methods(diff):
         if path is None:
             continue
         if line.startswith("+"):
-            name = re.match(r"\+\s*(?:pub\s+)?(?:async\s+)?fn (\w+)", line)
-            if name and enclosing_block(path, new_line) in ("trait", "impl") \
-                    and not in_cfg_test(path, new_line):
-                found.add(name.group(1))
+            name = re.match(r"\+\s*(?P<vis>pub\s+)?(?:async\s+)?fn (\w+)", line)
+            if name and not in_cfg_test(path, new_line) and is_surface(
+                enclosing_block(path, new_line), bool(name.group("vis"))
+            ):
+                found.add(name.group(2))
             new_line += 1
         elif not line.startswith("-"):
             new_line += 1
