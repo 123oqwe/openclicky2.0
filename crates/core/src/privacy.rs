@@ -13,6 +13,10 @@ pub enum CaptureReason {
     OnboardingDemo,
     UserRetry,
     Calibration,
+    /// A task the person handed over. Its own reason rather than sharing the typed
+    /// one: the audit trail exists so a person can say "why was my screen captured",
+    /// and "I asked a question" and "I handed over a job" are different answers.
+    Task,
 }
 
 impl CaptureReason {
@@ -26,6 +30,7 @@ impl CaptureReason {
             Self::OnboardingDemo => 2,
             Self::UserRetry => 3,
             Self::Calibration => 4,
+            Self::Task => 5,
         }
     }
 
@@ -36,6 +41,7 @@ impl CaptureReason {
             2 => Some(Self::OnboardingDemo),
             3 => Some(Self::UserRetry),
             4 => Some(Self::Calibration),
+            5 => Some(Self::Task),
             _ => None,
         }
     }
@@ -47,6 +53,7 @@ impl CaptureReason {
             CaptureReason::OnboardingDemo => "onboarding",
             CaptureReason::UserRetry => "retry",
             CaptureReason::Calibration => "calibration",
+            CaptureReason::Task => "task",
         }
     }
 }

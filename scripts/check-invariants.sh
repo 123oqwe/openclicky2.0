@@ -169,6 +169,9 @@ if [ "$has_code" -eq 1 ]; then
     [ -n "$line" ] || continue
     case "$line" in
       *'crates/core/src/voice.rs'*) ;;                                   # the orchestrator
+      # A task looks once, at the step the person handed over, and says so in the
+      # audit trail with its own reason (#73). One call site, guarded, not per step.
+      *'crates/core/src/agent/runner.rs'*) ;;
       *'apps/cli/src/main.rs'*|*'apps/desktop/src/main.rs'*) ;;          # selftest: user-initiated Calibration
       *) echo "VIOLATION: capture outside the allowed call sites: $line"; fail=1 ;;
     esac

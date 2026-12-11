@@ -28,6 +28,9 @@ pub struct AgentDeps {
     pub http: Arc<dyn crate::ports::HttpTransport>,
     pub commands: Arc<dyn crate::ports::CommandRunner>,
     pub permissions: Arc<dyn crate::ports::PermissionProbe>,
+    /// The screen a task looks at once, and the gate that decides whether it may.
+    pub screen: Arc<dyn crate::ports::ScreenSource>,
+    pub capture_gate: Arc<crate::privacy::CaptureGate>,
     pub workspace: std::path::PathBuf,
     /// The application's own config and data files, refused to tools outright.
     pub protected: Vec<std::path::PathBuf>,
@@ -896,6 +899,39 @@ impl TaskRunner {
         Ok(count >= 2)
     }
 
+    /// The screen, once, at the start of the task.
+    ///
+    /// A task is a job handed over, so the picture is what the person was looking at
+    /// when they handed it over. Later steps work from the facts block instead: the
+    /// agent's own actions change the screen, and ten screenshots of a window it just
+    /// moved cost ten times for a picture of its own work.
+    ///
+    /// A capture that fails is not a failed task. The agent still has its tools.
+    pub(crate) fn first_look(&self, task: &Task) -> Vec<crate::ports::ImageInput> {
+        if task.steps_done != 0 {
+            return Vec::new();
+        }
+        let guard = self
+            .deps
+            .capture_gate
+            .authorize(crate::privacy::CaptureReason::Task);
+        let shots = match self.deps.screen.capture_all(&guard) {
+            Ok(shots) => shots,
+            Err(_) => {
+                guard.close();
+                return Vec::new();
+            }
+        };
+        guard.close();
+        shots
+            .iter()
+            .map(|s| crate::ports::ImageInput {
+                screen_index: s.display.index,
+                jpeg: s.png.clone(),
+            })
+            .collect()
+    }
+
     fn build_request(&self, task: &Task) -> Result<ChatRequest> {
         let system = self.agent_system();
         let facts = crate::agent::facts_block(&task.checkpoint);
@@ -923,7 +959,7 @@ impl TaskRunner {
                 role: Role::User,
                 content: user,
             }],
-            images: Vec::new(),
+            images: self.first_look(task),
             tools: self.deps.tools.specs(),
             max_tokens: 1500,
             temperature: 0.2,
