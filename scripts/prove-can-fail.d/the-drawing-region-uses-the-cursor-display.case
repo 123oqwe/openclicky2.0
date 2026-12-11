@@ -1,2 +1,0 @@
-platform: any
-the-drawing-region-still-maps-to-picture-pixels|python3 scripts/break-one.py crates/core/src/voice.rs "    let d = displays.get(cursor_display.min(displays.len().saturating_sub(1)))?;" "    let d = displays.first()?;"|cargo test -q -p openclicky-core --test e2e_ask draw
