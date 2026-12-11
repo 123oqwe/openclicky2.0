@@ -1,0 +1,2 @@
+platform: any
+a-step-charge-written-twice-is-refused|python3 scripts/break-one.py crates/core/src/store/migrations.rs "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_step_unique" "CREATE INDEX IF NOT EXISTS idx_usage_step_unique"|cargo test -q -p openclicky-core --lib a_step_charge

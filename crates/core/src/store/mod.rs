@@ -1220,7 +1220,7 @@ mod tests {
     #[test]
     fn migration_adds_the_columns_the_decisions_promised() {
         let s = mem();
-        assert_eq!(s.version().unwrap(), 3);
+        assert_eq!(s.version().unwrap(), 4);
         let conn = s.conn_guard().unwrap();
         let mut stmt = conn.prepare("PRAGMA table_info(tasks)").unwrap();
         let cols: Vec<String> = stmt
@@ -1307,9 +1307,9 @@ mod tests {
     }
 
     #[test]
-    fn migration_reaches_v3_and_adds_the_pause_reason() {
+    fn migration_reaches_v4_and_adds_the_pause_reason() {
         let s = mem();
-        assert_eq!(s.version().unwrap(), 3);
+        assert_eq!(s.version().unwrap(), 4);
         let conn = s.conn_guard().unwrap();
         let mut stmt = conn.prepare("PRAGMA table_info(tasks)").unwrap();
         let cols: Vec<String> = stmt
@@ -1321,15 +1321,48 @@ mod tests {
     }
 
     #[test]
+    fn a_step_charge_has_a_key_it_cannot_repeat() {
+        // #37: the charge lands before the step record, so a crash between them used
+        // to buy the same turn twice on the retry. The unique index is what makes the
+        // second insert impossible rather than merely unlikely.
+        let s = mem();
+        let conn = s.conn_guard().unwrap();
+        let mut stmt = conn.prepare("PRAGMA index_list(usage_events)").unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "idx_usage_step_unique"),
+            "the step charge needs a key: {names:?}"
+        );
+    }
+
+    #[test]
+    fn a_step_charge_written_twice_is_refused_by_the_database() {
+        let s = mem();
+        let conn = s.conn_guard().unwrap();
+        let insert = "INSERT INTO usage_events (kind, units, task_id, session_id, waived, created_at, meta_json, step)
+                      VALUES ('agent_step', 1.0, 't1', NULL, 0, '2026-01-01T00:00:00Z', NULL, 1)";
+        conn.execute(insert, []).unwrap();
+        let again = conn.execute(insert, []);
+        assert!(
+            again.is_err(),
+            "two rows for one step is how a retry charges twice"
+        );
+    }
+
+    #[test]
     fn migrating_twice_is_a_no_op() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.db");
         let s = Store::open(&path).unwrap();
         s.migrate().unwrap();
-        assert_eq!(s.version().unwrap(), 3);
+        assert_eq!(s.version().unwrap(), 4);
         s.close().unwrap();
         let again = Store::open(&path).unwrap();
-        assert_eq!(again.version().unwrap(), 3);
+        assert_eq!(again.version().unwrap(), 4);
     }
 
     #[test]
