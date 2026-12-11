@@ -205,6 +205,8 @@ ROWS = [
   "crates/core/tests/e2e_ask.rs::cancelling_silences_the_answer_that_is_still_speaking", "退出前先叫停，app.exit 不跑析构；stop_live/begin_request 都走这里"),
  ("TC-ERROR-001", "任务错误码是封闭集合，写错或重复都编译或测试失败", "TC-ERROR-001", "已实现",
   "crates/core/src/error.rs::the_task_codes_are_a_closed_set", "14 处字面量改成 TaskCode，宏生成变体与清单"),
+ ("TC-VOICE-004", "没有转写端点的 provider 在开口之前被拒，且句子点名 stt_base_url；两端口径同一处", "TC-VOICE-004", "已实现",
+  "crates/core/src/providers/mod.rs::an_anthropic_key_without_an_stt_endpoint_is_refused_by_name", "providers::transcriber 一个门；桌面端以前无条件构造 OpenAiStt，会 404"),
  ("TC-VOICE-003", "选一个没有转写端点的 provider 时，语音在开口之前就被拒绝并说明原因", "TC-VOICE-003", "已实现",
   "crates/core/src/providers/mod.rs::an_anthropic_key_cannot_transcribe", "stt_supported 是规则本身；CLI 在取 key 之前就问它"),
  ("TC-DEL-002", "桌面端可以触发删除，且需要第二次确认；报告逐行给出每步结果和残留", "TC-DEL-002", "部分",

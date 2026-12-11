@@ -76,11 +76,10 @@ impl Transcriber for ReloadableStt {
         prompt: Option<&str>,
     ) -> openclicky_core::Result<Transcript> {
         let cfg = self.config.read().unwrap().clone();
-        let key = self
-            .secrets
-            .get(providers::KEY_NAME)?
-            .ok_or(openclicky_core::Error::NoApiKey)?;
-        providers::openai::OpenAiStt::new(self.http.clone(), cfg, key).transcribe(clip, prompt)
+        // One door, shared with the CLI: an Anthropic key without `stt_base_url`
+        // has no endpoint, and finding that out by speaking is finding out too late.
+        let key = self.secrets.get(providers::KEY_NAME)?;
+        providers::transcriber(&cfg, self.http.clone(), key)?.transcribe(clip, prompt)
     }
 }
 

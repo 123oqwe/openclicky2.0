@@ -252,26 +252,14 @@ impl App {
     }
 
     fn stt(&self) -> anyhow::Result<Arc<dyn Transcriber>> {
-        // Asked before the key, because the answer does not depend on it: an
-        // Anthropic-only setup has nowhere to send audio, and the person should
-        // hear that here rather than after speaking.
-        if !providers::stt_supported(
-            self.config.provider.kind,
-            &self.config.provider.stt_base_url,
-        ) {
-            anyhow::bail!(
-                "这个 provider 没有转写端点，语音没法用。设置 stt_base_url 指向一个 OpenAI 兼容的转写服务，或者换一个 OpenAI 兼容的 key。"
-            );
-        }
-        let key = self
-            .secrets
-            .get(providers::KEY_NAME)?
-            .ok_or_else(|| anyhow!("no api key; run: openclicky set-key"))?;
-        Ok(Arc::new(providers::openai::OpenAiStt::new(
+        // One door, shared with the shell. The refusal it returns names the setting
+        // that fixes it, so this function no longer carries its own copy of the rule.
+        let key = self.secrets.get(providers::KEY_NAME)?;
+        Ok(providers::transcriber(
+            &self.config,
             self.http.clone(),
-            self.config.clone(),
             key,
-        )))
+        )?)
     }
 
     fn deps(&self) -> anyhow::Result<(Arc<Deps>, Arc<VoiceEngine>, Arc<Memory>)> {
