@@ -26,6 +26,8 @@ pub const KEYS: &[&str] = &[
     "permissions_three",
     "permissions_hint",
     "recheck",
+    "self_check",
+    "self_check_hint",
     "wipe_data",
     "wipe_confirm",
     "wipe_hint",
@@ -124,6 +126,10 @@ pub fn label(key: &str, lang: Lang) -> &'static str {
         ("permissions_hint", Lang::En) => {
             "Click the one that is missing; coming back here refreshes it."
         }
+        ("self_check", Lang::Zh) => "运行自检",
+        ("self_check", Lang::En) => "Run a self-check",
+        ("self_check_hint", Lang::Zh) => "四项：屏幕录制、辅助功能、麦克风、模型。缺哪项这里会写清楚。",
+        ("self_check_hint", Lang::En) => "Four things: screen recording, accessibility, microphone, model. This says which one is missing.",
         ("wipe_data", Lang::Zh) => "删除全部本机数据",
         ("wipe_data", Lang::En) => "Delete all local data",
         ("wipe_confirm", Lang::Zh) => "再点一次确认删除",

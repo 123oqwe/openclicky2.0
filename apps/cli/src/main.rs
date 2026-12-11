@@ -709,6 +709,41 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
             println!("config: {}", i.text());
         }
     }
+    // The same four lines the app's self-check renders, from the same rule
+    // (#56). The CLI asks for the model probe itself because it already holds the
+    // transport; core owns what the answers mean.
+    let permissions = openclicky_platform::permissions::probe();
+    let key = app.secrets.get(providers::KEY_NAME)?;
+    let model_error = match &key {
+        Some(secret) if !app.config.provider.chat_model.trim().is_empty() => {
+            match providers::check_save(
+                &app.config,
+                app.http.clone(),
+                Some(secret),
+                &app.config.provider.chat_model,
+            ) {
+                Ok(_) => None,
+                Err(e) => Some(e.user_message()),
+            }
+        }
+        _ => None,
+    };
+    let report = openclicky_core::health::report(&openclicky_core::health::Probe {
+        screen_recording: permissions.screen_recording,
+        accessibility: permissions.accessibility,
+        microphone: permissions.microphone
+            == openclicky_platform::permissions::MicrophoneAccess::Granted,
+        has_key: key.is_some(),
+        model: app.config.provider.chat_model.clone(),
+        model_error,
+    });
+    for line in &report {
+        println!(
+            "health: {} {}",
+            if line.ok { "ok  " } else { "FAIL" },
+            line.text()
+        );
+    }
     let key = app.secrets.get(providers::KEY_NAME)?;
     println!(
         "api key: {}",

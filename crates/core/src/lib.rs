@@ -13,6 +13,7 @@ pub mod deps;
 pub mod dictation;
 pub mod error;
 pub mod geom;
+pub mod health;
 pub mod hotkey;
 pub mod memory;
 pub mod metrics;
