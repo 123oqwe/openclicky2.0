@@ -353,6 +353,7 @@ fn exhaust_budget(h: &Harness) {
             session_id: None,
             waived: false,
             created_at: chrono::Utc::now(),
+            step: None,
             meta_json: None,
         })
         .unwrap();

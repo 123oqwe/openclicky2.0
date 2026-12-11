@@ -560,6 +560,7 @@ impl VoiceEngine {
             kind: UsageKind::Voice,
             task_id: None,
             session_id: Some(session_id.clone()),
+            step: None,
             started_at,
             now: self.deps.clock.now(),
             outcome: UsageOutcome::Completed,
@@ -602,6 +603,7 @@ impl VoiceEngine {
                 // The provider's own count, so a cheap answer and an expensive one are
                 // not the same line in the ledger.
                 meta_json: token_meta(response.usage),
+                step: None,
             }),
             task_update: None,
         })?;
@@ -846,6 +848,7 @@ impl VoiceEngine {
             kind: UsageKind::Voice,
             task_id: None,
             session_id: Some(session_id.clone()),
+            step: None,
             started_at,
             now: self.deps.clock.now(),
             outcome: UsageOutcome::Completed,
@@ -885,6 +888,7 @@ impl VoiceEngine {
                 // The provider's own count, so a cheap answer and an expensive one are
                 // not the same line in the ledger.
                 meta_json: token_meta(response.usage),
+                step: None,
             }),
             task_update: None,
         })?;

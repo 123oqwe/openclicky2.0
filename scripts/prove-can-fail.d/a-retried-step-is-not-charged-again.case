@@ -1,0 +1,2 @@
+platform: any
+the-same-step-cannot-be-charged-twice|python3 scripts/break-one.py crates/core/src/store/mod.rs "            u.step" "            None::<i64>"|cargo test -q -p openclicky-core --lib the_same_step
