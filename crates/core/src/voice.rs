@@ -272,6 +272,74 @@ impl VoiceEngine {
         self.cancel.store(false, Ordering::SeqCst);
     }
 
+    /// Write the question, the answer and the charge as one turn.
+    ///
+    /// One `commit_turn` rather than three writes: INV-D2 says the reply and the charge
+    /// live or die together, and a crash between them used to leave a paid-for answer
+    /// with nothing to show.
+    fn record_voice_turn(
+        &self,
+        session_id: &str,
+        question: &str,
+        answer: &str,
+        model: &str,
+        started_at: chrono::DateTime<Utc>,
+        tokens: crate::ports::Spend,
+    ) -> Result<(f64, chrono::DateTime<Utc>)> {
+        // A cancelled ask returns before this point, so this charge measures a turn
+        // that produced an answer. The cancel path records its own row.
+        let (units, waived) = self.deps.usage.quote(&MeterInput {
+            kind: UsageKind::Voice,
+            task_id: None,
+            session_id: Some(session_id.to_string()),
+            step: None,
+            started_at,
+            now: self.deps.clock.now(),
+            outcome: UsageOutcome::Completed,
+            task_already_charged: false,
+            tokens: None,
+        });
+
+        let now = Utc::now();
+        self.deps.store.commit_turn(&Turn {
+            session_id: session_id.to_string(),
+            messages: vec![
+                MessageRow {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    session_id: session_id.to_string(),
+                    role: "user".into(),
+                    content: question.to_string(),
+                    model: None,
+                    created_at: now,
+                    meta_json: None,
+                },
+                MessageRow {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    session_id: session_id.to_string(),
+                    role: "assistant".into(),
+                    content: answer.to_string(),
+                    model: Some(model.to_string()),
+                    created_at: now,
+                    meta_json: None,
+                },
+            ],
+            usage: Some(UsageRow {
+                kind: "voice".into(),
+                units,
+                task_id: None,
+                session_id: Some(session_id.to_string()),
+                waived,
+                created_at: now,
+                // The provider's own count, so a cheap answer and an expensive one are
+                // not the same line in the ledger.
+                meta_json: token_meta(tokens),
+                step: None,
+            }),
+            task_update: None,
+        })?;
+        Ok((units, now))
+    }
+
     /// The raw cancel flag, for callers and tests that need to interrupt a
     /// request from outside the engine.
     pub fn cancel_token(&self) -> Arc<AtomicBool> {
@@ -589,59 +657,14 @@ impl VoiceEngine {
             }
         }
 
-        // A cancelled ask returns before this point, so this charge measures a turn that
-        // produced an answer. The cancel path records its own row.
-        let (units, waived) = self.deps.usage.quote(&MeterInput {
-            kind: UsageKind::Voice,
-            task_id: None,
-            session_id: Some(session_id.clone()),
-            step: None,
+        let (units, now) = self.record_voice_turn(
+            &session_id,
+            &transcript.text,
+            &parsed.plain_text,
+            &model,
             started_at,
-            now: self.deps.clock.now(),
-            outcome: UsageOutcome::Completed,
-            task_already_charged: false,
-            tokens: None,
-        });
-
-        let now = Utc::now();
-        let user_id = uuid::Uuid::new_v4().to_string();
-        let assistant_id = uuid::Uuid::new_v4().to_string();
-        self.deps.store.commit_turn(&Turn {
-            session_id: session_id.clone(),
-            messages: vec![
-                MessageRow {
-                    id: user_id,
-                    session_id: session_id.clone(),
-                    role: "user".into(),
-                    content: transcript.text.clone(),
-                    model: None,
-                    created_at: now,
-                    meta_json: None,
-                },
-                MessageRow {
-                    id: assistant_id,
-                    session_id: session_id.clone(),
-                    role: "assistant".into(),
-                    content: parsed.plain_text.clone(),
-                    model: Some(model.clone()),
-                    created_at: now,
-                    meta_json: None,
-                },
-            ],
-            usage: Some(UsageRow {
-                kind: "voice".into(),
-                units,
-                task_id: None,
-                session_id: Some(session_id.clone()),
-                waived,
-                created_at: now,
-                // The provider's own count, so a cheap answer and an expensive one are
-                // not the same line in the ledger.
-                meta_json: token_meta(response.usage),
-                step: None,
-            }),
-            task_update: None,
-        })?;
+            response.usage,
+        )?;
 
         // The pointer's life was the utterance, and the utterance is over. When
         // there was no utterance, the plan carries its own lifetime and the
