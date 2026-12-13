@@ -48,7 +48,17 @@ impl Memory {
             }
             p.push(line.to_string());
         }
-        self.persist_profile()
+        match self.persist_profile() {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                // The line is in the buffer and not on disk. Keeping it makes the next
+                // attempt look like a duplicate and report success while nothing is
+                // stored, so the buffer must go back to what the file says.
+                let mut p = self.profile.lock().unwrap();
+                p.retain(|l| l != line);
+                Err(e)
+            }
+        }
     }
 
     pub fn add_project_fact(&self, line: &str) -> Result<()> {
