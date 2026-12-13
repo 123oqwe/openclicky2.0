@@ -193,6 +193,9 @@ impl TaskRunner {
 
     pub fn tool_ctx_with(&self, task: &Task, allow_outside_write: bool) -> ToolCtx {
         ToolCtx {
+            // The same buffer the prompt reads, so a line the model saves is a line
+            // the next turn sees.
+            memory: Some(self.deps.memory.clone()),
             // The workspace itself, not a per-task folder inside it. A task asked
             // "list the files here" was handed a directory that had just been
             // created and could only ever answer "0 entries", which looked like a

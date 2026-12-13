@@ -1261,6 +1261,7 @@ fn an_approved_outside_write_still_cannot_touch_the_apps_own_files() {
     std::fs::write(&secrets, b"key").unwrap();
 
     let ctx = ToolCtx {
+        memory: None,
         workspace: dir.path().join("workspace"),
         // The user said yes to writing outside the workspace. That approval is
         // exactly what used to reach these files.
