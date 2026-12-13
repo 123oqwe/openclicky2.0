@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 104 条：已实现 89、部分 14、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 106 条：已实现 91、部分 14、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -100,6 +100,8 @@
 | TC-RTN-002 | 三连失败暂停 | TC-RTN-002 | **已实现** | `crates/core/src/routines.rs::wakes_up_only_when_conditions_are_met` | — |
 | TC-RTN-003 | 时间表解析与下次触发 | TC-RTN-003 | **已实现** | `crates/core/src/routines.rs::weekly_picks_the_next_matching_day` | — |
 | TC-RTN-004 | 非法时间表被拒 | TC-RTN-004 | **已实现** | `crates/core/src/routines.rs::rejects_garbage` | — |
+| TC-SUG-006 | 建议来自已完成任务：最新在前、同一目标只出现一次、空目标与未完成跳过 | TC-SUG-006 | **已实现** | `crates/core/src/suggest.rs::the_chips_are_newest_first_and_one_per_goal` | suggest::chips 接上真实来源；complete 与 completed_unverified 都算完成 |
+| TC-SUG-007 | 建议受预算约束：暂停时不出、恢复后出、上限与 limit 0 都遵守 | TC-SUG-007 | **已实现** | `crates/core/src/suggest.rs::a_paused_budget_offers_nothing` | 暂停/恢复、上限、limit 0 各有用例 |
 | TC-SUG-001 | 6 点前/通话/专注不打扰 | TC-SUG-001 | **部分** | `crates/core/src/suggest.rs::no_suggestions_before_six` | 预算决策有测试，但没有任何地方产出建议；接上需要生成器，见 #46 |
 | TC-SUG-002 | 连续 3 个早上忽略暂停并翻倍 | TC-SUG-002 | **部分** | `crates/core/src/suggest.rs::three_ignored_mornings_pause_one_day_then_double` | 预算决策有测试，但没有任何地方产出建议；接上需要生成器，见 #46 |
 | TC-SUG-003 | 暂停上限 7 天 | TC-SUG-003 | **部分** | `crates/core/src/suggest.rs::pause_is_capped_at_a_week` | 预算决策有测试，但没有任何地方产出建议；接上需要生成器，见 #46 |
