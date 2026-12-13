@@ -60,7 +60,7 @@ Every capability names the command that provides it on each side, and the
 script refuses a name that is not in the lists above. A row that says
 `CLI only` is the asymmetry #57 describes, written down where it can be
 counted: 5 capabilities the app has and the terminal does not,
-2 the other way.
+1 the other way.
 
 | capability | app | CLI | |
 |---|---|---|---|
@@ -75,7 +75,7 @@ counted: 5 capabilities the app has and the terminal does not,
 | what it remembers | `memory_report`, `remember`, `forget` | `memory`, `remember`, `forget` | **both** |
 | delete everything | `wipe_all_data` | `delete` | **both** |
 | screen self-test | `selftest` | `selftest` | **both** |
-| dictate without the shell | — | `dictate` | **CLI only** |
+| dictate a task | `dictate` | `dictate` | **both** |
 | schedule a routine | — | `routine`, `daemon` | **CLI only** |
 | reload the config from disk | `reload_config` | — | **app only** |
 | see and grant a system permission | `permissions`, `request_permission` | — | **app only** |

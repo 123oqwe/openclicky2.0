@@ -8,6 +8,49 @@ use openclicky_core::ports::{TargetInfo, TargetKind, TextInjector};
 use openclicky_core::text::terminal_safe;
 use support::*;
 
+/// The window asks for the text and puts it in its own box. Typing it as well sent the
+/// same sentence into whatever had focus, which for a spoken task goal is the wrong place
+/// and, with a terminal in front, a dangerous one (#57).
+#[test]
+fn a_caller_finish_returns_the_text_and_types_nothing() {
+    use openclicky_core::dictation::FinishTarget;
+
+    let h = harness(HarnessOpts {
+        transcript: "把截图整理成清单".into(),
+        target: Some(TargetInfo::editor("Notes")),
+        ..Default::default()
+    });
+    let engine = DictationEngine::new(h.deps.clone());
+    engine.start().unwrap();
+    let result = engine.finish_with(FinishTarget::Caller).unwrap();
+
+    assert_eq!(result.final_text, "把截图整理成清单");
+    assert!(result.charged_units > 0.0, "the dictation still happened");
+    assert!(
+        h.injector.texts().is_empty(),
+        "nothing reached the focused app: {:?}",
+        h.injector.texts()
+    );
+}
+
+/// Two starts on one engine used to replace the first session and leave the microphone
+/// open for both. The hotkey and the window are the two callers that can race.
+#[test]
+fn a_second_start_is_refused_while_one_is_live() {
+    let h = harness(HarnessOpts::default());
+    let engine = DictationEngine::new(h.deps.clone());
+    engine.start().unwrap();
+    assert!(
+        engine.start().is_err(),
+        "a live recording cannot be restarted"
+    );
+    engine.cancel().unwrap();
+    assert!(
+        engine.start().is_ok(),
+        "after cancelling, a new one may start"
+    );
+}
+
 #[test]
 fn only_the_new_suffix_is_typed() {
     let h = harness(HarnessOpts::default());

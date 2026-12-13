@@ -931,11 +931,18 @@ async fn dictate(
     seconds: u64,
 ) -> Result<serde_json::Value, String> {
     let seconds = dictate_seconds(seconds)?;
+    if state.wiping.load(Ordering::SeqCst) {
+        return Err("正在删除本机数据，等它结束再听写".into());
+    }
     let dictation = state.dictation.clone();
     let text = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
         dictation.start().map_err(|e| e.user_message())?;
         std::thread::sleep(std::time::Duration::from_secs(seconds));
-        let out = dictation.finish().map_err(|e| e.user_message())?;
+        // `Caller`, not `finish()`: the transcript belongs in the goal box, and the
+        // hotkey path would also type it into whatever has focus.
+        let out = dictation
+            .finish_with(openclicky_core::dictation::FinishTarget::Caller)
+            .map_err(|e| e.user_message())?;
         dictate_text(&out.final_text)
     })
     .await
