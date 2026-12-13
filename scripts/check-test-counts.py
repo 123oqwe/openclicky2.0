@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RECORD = ROOT / "docs" / "06-acceptance.md"
+FLOOR = ROOT / "scripts" / "test-floor"
 SECTION = re.compile(r"(?m)^## 6\. .*$")
 ROW = re.compile(r"(`cargo test --workspace`|\u5355\u5143/\u96c6\u6210\u6d4b\u8bd5)[^\n]*?(\d+)")
 
@@ -70,9 +71,17 @@ def main():
         return 1
 
     actual = source_count()
-    print(f"tests: {actual} in source, {claimed} recorded in section 6")
-    if actual != claimed:
-        print(f"VIOLATION: section 6 says {claimed} tests and the tree has {actual}")
+    floor = FLOOR.read_text(encoding="utf-8").strip()
+    print(f"tests: {actual} in source, floor {floor}, section 6 says {claimed}")
+    # A floor, not an equality. Two branches that each add a test used to fight over
+    # one line in the acceptance record, and whoever merged second carried the edit.
+    # What this rule is for is that nobody deletes tests quietly, so fewer is the only
+    # failure worth having.
+    if actual < int(floor):
+        print(f"VIOLATION: the tree has {actual} tests and the floor is {floor} — tests went missing")
+        return 1
+    if actual < claimed:
+        print(f"VIOLATION: section 6 claims {claimed} tests and the tree has {actual}")
         return 1
     return 0
 
