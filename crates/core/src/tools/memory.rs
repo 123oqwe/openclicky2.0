@@ -49,6 +49,24 @@ impl Tool for Remember {
     }
 
     fn run(&self, ctx: &ToolCtx, args: &Value) -> Result<ToolOutcome> {
+        // A decoy field would spend the card's budget on something nobody reads. The
+        // schema says `additionalProperties: false`, and a model that ignores a schema
+        // must not be able to hide the line it is asking to store.
+        if let Some(map) = args.as_object() {
+            let mut extra: Vec<&str> = map
+                .keys()
+                .map(|k| k.as_str())
+                .filter(|k| *k != "text")
+                .collect();
+            extra.sort_unstable();
+            if let Some(first) = extra.first() {
+                return Err(Error::BadRequest(Reason::arg(
+                    "remember 只接受 text，多出来的字段不处理：{}",
+                    "remember takes only text; this argument is not read: {}",
+                    first,
+                )));
+            }
+        }
         let text = args
             .get("text")
             .and_then(|v| v.as_str())
@@ -90,10 +108,22 @@ pub fn check(text: &str) -> Result<String> {
     }
     // `contains_secret`, not `looks_like_key`: the line is a sentence, and the key
     // is one word inside it.
-    if crate::security::contains_secret(line) {
+    // Anything the approval card would mask must not be stored: the card is the only
+    // place a person could catch it, and a masked line is one they cannot read and
+    // still approve. `redact` is the same function the card uses, so the two cannot
+    // disagree about what a credential looks like.
+    if crate::security::redact(line) != line {
         return Err(Error::BadRequest(Reason::new(
-            "这看起来像密钥，不写进记忆",
-            "this looks like a key, so it is not written to memory",
+            "这一行里有看起来像密钥的东西，不写进记忆",
+            "this line contains something that looks like a credential, so it is not written to memory",
+        )));
+    }
+    // Controls and backslashes are escaped on the card, so their width is not the
+    // width of the line: a line that fits 200 characters can still hide itself.
+    if line.chars().any(|c| c.is_control() || c == '\\') {
+        return Err(Error::BadRequest(Reason::new(
+            "记忆是一句话，不能带控制字符或反斜杠",
+            "a remembered line is one sentence; controls and backslashes are not allowed",
         )));
     }
     Ok(line.to_string())
@@ -133,13 +163,46 @@ mod tests {
         assert!(english.contains(&MAX_LINE_CHARS.to_string()), "{english}");
     }
 
-    /// A durable line reaches every later prompt, so a key must not be able to land
-    /// there by asking the model nicely.
+    /// A durable line reaches every later prompt, so a credential must not be able to
+    /// land there by asking the model nicely. The test is the card's own redaction, so
+    /// `api_key=` and `Bearer` are caught as well as an `sk-` token.
     #[test]
-    fn a_key_shaped_line_is_refused() {
-        let key = format!("{}{}", "sk-", "a".repeat(40));
-        let err = check(&format!("my key is {key}")).unwrap_err();
-        assert!(err.user_message_in(Lang::En).contains("looks like a key"));
+    fn a_credential_shaped_line_is_refused() {
+        let sk = format!("my key is {}{}", "sk-", "a".repeat(40));
+        let assignment = format!("{}={}", "api_key", "abcdefghijklmnop");
+        for line in [sk, assignment, "Authorization: Bearer abc".to_string()] {
+            let err = check(&line).unwrap_err();
+            assert!(
+                err.user_message_in(Lang::En).contains("credential"),
+                "{line}: {}",
+                err.user_message_in(Lang::En)
+            );
+        }
+    }
+
+    /// Controls and backslashes are escaped on the card, so a line under the character
+    /// limit can still be hidden there.
+    #[test]
+    fn a_line_the_card_would_escape_is_refused() {
+        let two_lines = format!("line one{}line two", '\\');
+        let err = check(&two_lines).unwrap_err();
+        assert!(err.user_message_in(Lang::En).contains("one sentence"));
+    }
+
+    /// A field the schema does not have spends the card's budget on nothing.
+    #[test]
+    fn an_extra_argument_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = super::super::tests_support::ctx_with_memory(dir.path(), None);
+        let padding = "y".repeat(400);
+        let err = Remember
+            .run(&ctx, &json!({ "text": "x", "padding": padding }))
+            .unwrap_err();
+        assert!(
+            err.user_message_in(Lang::En).contains("only text"),
+            "{}",
+            err.user_message_in(Lang::En)
+        );
     }
 
     /// Without a store the tool must say so, not panic: the CLI builds a context

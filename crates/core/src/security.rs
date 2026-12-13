@@ -124,7 +124,9 @@ pub fn log_safe(input: &str, max: usize) -> String {
 }
 
 /// Fields whose value decides what the tool will touch, so they are never cut.
-const DECIDING_KEYS: [&str; 5] = ["path", "command", "url", "target", "mode"];
+// `text` is the `remember` tool's whole payload: the card has to show the sentence
+// that will be written into every later prompt, whatever else the model sent.
+const DECIDING_KEYS: [&str; 6] = ["path", "command", "url", "target", "mode", "text"];
 
 /// Render tool arguments for the approval card.
 ///
