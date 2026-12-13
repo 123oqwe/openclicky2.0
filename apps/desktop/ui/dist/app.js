@@ -452,6 +452,22 @@ const T = window.__TAURI__;
 
     // A chip is one earlier request, put back in the box. Clicking fills the goal
     // input rather than starting the task: the person may want to change a word.
+    // The transcript lands in the goal box: the person is looking at this window, and
+    // the CLI's `dictate` types into whatever has focus instead.
+    $('dictate').onclick = async () => {
+      const button = $('dictate');
+      button.disabled = true;
+      try {
+        const out = await invoke('dictate', { seconds: 5 });
+        const goal = $('goal');
+        if (goal) goal.value = out.text;
+      } catch (e) {
+        showError(e);
+      } finally {
+        button.disabled = false;
+      }
+    };
+
     async function refreshChips() {
       try {
         const chips = await invoke('suggestions');

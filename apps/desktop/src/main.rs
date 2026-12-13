@@ -901,6 +901,48 @@ fn cancel_voice(state: TauriState<'_, AppState>) -> Result<(), String> {
     state.engine.cancel().map_err(|e| e.user_message())
 }
 
+/// Speech input from the window, the way the CLI's `dictate` does it (#57).
+///
+/// The transcript goes into the goal box instead of the focused app: the person is
+/// looking at this window, and typing a task by voice is the one place the shell had no
+/// input at all.
+fn dictate_seconds(seconds: u64) -> Result<u64, String> {
+    if !(1..=30).contains(&seconds) {
+        return Err("dictation runs from 1 to 30 seconds".into());
+    }
+    Ok(seconds)
+}
+
+/// A dictation that produced nothing is not a goal.
+fn dictate_text(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("nothing was heard".into());
+    }
+    Ok(text.to_string())
+}
+
+/// Recording blocks, so the whole call runs off the window thread. The engine is the
+/// same one the hotkey drives, so a second start while one is live is refused there
+/// rather than opening the microphone twice.
+#[tauri::command]
+async fn dictate(
+    state: TauriState<'_, AppState>,
+    seconds: u64,
+) -> Result<serde_json::Value, String> {
+    let seconds = dictate_seconds(seconds)?;
+    let dictation = state.dictation.clone();
+    let text = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        dictation.start().map_err(|e| e.user_message())?;
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+        let out = dictation.finish().map_err(|e| e.user_message())?;
+        dictate_text(&out.final_text)
+    })
+    .await
+    .map_err(|e| format!("the dictation did not finish: {e}"))??;
+    Ok(serde_json::json!({ "text": text }))
+}
+
 fn permission_snapshot() -> serde_json::Value {
     let probe = platform_permissions::probe();
     serde_json::json!({
@@ -1605,6 +1647,7 @@ fn main() {
             deny_task,
             cancel_task,
             cancel_voice,
+            dictate,
             selftest,
             overlay_origin_unavailable,
             overlay_target_elsewhere
@@ -2453,6 +2496,32 @@ mod memory_tests {
 
 #[cfg(test)]
 #[cfg(test)]
+#[cfg(test)]
+mod dictate_tests {
+    use super::*;
+
+    /// A button that starts a recording nobody can stop for a minute is a trap: the
+    /// microphone stays open and the hotkey path is blocked behind it.
+    #[test]
+    fn the_seconds_are_bounded() {
+        assert!(dictate_seconds(0).is_err());
+        assert!(dictate_seconds(31).is_err());
+        assert_eq!(dictate_seconds(1).unwrap(), 1);
+        assert_eq!(dictate_seconds(30).unwrap(), 30);
+    }
+
+    /// The text a dictation produced goes into the goal box, so an empty one has to be
+    /// a sentence rather than a silent no-op.
+    #[test]
+    fn an_empty_transcript_says_so() {
+        assert!(dictate_text("   ").is_err());
+        assert_eq!(
+            dictate_text(" 把截图整理成清单 ").unwrap(),
+            "把截图整理成清单"
+        );
+    }
+}
+
 mod suggestion_tests {
     use openclicky_core::store::TaskRow;
 
