@@ -358,6 +358,7 @@ const T = window.__TAURI__;
           tokens + t('about_questions', { n: u.about_questions }) + (u.blocked ? ' ' + t('blocked') : '');
 
         renderTasks(await invoke('tasks'));
+        refreshChips();
       } catch (e) { showError(e); }
     }
 
@@ -501,6 +502,7 @@ const T = window.__TAURI__;
           .map((s) => `${s.ok ? 'ok  ' : 'FAIL'} ${s.step} ${s.detail}`.trim())
           .join('\n');
         await refresh();
+        refreshChips();
       } catch (e) { showError(e); }
     };
 

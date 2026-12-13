@@ -18,6 +18,8 @@
     button:hover:not(:disabled) { background:#2a2a2a; }
     button:disabled { opacity:.4; cursor:default; }
     .row { display:flex; gap:8px; margin-top:8px; align-items:center; }
+    .chips { display:flex; gap:6px; margin-top:6px; flex-wrap:wrap; }
+    .chips[hidden] { display:none; }
     .card { border:1px solid #2a2a2a; border-radius:10px; padding:10px 12px; margin-top:10px; background:#191919; }
     .pill { display:inline-block; padding:2px 8px; border-radius:999px; background:#2a2a2a; font-size:12px; }
     .pill.rec { background:#7f1d1d; color:#fecaca; }
@@ -116,8 +118,6 @@
       </div>
     </div>
 
-    <div id="chips" class="row" hidden></div>
-
     <div id="chat">
       <div class="row">
         <input id="q" placeholder="问点什么，或按住 Ctrl+Alt+Space 说话" data-i18n-placeholder="ask_placeholder" />
@@ -145,6 +145,7 @@
       <input id="goal" placeholder="例如：把桌面上的三张截图整理成一个清单" data-i18n-placeholder="goal_placeholder" />
       <button id="create" data-i18n="dispatch">交办</button>
     </div>
+    <div id="chips" class="chips" hidden></div>
     <div id="tasks"></div>
     <div class="empty" id="tasksEmpty" data-i18n="no_tasks">还没有任务</div>
   </section>

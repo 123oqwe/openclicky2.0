@@ -803,7 +803,9 @@ fn suggestion_view(
 ) -> serde_json::Value {
     let candidates: Vec<openclicky_core::suggest::Candidate> = rows
         .iter()
-        .filter(|row| row.state == "completed")
+        // `completed_unverified` is a finish too: a direct answer, or a finish without
+        // artifacts. Leaving it out hid the goals this app produces most often.
+        .filter(|row| row.state == "completed" || row.state == "completed_unverified")
         .map(|row| openclicky_core::suggest::Candidate {
             name: row.name.clone(),
             goal: row.goal.clone(),

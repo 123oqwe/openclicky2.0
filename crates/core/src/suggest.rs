@@ -120,7 +120,9 @@ pub fn chips(
     recent: &[Candidate],
     limit: usize,
 ) -> Vec<Candidate> {
-    if matches!(decide_chips(budget, now), Decision::Suppress(_)) {
+    // Before the loop: with `limit == 0` the equality check at the bottom would never
+    // fire, because the first candidate is already pushed.
+    if limit == 0 || matches!(decide_chips(budget, now), Decision::Suppress(_)) {
         return Vec::new();
     }
     let mut seen: Vec<&str> = Vec::new();
@@ -196,6 +198,11 @@ mod tests {
             vec!["整理截图", "回邮件"],
             "the repeat and the empty goal are skipped"
         );
+    }
+
+    #[test]
+    fn a_zero_limit_asks_for_nothing() {
+        assert!(chips(&SuggestBudget::default(), at_utc(9), &three(), 0).is_empty());
     }
 
     #[test]
