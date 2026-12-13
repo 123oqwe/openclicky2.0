@@ -4,6 +4,7 @@
 
 pub mod fs;
 pub mod html;
+pub mod memory;
 pub mod net;
 pub mod policy;
 
@@ -83,6 +84,9 @@ fn short_values(value: &serde_json::Value, cap: usize) -> serde_json::Value {
 }
 
 pub struct ToolCtx {
+    /// The buffer the prompt reads. `None` where a caller has no memory (some CLI
+    /// paths, and the cases that only exercise the workspace tools).
+    pub memory: Option<std::sync::Arc<crate::memory::Memory>>,
     pub workspace: std::path::PathBuf,
     /// Set only after the user approved writing outside the workspace.
     pub allow_outside_write: bool,
@@ -124,6 +128,7 @@ impl Registry {
                 Box::new(FsWrite),
                 Box::new(FsDelete),
                 Box::new(Shell),
+                Box::new(memory::Remember),
                 Box::new(AskUser),
                 Box::new(Finish),
             ],
@@ -152,6 +157,88 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key)
         .and_then(|v| v.as_str())
         .ok_or_else(|| Error::BadRequest(format!("missing string argument: {key}").into()))
+}
+
+/// A context with a workspace and nothing else the tools in a unit case need.
+#[cfg(test)]
+mod tests_support {
+    use super::*;
+    use crate::ports::{
+        CommandLimits, CommandOutput, CommandRunner, HttpResponse, HttpTransport, LineStream,
+    };
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct NoHttp;
+    impl HttpTransport for NoHttp {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _timeout: Duration,
+        ) -> Result<HttpResponse> {
+            unreachable!("this case does not fetch")
+        }
+        fn post_json(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &serde_json::Value,
+            _timeout: Duration,
+        ) -> Result<HttpResponse> {
+            unreachable!("this case does not post")
+        }
+        fn post_multipart(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _form: &crate::ports::MultipartForm,
+            _timeout: Duration,
+        ) -> Result<HttpResponse> {
+            unreachable!("this case does not post")
+        }
+        fn post_json_stream(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &serde_json::Value,
+            _timeout: Duration,
+        ) -> Result<Box<dyn LineStream>> {
+            unreachable!("this case does not stream")
+        }
+    }
+
+    struct NoCommands;
+    impl CommandRunner for NoCommands {
+        fn run(
+            &self,
+            _program: &str,
+            _args: &[String],
+            _cwd: &std::path::Path,
+            _limits: CommandLimits<'_>,
+        ) -> Result<CommandOutput> {
+            unreachable!("this case does not run commands")
+        }
+    }
+
+    pub(crate) fn ctx_with_memory(
+        root: &std::path::Path,
+        memory: Option<Arc<crate::memory::Memory>>,
+    ) -> ToolCtx {
+        ToolCtx {
+            memory,
+            workspace: root.join("workspace"),
+            allow_outside_write: true,
+            protected: Vec::new(),
+            task_id: "t-memory".into(),
+            http: Arc::new(NoHttp),
+            clock: Arc::new(crate::clock::SystemClock),
+            commands: Arc::new(NoCommands),
+            allow_private_network: false,
+            shell_enabled: false,
+            cancel: Arc::new(crate::agent::CancelToken::new()),
+        }
+    }
 }
 
 fn spec(name: &str, description: &str, props: Value, required: &[&str]) -> ToolSpec {
