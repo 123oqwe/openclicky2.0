@@ -2522,6 +2522,7 @@ mod dictate_tests {
     }
 }
 
+#[cfg(test)]
 mod suggestion_tests {
     use openclicky_core::store::TaskRow;
 

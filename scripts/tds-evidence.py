@@ -151,6 +151,8 @@ ROWS = [
   "crates/core/src/routines.rs::weekly_picks_the_next_matching_day", ""),
  ("TC-RTN-004", "非法时间表被拒", "TC-RTN-004", "已实现",
   "crates/core/src/routines.rs::rejects_garbage", ""),
+ ("TC-DICT-006", "窗口里可以听写一句话当任务目标；秒数有界，空转写有话说", "TC-DICT-006", "部分",
+  "apps/desktop/src/main.rs::the_seconds_are_bounded", "dictate IPC 的守卫有测试；真实录音、转写与按钮流程需要真机与麦克风"),
  ("TC-SUG-006", "建议来自已完成任务：最新在前、同一目标只出现一次、空目标与未完成跳过", "TC-SUG-006", "已实现",
   "crates/core/src/suggest.rs::the_chips_are_newest_first_and_one_per_goal", "suggest::chips 接上真实来源；complete 与 completed_unverified 都算完成"),
  ("TC-SUG-007", "建议受预算约束：暂停时不出、恢复后出、上限与 limit 0 都遵守", "TC-SUG-007", "已实现",
