@@ -791,6 +791,42 @@ fn usage(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
     }))
 }
 
+/// The chips under the task box: things this person already asked for, newest first.
+///
+/// The budget in `core::suggest` had no producer, which is why that module read as
+/// unwired (#46). The source is the task history the shell already owns: a completed
+/// task is a request that worked, and repeating it is one click rather than retyping.
+fn suggestion_view(
+    budget: &openclicky_core::suggest::SuggestBudget,
+    now: chrono::DateTime<chrono::Utc>,
+    rows: &[&openclicky_core::store::TaskRow],
+) -> serde_json::Value {
+    let candidates: Vec<openclicky_core::suggest::Candidate> = rows
+        .iter()
+        .filter(|row| row.state == "completed")
+        .map(|row| openclicky_core::suggest::Candidate {
+            name: row.name.clone(),
+            goal: row.goal.clone(),
+        })
+        .collect();
+    let chips = openclicky_core::suggest::chips(budget, now, &candidates, 3);
+    serde_json::json!(chips
+        .iter()
+        .map(|c| serde_json::json!({ "name": c.name, "goal": c.goal }))
+        .collect::<Vec<_>>())
+}
+
+#[tauri::command]
+fn suggestions(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
+    let rows = state.store.list_tasks(None).map_err(|e| e.user_message())?;
+    let refs: Vec<&openclicky_core::store::TaskRow> = rows.iter().collect();
+    Ok(suggestion_view(
+        &openclicky_core::suggest::SuggestBudget::default(),
+        chrono::Utc::now(),
+        &refs,
+    ))
+}
+
 #[tauri::command]
 fn tasks(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
     let rows = state.store.list_tasks(None).map_err(|e| e.user_message())?;
@@ -1551,6 +1587,7 @@ fn main() {
             usage,
             tasks,
             task_detail,
+            suggestions,
             answer_question,
             permissions,
             health,
@@ -2413,6 +2450,55 @@ mod memory_tests {
 }
 
 #[cfg(test)]
+#[cfg(test)]
+mod suggestion_tests {
+    use super::*;
+    use openclicky_core::store::TaskRow;
+
+    fn row(name: &str, goal: &str, state: &str) -> TaskRow {
+        TaskRow {
+            id: name.into(),
+            name: name.into(),
+            goal: goal.into(),
+            state: state.into(),
+            checkpoint_json: "{}".into(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            heartbeat_at: None,
+            epoch: 1,
+            units: 0.0,
+            steps_done: 1,
+            result: None,
+            error_code: None,
+            owner: "test".into(),
+            retries: 0,
+            prompt_version: None,
+            tool_schema_version: None,
+            waiting_since: None,
+        }
+    }
+
+    #[test]
+    fn only_completed_tasks_become_chips() {
+        let a = row("整理截图", "把截图整理成清单", "completed");
+        let b = row("失败的", "不要出现", "failed");
+        let c = row("等待中", "也不要出现", "waiting_approval");
+        let rows = vec![&a, &b, &c];
+        let view = suggestion_view(
+            &openclicky_core::suggest::SuggestBudget::default(),
+            chrono::Utc::now(),
+            &rows,
+        );
+        let goals: Vec<&str> = view
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["goal"].as_str().unwrap())
+            .collect();
+        assert_eq!(goals, vec!["把截图整理成清单"]);
+    }
+}
+
 mod health_tests {
     use super::*;
 

@@ -449,6 +449,25 @@ const T = window.__TAURI__;
       } catch (e) { showError(e); }
     };
 
+    // A chip is one earlier request, put back in the box. Clicking fills the goal
+    // input rather than starting the task: the person may want to change a word.
+    async function refreshChips() {
+      try {
+        const chips = await invoke('suggestions');
+        const host = $('chips');
+        host.textContent = '';
+        for (const chip of chips) {
+          const button = el('button', { text: chip.name, cls: 'chip' });
+          button.onclick = () => {
+            const goal = $('goal');
+            if (goal) goal.value = chip.goal;
+          };
+          host.append(button);
+        }
+        host.hidden = chips.length === 0;
+      } catch (e) { /* the chips are an extra, not a feature that can fail the page */ }
+    }
+
     $('health').onclick = async () => {
       try {
         const report = await invoke('health');
@@ -457,6 +476,8 @@ const T = window.__TAURI__;
           .join('\n');
       } catch (e) { showError(e); }
     };
+
+    refreshChips();
 
     // Two clicks, two calls: the second one is the only one that carries
     // `confirmed`. A checkbox the page remembers would be one decision, and this
