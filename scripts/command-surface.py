@@ -41,7 +41,7 @@ CAPABILITIES = [
     ("what it remembers", ["memory_report", "remember", "forget"], ["memory", "remember", "forget"]),
     ("delete everything", ["wipe_all_data"], ["delete"]),
     ("screen self-test", ["selftest"], ["selftest"]),
-    ("dictate without the shell", [], ["dictate"]),
+    ("dictate a task", ["dictate"], ["dictate"]),
     ("schedule a routine", [], ["routine", "daemon"]),
     ("reload the config from disk", ["reload_config"], []),
     ("see and grant a system permission", ["permissions", "request_permission"], []),

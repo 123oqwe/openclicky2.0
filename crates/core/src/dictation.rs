@@ -204,6 +204,17 @@ pub struct DictationResult {
     pub charged_units: f64,
 }
 
+/// Who the finished transcript is for.
+///
+/// The hotkey path types into the frontmost app. The window asks for the text so it can
+/// put it in its own box, and typing it as well would send the same sentence somewhere
+/// the person is not looking (#57).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishTarget {
+    FocusedApp,
+    Caller,
+}
+
 impl DictationEngine {
     pub fn new(deps: Arc<Deps>) -> Self {
         let learned = deps
@@ -225,6 +236,12 @@ impl DictationEngine {
     }
 
     pub fn start(&self) -> Result<()> {
+        // The audio source accepts a second start and the engine then loses the first
+        // session, so the hotkey and the window could both record and each would stop
+        // the other's microphone. Refusing here is the only place that sees both.
+        if self.started.lock().unwrap().is_some() {
+            return Err(Error::State("已经在录音了".into()));
+        }
         self.deps.audio.start()?;
         *self.started.lock().unwrap() = Some(std::time::Instant::now());
         self.injected.lock().unwrap().clear();
@@ -302,6 +319,10 @@ impl DictationEngine {
     }
 
     pub fn finish(&self) -> Result<DictationResult> {
+        self.finish_with(FinishTarget::FocusedApp)
+    }
+
+    pub fn finish_with(&self, target_kind: FinishTarget) -> Result<DictationResult> {
         let clip = self.deps.audio.stop()?;
         *self.started.lock().unwrap() = None;
         if clip.duration_ms() < 200 {
@@ -340,6 +361,27 @@ impl DictationEngine {
             if edit_distance(&tail, candidate) > (candidate.chars().count() / 4).max(4) {
                 final_text = injected.clone();
             }
+        }
+
+        if target_kind == FinishTarget::Caller {
+            let units = self.deps.usage.meter(&crate::usage::MeterInput {
+                kind: crate::usage::UsageKind::Dictation,
+                task_id: None,
+                session_id: None,
+                step: None,
+                started_at: Utc::now(),
+                now: Utc::now(),
+                outcome: crate::usage::UsageOutcome::Completed,
+                task_already_charged: false,
+                tokens: None,
+            })?;
+            self.deps.emit(AppEvent::State(crate::voice::State::Idle));
+            return Ok(DictationResult {
+                final_text,
+                injected_text: injected,
+                outcome: None,
+                charged_units: units,
+            });
         }
 
         let target = self.deps.injector.focused().unwrap_or(TargetInfo {
