@@ -80,6 +80,6 @@ counted: 5 capabilities the app has and the terminal does not,
 | delete everything | `wipe_all_data` | `delete` | **both** |
 | screen self-test | `selftest` | `selftest` | **both** |
 | dictate a task | `dictate` | `dictate` | **both** |
-| schedule a routine | `routines`, `add_routine`, `delete_routine` | `routine`, `daemon` | **both** |
+| schedule a routine | `routines`, `add_routine`, `set_routine_enabled`, `delete_routine` | `routine`, `daemon` | **both** |
 | reload the config from disk | `reload_config` | — | **app only** |
 | see and grant a system permission | `permissions`, `request_permission` | — | **app only** |

@@ -506,12 +506,15 @@ fn main() -> anyhow::Result<()> {
             let store = openclicky_core::store::Store::open(&app.paths.db_file())?;
             match action {
                 RoutineAction::Add { spec, goal, name } => {
+                    // `user_message`, not `?`: BadRequest's Display is "bad request", and
+                    // the reason this file gives a person is the sentence about the goal.
                     let row = openclicky_core::routines::draft(
                         &spec,
                         &goal,
                         name.as_deref(),
                         chrono::Local::now(),
-                    )?;
+                    )
+                    .map_err(|e| anyhow::anyhow!("{}", e.user_message()))?;
                     store.upsert_routine(&row)?;
                     println!("routine {} ({})", row.id, row.name);
                     println!("  schedule: {spec}");

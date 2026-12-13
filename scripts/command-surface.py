@@ -42,7 +42,11 @@ CAPABILITIES = [
     ("delete everything", ["wipe_all_data"], ["delete"]),
     ("screen self-test", ["selftest"], ["selftest"]),
     ("dictate a task", ["dictate"], ["dictate"]),
-    ("schedule a routine", ["routines", "add_routine", "delete_routine"], ["routine", "daemon"]),
+    (
+        "schedule a routine",
+        ["routines", "add_routine", "set_routine_enabled", "delete_routine"],
+        ["routine", "daemon"],
+    ),
     ("reload the config from disk", ["reload_config"], []),
     ("see and grant a system permission", ["permissions", "request_permission"], []),
 ]

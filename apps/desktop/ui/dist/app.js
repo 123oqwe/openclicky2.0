@@ -469,14 +469,21 @@ const T = window.__TAURI__;
       }
     };
 
+    // The poll runs every two seconds, so an unconditional rebuild eats clicks that
+    // land mid-rebuild and can paint an old answer over a newer one. Redraw only when
+    // the list actually changed, the way the issues banner already does.
+    let lastRoutinesKey = null;
     function renderRoutines(rows) {
+      const key = JSON.stringify(rows);
+      if (key === lastRoutinesKey) return;
+      lastRoutinesKey = key;
       const host = $('routineList');
       host.textContent = '';
       for (const r of rows) {
-        const line = el('div', { cls: 'row' });
+        const line = el('div', { class: 'row' });
         const label = el('span', {
-          cls: 'muted',
-          text: `${r.name} · ${r.schedule} · ${r.next_run ? r.next_run.slice(0, 16).replace('T', ' ') : ''}`,
+          class: 'muted',
+          text: `${r.name} · ${r.schedule} · ${r.next_run}`,
         });
         const toggle = el('button', { text: r.enabled ? t('routine_off') : t('routine_on') });
         toggle.onclick = async () => {
@@ -489,7 +496,7 @@ const T = window.__TAURI__;
           catch (e) { showError(e); }
         };
         line.append(label, toggle, remove);
-        if (r.paused) line.append(el('span', { cls: 'pill', text: t('routine_paused') }));
+        if (r.paused) line.append(el('span', { class: 'pill', text: t('routine_paused') }));
         host.append(line);
       }
     }
@@ -515,7 +522,7 @@ const T = window.__TAURI__;
         const host = $('chips');
         host.textContent = '';
         for (const chip of chips) {
-          const button = el('button', { text: chip.name, cls: 'chip' });
+          const button = el('button', { text: chip.name, class: 'chip' });
           button.onclick = () => {
             const goal = $('goal');
             if (goal) goal.value = chip.goal;
