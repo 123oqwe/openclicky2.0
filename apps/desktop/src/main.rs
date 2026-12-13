@@ -2452,7 +2452,6 @@ mod memory_tests {
 #[cfg(test)]
 #[cfg(test)]
 mod suggestion_tests {
-    use super::*;
     use openclicky_core::store::TaskRow;
 
     fn row(name: &str, goal: &str, state: &str) -> TaskRow {
@@ -2484,7 +2483,7 @@ mod suggestion_tests {
         let b = row("失败的", "不要出现", "failed");
         let c = row("等待中", "也不要出现", "waiting_approval");
         let rows = vec![&a, &b, &c];
-        let view = suggestion_view(
+        let view = super::suggestion_view(
             &openclicky_core::suggest::SuggestBudget::default(),
             chrono::Utc::now(),
             &rows,
@@ -2499,6 +2498,7 @@ mod suggestion_tests {
     }
 }
 
+#[cfg(test)]
 mod health_tests {
     use super::*;
 

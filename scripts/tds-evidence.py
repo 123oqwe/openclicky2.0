@@ -151,6 +151,8 @@ ROWS = [
   "crates/core/src/routines.rs::weekly_picks_the_next_matching_day", ""),
  ("TC-RTN-004", "非法时间表被拒", "TC-RTN-004", "已实现",
   "crates/core/src/routines.rs::rejects_garbage", ""),
+ ("TC-SUG-006", "建议来自已完成任务：去重、最新在前、上限三个、暂停时不出现", "TC-SUG-006", "已实现",
+  "crates/core/src/suggest.rs::the_chips_are_newest_first_and_one_per_goal", "suggest::chips 接上真实来源；桌面 suggestions IPC 只喂事实"),
  ("TC-SUG-001", "6 点前/通话/专注不打扰", "TC-SUG-001", "部分",
   "crates/core/src/suggest.rs::no_suggestions_before_six", "预算决策有测试，但没有任何地方产出建议；接上需要生成器，见 #46"),
  ("TC-SUG-002", "连续 3 个早上忽略暂停并翻倍", "TC-SUG-002", "部分",

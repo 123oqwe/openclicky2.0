@@ -1,6 +1,8 @@
 //! Interruption budget for suggestions and next-step chips (SRC-PRD M6, M9).
-
-// UNWIRED: nothing emits or records suggestions yet, so the budget never runs. See #46.
+//!
+//! The chips come from the task history: `chips` picks the completed requests worth
+//! offering again, and the desktop shell asks for them under the task box. The budget
+//! is what decides whether offering them at all is welcome.
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Utc};
 
@@ -125,7 +127,7 @@ pub fn chips(
     let mut out: Vec<Candidate> = Vec::new();
     for candidate in recent {
         let goal = candidate.goal.trim();
-        if goal.is_empty() || seen.iter().any(|g| *g == goal) {
+        if goal.is_empty() || seen.contains(&goal) {
             continue;
         }
         seen.push(goal);
