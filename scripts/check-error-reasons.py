@@ -25,7 +25,9 @@ import rust_scan
 ROOT = Path(__file__).resolve().parent.parent
 CALL = re.compile(r"Error::(?:BadRequest|PolicyDenied)\s*\(")
 CJK = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
-TABLE = "Reason::"
+# A fully qualified path is the same constructor: `crate::error::Reason::new(..)` is what
+# a file without a `use` writes, and it has to count as being in the table.
+TABLE = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*::)*Reason::")
 
 
 def sources():
@@ -63,7 +65,7 @@ def main() -> int:
             # The constructors themselves live in the table, so a reason built by
             # one is already translated. Leading whitespace only: `TABLE in reason`
             # let `"… Reason:: …"` through as an exemption.
-            if not CJK.search(reason) or reason.lstrip().startswith(TABLE):
+            if not CJK.search(reason) or TABLE.match(reason.lstrip()):
                 continue
             line = text[: match.start()].count("\n") + 1
             site = " ".join(reason.split())[:90]

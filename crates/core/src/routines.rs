@@ -368,6 +368,42 @@ pub fn catch_up_once(schedule: &Schedule, now: DateTime<Local>) -> DateTime<Loca
     next_run(schedule, now)
 }
 
+/// The row a new routine becomes, from the two things a person types.
+///
+/// The CLI built this inline and the window needs the same row, so the guards live
+/// here: three failures of a routine with an empty goal is what the scheduler does
+/// with one, and finding out a day later is worse than being told now (#57).
+pub fn draft(
+    spec: &str,
+    goal: &str,
+    name: Option<&str>,
+    now: DateTime<Local>,
+) -> Result<crate::store::RoutineRow> {
+    let goal = goal.trim();
+    if goal.is_empty() {
+        return Err(crate::error::Error::BadRequest(crate::error::Reason::new(
+            "定时任务的目标不能为空",
+            "a routine needs a goal",
+        )));
+    }
+    let schedule = parse(spec)?;
+    let name = match name.map(str::trim) {
+        Some(name) if !name.is_empty() => name.to_string(),
+        _ => goal.chars().take(24).collect::<String>().trim().to_string(),
+    };
+    Ok(crate::store::RoutineRow {
+        id: new_id(),
+        name,
+        schedule: spec.trim().to_string(),
+        enabled: true,
+        next_run_at: Some(next_run(&schedule, now).with_timezone(&chrono::Utc)),
+        run_count: 0,
+        failures: 0,
+        last_result: None,
+        task_template: goal.to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +413,35 @@ mod tests {
     }
 
     /// A routine whose next run is already behind `now`, so a tick sees it as due.
+    #[test]
+    fn a_draft_names_itself_and_gets_a_next_run() {
+        let now = chrono::Local::now();
+        let row = draft("every 2 hours", "把下载目录按日期整理", None, now).unwrap();
+        assert!(row.name.starts_with("把下载目录按日期整理"), "{}", row.name);
+        assert!(row.next_run_at.is_some());
+        assert!(row.enabled);
+        assert_eq!(row.task_template, "把下载目录按日期整理");
+    }
+
+    #[test]
+    fn a_named_draft_keeps_its_name() {
+        let row = draft(
+            "daily at 09:00",
+            "看今天的邮件",
+            Some("早间邮件"),
+            chrono::Local::now(),
+        )
+        .unwrap();
+        assert_eq!(row.name, "早间邮件");
+    }
+
+    #[test]
+    fn an_empty_goal_or_a_bad_spec_is_refused() {
+        let now = chrono::Local::now();
+        assert!(draft("every 2 hours", "   ", None, now).is_err());
+        assert!(draft("whenever it feels right", "看邮件", None, now).is_err());
+    }
+
     fn due_row(id: &str, now: DateTime<Local>) -> crate::store::RoutineRow {
         crate::store::RoutineRow {
             id: id.to_string(),

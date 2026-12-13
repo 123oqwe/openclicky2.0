@@ -111,6 +111,9 @@ struct AppState {
     talk_shortcut: Arc<Mutex<Option<Shortcut>>>,
     /// A key change that arrived mid-utterance, waiting for the turn to end.
     rebind: Arc<Mutex<Rebinder>>,
+    /// Serialises routine writes against a wipe: the flag alone says "a wipe started",
+    /// not "no write is in flight".
+    wipe_lock: Arc<Mutex<()>>,
     /// Set while a wipe is running. New work is refused instead of being allowed to
     /// write a file into a directory the report is about to call deleted.
     wiping: Arc<std::sync::atomic::AtomicBool>,
@@ -437,6 +440,7 @@ fn build_state(
         tools,
         cancels: Arc::from(Mutex::new(HashMap::new())),
         wiping: Arc::from(std::sync::atomic::AtomicBool::new(false)),
+        wipe_lock: Arc::from(Mutex::new(())),
         dictation,
         app: app.clone(),
         dictation_shortcut: Arc::from(Mutex::new(None)),
@@ -789,6 +793,115 @@ fn usage(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
         "about_questions": remaining.floor(),
         "input_tokens": input_tokens, "output_tokens": output_tokens
     }))
+}
+
+/// Scheduled tasks, in the shell. The scheduler already runs while the window is open
+/// (see the minute thread in `build_state`); what was missing was a way to make one
+/// without a terminal (#57).
+fn routine_view(rows: &[openclicky_core::store::RoutineRow]) -> serde_json::Value {
+    serde_json::json!(rows
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "id": row.id,
+                "name": row.name,
+                "schedule": row.schedule,
+                "goal": row.task_template,
+                "enabled": row.enabled,
+                "run_count": row.run_count,
+                "failures": row.failures,
+                // Three failures pause it in the scheduler, so the card can say why a
+                // routine looks idle instead of leaving the person to guess.
+                "paused": row.failures >= 3,
+                // The row stores an instant in UTC; the schedule it came from is local,
+                // so the card shows a local time. Slicing the RFC3339 string showed the
+                // UTC clock with the offset cut off.
+                "next_run": row
+                    .next_run_at
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_default(),
+                "last_result": row.last_result,
+            })
+        })
+        .collect::<Vec<_>>())
+}
+
+#[tauri::command]
+fn routines(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
+    let rows = state.store.routines().map_err(|e| e.user_message())?;
+    Ok(routine_view(&rows))
+}
+
+#[tauri::command]
+fn add_routine(
+    state: TauriState<'_, AppState>,
+    spec: String,
+    goal: String,
+    name: Option<String>,
+) -> Result<serde_json::Value, String> {
+    // The lock, not the flag: a flag checked here can go up while the row is being
+    // written, and the upsert would then land in the database the wipe had just
+    // emptied and reopened.
+    {
+        let _gate = state
+            .wipe_lock
+            .lock()
+            .map_err(|_| "the wipe gate is poisoned".to_string())?;
+        if state.wiping.load(Ordering::SeqCst) {
+            return Err("正在删除本机数据，等它结束再加".into());
+        }
+        // The same door the CLI uses, so an empty goal or an unparseable schedule is
+        // refused identically on both surfaces.
+        let row =
+            openclicky_core::routines::draft(&spec, &goal, name.as_deref(), chrono::Local::now())
+                .map_err(|e| e.user_message())?;
+        state
+            .store
+            .upsert_routine(&row)
+            .map_err(|e| e.user_message())?;
+    }
+    routines(state)
+}
+
+#[tauri::command]
+fn set_routine_enabled(
+    state: TauriState<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    {
+        let _gate = state
+            .wipe_lock
+            .lock()
+            .map_err(|_| "the wipe gate is poisoned".to_string())?;
+        state
+            .store
+            .set_routine_enabled(&id, enabled)
+            .map_err(|e| e.user_message())?;
+        // Three failures leave `enabled` alone and pause the schedule instead, so the
+        // switch on its own would leave the routine idle while the card says it is on.
+        // Turning it back on is the moment the streak is meant to be forgiven.
+        if enabled {
+            openclicky_core::routines::resume(&state.store, &id).map_err(|e| e.user_message())?;
+        }
+    }
+    routines(state)
+}
+
+#[tauri::command]
+fn delete_routine(
+    state: TauriState<'_, AppState>,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .store
+        .delete_routine(&id)
+        .map_err(|e| e.user_message())?;
+    routines(state)
 }
 
 /// The chips under the task box: things this person already asked for, newest first.
@@ -1221,7 +1334,12 @@ async fn wipe_all_data(
     let store = state.store.clone();
     let secrets = state.secrets.clone();
     let db_file = state.paths.db_file();
+    // The gate lives inside the blocking closure: a `MutexGuard` held across `.await`
+    // makes the command's future non-`Send`, and the point is that nothing writes a
+    // routine between the flag going up and the database being removed.
+    let wipe_lock = state.wipe_lock.clone();
     let mut report = tauri::async_runtime::spawn_blocking(move || {
+        let _wipe = wipe_lock.lock();
         openclicky_core::deletion::execute(&paths, &store, secrets.as_ref())
     })
     .await
@@ -1639,6 +1757,10 @@ fn main() {
             tasks,
             task_detail,
             suggestions,
+            routines,
+            add_routine,
+            set_routine_enabled,
+            delete_routine,
             answer_question,
             permissions,
             health,
@@ -2503,6 +2625,51 @@ mod memory_tests {
 
 #[cfg(test)]
 #[cfg(test)]
+#[cfg(test)]
+#[cfg(test)]
+mod routine_tests {
+    use super::*;
+    use openclicky_core::store::RoutineRow;
+
+    fn row(name: &str, enabled: bool, failures: i64) -> RoutineRow {
+        RoutineRow {
+            id: name.into(),
+            name: name.into(),
+            schedule: "daily at 09:00".into(),
+            enabled,
+            next_run_at: Some(chrono::Utc::now()),
+            run_count: 3,
+            failures,
+            last_result: None,
+            task_template: "看今天的邮件".into(),
+        }
+    }
+
+    /// The card has to show the schedule and the next run, because "every Monday" is a
+    /// promise about the future and a row that does not say when is a row you cannot
+    /// check.
+    #[test]
+    fn the_card_shows_what_the_scheduler_will_do() {
+        let view = routine_view(&[row("早间邮件", true, 0)]);
+        let first = &view.as_array().unwrap()[0];
+        assert_eq!(first["schedule"], serde_json::json!("daily at 09:00"));
+        assert_eq!(first["enabled"], serde_json::json!(true));
+        assert_eq!(first["goal"], serde_json::json!("看今天的邮件"));
+        assert!(
+            first["next_run"].as_str().unwrap_or_default().len() > 10,
+            "a routine with no visible next run cannot be trusted: {first}"
+        );
+    }
+
+    /// Three failures pause a routine, so the count is the reason a chip looks idle.
+    #[test]
+    fn a_paused_routine_says_why() {
+        let view = routine_view(&[row("坏了", false, 3)]);
+        assert_eq!(view[0]["paused"], serde_json::json!(true));
+        assert_eq!(view[0]["failures"], serde_json::json!(3));
+    }
+}
+
 #[cfg(test)]
 mod dictate_tests {
     use super::*;

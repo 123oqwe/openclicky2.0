@@ -88,6 +88,17 @@
         <div class="row"><button id="recheckPerm" data-i18n="recheck">重新检查</button></div>
       </div>
 
+      <div id="routineStep">
+        <h2 data-i18n="routines">定时任务</h2>
+        <div class="muted" data-i18n="routine_hint">写在下面，窗口开着的时候每分钟检查一次。连坏三次会停下，直到你重新打开。</div>
+        <div class="row">
+          <input id="routineSpec" placeholder="例如：daily at 09:00" data-i18n-placeholder="routine_spec_placeholder" />
+          <input id="routineGoal" placeholder="例如：看今天的邮件" data-i18n-placeholder="routine_goal_placeholder" />
+          <button id="routineAdd" data-i18n="routine_add">加一条</button>
+        </div>
+        <div id="routineList"></div>
+      </div>
+
       <div id="memoryStep">
         <h2 data-i18n="memory">它记住的事</h2>
         <div class="muted" data-i18n="memory_hint">这里写的会进每一轮的提示词。写一句就记一句，重复的不会记两次。</div>

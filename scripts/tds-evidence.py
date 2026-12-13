@@ -151,6 +151,8 @@ ROWS = [
   "crates/core/src/routines.rs::weekly_picks_the_next_matching_day", ""),
  ("TC-RTN-004", "非法时间表被拒", "TC-RTN-004", "已实现",
   "crates/core/src/routines.rs::rejects_garbage", ""),
+ ("TC-RTN-005", "窗口里能建、启停、删定时任务；卡片说出下次运行时间与暂停原因", "TC-RTN-005", "部分",
+  "apps/desktop/src/main.rs::the_card_shows_what_the_scheduler_will_do", "routines::draft 一个门（CLI 与桌面共用）；卡片与调度线程有测试，窗口点击没有"),
  ("TC-DICT-007", "窗口听写只把文字交给调用方，不往焦点窗口打字；并发的第二次录音被拒", "TC-DICT-007", "已实现",
   "crates/core/tests/e2e_dictation.rs::a_caller_finish_returns_the_text_and_types_nothing", "FinishTarget::Caller + start 拒绝重叠；桌面只做守卫"),
  ("TC-DICT-008", "窗口里的听写按钮：秒数有界、空转写有话说", "TC-DICT-008", "部分",
