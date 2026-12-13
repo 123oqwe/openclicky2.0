@@ -1,0 +1,2 @@
+platform: any
+a-voice-turn-is-committed-by-the-recorder|python3 scripts/break-one.py crates/core/src/voice.rs "        // A cancelled ask returns before this point, so this charge measures a turn" "        return Ok((0.0, Utc::now()));"|cargo test -q -p openclicky-core --test e2e_ask asks_answers_points_and_charges_once
