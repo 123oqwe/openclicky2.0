@@ -506,30 +506,12 @@ fn main() -> anyhow::Result<()> {
             let store = openclicky_core::store::Store::open(&app.paths.db_file())?;
             match action {
                 RoutineAction::Add { spec, goal, name } => {
-                    if goal.trim().is_empty() {
-                        // The scheduler would create a task with no goal, fail it, and
-                        // pause the routine after three tries. Refusing here costs one
-                        // line and saves three confusing failures a day later.
-                        return Err(anyhow::anyhow!("the goal cannot be empty"));
-                    }
-                    let schedule = openclicky_core::routines::parse(&spec)?;
-                    let now = chrono::Local::now();
-                    let row = openclicky_core::store::RoutineRow {
-                        id: openclicky_core::routines::new_id(),
-                        name: name.unwrap_or_else(|| {
-                            goal.chars().take(24).collect::<String>().trim().to_string()
-                        }),
-                        schedule: spec.clone(),
-                        enabled: true,
-                        next_run_at: Some(
-                            openclicky_core::routines::next_run(&schedule, now)
-                                .with_timezone(&chrono::Utc),
-                        ),
-                        run_count: 0,
-                        failures: 0,
-                        last_result: None,
-                        task_template: goal.clone(),
-                    };
+                    let row = openclicky_core::routines::draft(
+                        &spec,
+                        &goal,
+                        name.as_deref(),
+                        chrono::Local::now(),
+                    )?;
                     store.upsert_routine(&row)?;
                     println!("routine {} ({})", row.id, row.name);
                     println!("  schedule: {spec}");

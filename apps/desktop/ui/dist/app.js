@@ -359,6 +359,7 @@ const T = window.__TAURI__;
 
         renderTasks(await invoke('tasks'));
         refreshChips();
+    refreshRoutines();
       } catch (e) { showError(e); }
     }
 
@@ -466,6 +467,46 @@ const T = window.__TAURI__;
       } finally {
         button.disabled = false;
       }
+    };
+
+    function renderRoutines(rows) {
+      const host = $('routineList');
+      host.textContent = '';
+      for (const r of rows) {
+        const line = el('div', { cls: 'row' });
+        const label = el('span', {
+          cls: 'muted',
+          text: `${r.name} · ${r.schedule} · ${r.next_run ? r.next_run.slice(0, 16).replace('T', ' ') : ''}`,
+        });
+        const toggle = el('button', { text: r.enabled ? t('routine_off') : t('routine_on') });
+        toggle.onclick = async () => {
+          try { renderRoutines(await invoke('set_routine_enabled', { id: r.id, enabled: !r.enabled })); }
+          catch (e) { showError(e); }
+        };
+        const remove = el('button', { text: t('routine_delete') });
+        remove.onclick = async () => {
+          try { renderRoutines(await invoke('delete_routine', { id: r.id })); }
+          catch (e) { showError(e); }
+        };
+        line.append(label, toggle, remove);
+        if (r.paused) line.append(el('span', { cls: 'pill', text: t('routine_paused') }));
+        host.append(line);
+      }
+    }
+
+    async function refreshRoutines() {
+      try { renderRoutines(await invoke('routines')); } catch (e) { showError(e); }
+    }
+
+    $('routineAdd').onclick = async () => {
+      const spec = $('routineSpec').value.trim();
+      const goal = $('routineGoal').value.trim();
+      if (!spec || !goal) return;
+      try {
+        renderRoutines(await invoke('add_routine', { spec, goal }));
+        $('routineSpec').value = '';
+        $('routineGoal').value = '';
+      } catch (e) { showError(e); }
     };
 
     async function refreshChips() {

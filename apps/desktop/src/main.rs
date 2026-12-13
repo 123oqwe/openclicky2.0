@@ -791,6 +791,83 @@ fn usage(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
     }))
 }
 
+/// Scheduled tasks, in the shell. The scheduler already runs while the window is open
+/// (see the minute thread in `build_state`); what was missing was a way to make one
+/// without a terminal (#57).
+fn routine_view(rows: &[openclicky_core::store::RoutineRow]) -> serde_json::Value {
+    serde_json::json!(rows
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "id": row.id,
+                "name": row.name,
+                "schedule": row.schedule,
+                "goal": row.task_template,
+                "enabled": row.enabled,
+                "run_count": row.run_count,
+                "failures": row.failures,
+                // Three failures pause it in the scheduler, so the card can say why a
+                // routine looks idle instead of leaving the person to guess.
+                "paused": row.failures >= 3,
+                "next_run": row.next_run_at.map(|t| t.to_rfc3339()).unwrap_or_default(),
+                "last_result": row.last_result,
+            })
+        })
+        .collect::<Vec<_>>())
+}
+
+#[tauri::command]
+fn routines(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
+    let rows = state.store.routines().map_err(|e| e.user_message())?;
+    Ok(routine_view(&rows))
+}
+
+#[tauri::command]
+fn add_routine(
+    state: TauriState<'_, AppState>,
+    spec: String,
+    goal: String,
+    name: Option<String>,
+) -> Result<serde_json::Value, String> {
+    if state.wiping.load(Ordering::SeqCst) {
+        return Err("正在删除本机数据，等它结束再加".into());
+    }
+    // The same door the CLI uses, so an empty goal or an unparseable schedule is
+    // refused identically on both surfaces.
+    let row = openclicky_core::routines::draft(&spec, &goal, name.as_deref(), chrono::Local::now())
+        .map_err(|e| e.user_message())?;
+    state
+        .store
+        .upsert_routine(&row)
+        .map_err(|e| e.user_message())?;
+    routines(state)
+}
+
+#[tauri::command]
+fn set_routine_enabled(
+    state: TauriState<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    state
+        .store
+        .set_routine_enabled(&id, enabled)
+        .map_err(|e| e.user_message())?;
+    routines(state)
+}
+
+#[tauri::command]
+fn delete_routine(
+    state: TauriState<'_, AppState>,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .store
+        .delete_routine(&id)
+        .map_err(|e| e.user_message())?;
+    routines(state)
+}
+
 /// The chips under the task box: things this person already asked for, newest first.
 ///
 /// The budget in `core::suggest` had no producer, which is why that module read as
@@ -1639,6 +1716,10 @@ fn main() {
             tasks,
             task_detail,
             suggestions,
+            routines,
+            add_routine,
+            set_routine_enabled,
+            delete_routine,
             answer_question,
             permissions,
             health,
@@ -2503,6 +2584,51 @@ mod memory_tests {
 
 #[cfg(test)]
 #[cfg(test)]
+#[cfg(test)]
+#[cfg(test)]
+mod routine_tests {
+    use super::*;
+    use openclicky_core::store::RoutineRow;
+
+    fn row(name: &str, enabled: bool, failures: i64) -> RoutineRow {
+        RoutineRow {
+            id: name.into(),
+            name: name.into(),
+            schedule: "daily at 09:00".into(),
+            enabled,
+            next_run_at: Some(chrono::Utc::now()),
+            run_count: 3,
+            failures,
+            last_result: None,
+            task_template: "看今天的邮件".into(),
+        }
+    }
+
+    /// The card has to show the schedule and the next run, because "every Monday" is a
+    /// promise about the future and a row that does not say when is a row you cannot
+    /// check.
+    #[test]
+    fn the_card_shows_what_the_scheduler_will_do() {
+        let view = routine_view(&[row("早间邮件", true, 0)]);
+        let first = &view.as_array().unwrap()[0];
+        assert_eq!(first["schedule"], serde_json::json!("daily at 09:00"));
+        assert_eq!(first["enabled"], serde_json::json!(true));
+        assert_eq!(first["goal"], serde_json::json!("看今天的邮件"));
+        assert!(
+            first["next_run"].as_str().unwrap_or_default().len() > 10,
+            "a routine with no visible next run cannot be trusted: {first}"
+        );
+    }
+
+    /// Three failures pause a routine, so the count is the reason a chip looks idle.
+    #[test]
+    fn a_paused_routine_says_why() {
+        let view = routine_view(&[row("坏了", false, 3)]);
+        assert_eq!(view[0]["paused"], serde_json::json!(true));
+        assert_eq!(view[0]["failures"], serde_json::json!(3));
+    }
+}
+
 #[cfg(test)]
 mod dictate_tests {
     use super::*;
