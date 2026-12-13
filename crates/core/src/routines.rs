@@ -695,6 +695,50 @@ mod tests {
         );
     }
 
+    /// The window's switch is not `resume`. That one means "try again now" and
+    /// stamps the slot to the present, so a daily 09:00 routine turned back on
+    /// in the evening fires within a minute. Turning it on forgives the
+    /// three-failure pause and leaves the saved slot where it was.
+    #[test]
+    fn switching_a_routine_on_clears_the_streak_without_moving_its_slot() {
+        let store = mem();
+        let slot = at(2026, 11, 24, 9, 0);
+        let row = crate::store::RoutineRow {
+            id: "r1".into(),
+            name: "inbox".into(),
+            schedule: "daily at 09:00".into(),
+            enabled: false,
+            next_run_at: Some(slot.with_timezone(&chrono::Utc)),
+            run_count: 2,
+            failures: 3,
+            last_result: Some("connection failed".into()),
+            task_template: "check inbox".into(),
+        };
+        store.upsert_routine(&row).unwrap();
+
+        assert!(store.set_routine_enabled("r1", true).unwrap());
+
+        let after = store.routines().unwrap().remove(0);
+        assert!(after.enabled);
+        assert_eq!(after.failures, 0, "the streak is what the switch forgives");
+        assert_eq!(
+            after.next_run_at, row.next_run_at,
+            "the slot stays; switching on is not a run"
+        );
+        assert_eq!(after.run_count, 2, "and it has not been counted as a run");
+        assert_eq!(after.last_result.as_deref(), Some("connection failed"));
+        assert!(
+            due_now(&store, at(2026, 11, 23, 20, 0), true, true, true)
+                .unwrap()
+                .is_empty(),
+            "evening is not 09:00, so the routine is not due"
+        );
+        assert!(
+            !store.set_routine_enabled("nope", true).unwrap(),
+            "an unknown id says so"
+        );
+    }
+
     #[test]
     fn a_row_paused_between_the_read_and_the_claim_is_not_claimed() {
         let store = mem();

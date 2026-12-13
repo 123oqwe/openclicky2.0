@@ -130,14 +130,21 @@ impl Store {
     }
 
     /// Turn a routine on or off without touching its schedule.
+    ///
+    /// On also clears the failure streak, in the same statement. Three failures
+    /// pause a routine while leaving it enabled, and the window's switch is how
+    /// that count is forgiven. A second write — `resume_routine`, which also
+    /// sets `next_run_at` to now — lets a tick claim the row and then have the
+    /// timestamp it just moved put back, which enqueues the slot again. Off
+    /// leaves the streak: turning it back on is the moment it is cleared.
     pub fn set_routine_enabled(&self, id: &str, enabled: bool) -> Result<bool> {
         let conn = self.write_guard()?;
-        let n = conn
-            .execute(
-                "UPDATE routines SET enabled = ?1 WHERE id = ?2",
-                params![if enabled { 1 } else { 0 }, id],
-            )
-            .map_err(map_err)?;
+        let sql = if enabled {
+            "UPDATE routines SET enabled = 1, failures = 0 WHERE id = ?1"
+        } else {
+            "UPDATE routines SET enabled = 0 WHERE id = ?1"
+        };
+        let n = conn.execute(sql, params![id]).map_err(map_err)?;
         Ok(n == 1)
     }
 

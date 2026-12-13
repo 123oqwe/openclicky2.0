@@ -333,7 +333,7 @@
 | `report` | `doctor` 那一行：后端名，或一个都没有时点名的 apt 包 | `crates/platform/src/tts.rs::the_speech_report_matches_what_this_platform_has` |
 | `delete_routine` | 删掉之后列表为空；再删同一个 id 返回 false | `crates/core/src/store/mod.rs::a_removed_routine_is_gone_and_a_missing_one_says_so` |
 | `new_id` | 两次生成不相同且非空 | `crates/core/src/routines.rs::ids_are_unique_and_not_empty` |
-| `set_routine_enabled` | 暂停只改 enabled：时间表、下一次到期、失败计数都不动；未知 id 返回 false | `crates/core/src/routines.rs::disabling_keeps_the_schedule_and_the_streak` |
+| `set_routine_enabled` | 关掉只改 enabled：时间表、下一次到期、失败计数都不动。打开则在同一条语句里把失败计数清零，不动时间表、下一次到期和上次结果，所以晚上重新打开的每日任务不会马上跑；未知 id 返回 false | `crates/core/src/routines.rs::disabling_keeps_the_schedule_and_the_streak`、`crates/core/src/routines.rs::switching_a_routine_on_clears_the_streak_without_moving_its_slot` |
 | `resume_routine` | 一条语句同时恢复启用、清空失败计数、置为到期（三条写并成一条，读代码可见；与认领交错的情形没有测试） | `crates/core/src/routines.rs::a_paused_routine_can_be_brought_back` |
 | `resume` | 三次失败暂停后能恢复：计数清零、重新启用、下一次 tick 到期；未知 id 报错 | `crates/core/src/routines.rs::a_paused_routine_can_be_brought_back` |
 | `release_claim` | 认领后建任务失败时把槽位退回：时间表与计数复原、失败计数保留、下一次 tick 会重试 | `crates/core/src/routines.rs::a_failed_enqueue_gives_the_slot_back` |

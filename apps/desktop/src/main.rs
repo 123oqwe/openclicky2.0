@@ -878,16 +878,15 @@ fn set_routine_enabled(
             .wipe_lock
             .lock()
             .map_err(|_| "the wipe gate is poisoned".to_string())?;
+        // One write, and not `resume`. Three failures pause a routine without
+        // turning it off, so the switch is what clears that streak — but resume
+        // also stamps `next_run_at` to now, and a daily routine switched on in
+        // the evening would then run within a minute. A tick between the two
+        // writes can enqueue the slot and then have that timestamp put back.
         state
             .store
             .set_routine_enabled(&id, enabled)
             .map_err(|e| e.user_message())?;
-        // Three failures leave `enabled` alone and pause the schedule instead, so the
-        // switch on its own would leave the routine idle while the card says it is on.
-        // Turning it back on is the moment the streak is meant to be forgiven.
-        if enabled {
-            openclicky_core::routines::resume(&state.store, &id).map_err(|e| e.user_message())?;
-        }
     }
     routines(state)
 }
