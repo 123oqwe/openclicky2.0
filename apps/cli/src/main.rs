@@ -496,7 +496,17 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 ModelAction::Use { name, base_url } => {
-                    let config = model_candidate(&app.config, &name, base_url, || app.provider())?;
+                    let config = model_candidate(&app.config, &name, base_url, || {
+                        let provider = app.provider();
+                        // A failed keychain or file read can also yield NoApiKey.
+                        if provider.is_err()
+                            && (app.secrets.degraded_reason().is_some()
+                                || app.secrets.file_problem().is_some())
+                        {
+                            return Err(anyhow!("could not read the key store"));
+                        }
+                        provider
+                    })?;
                     config.save(&app.paths.config_file())?;
                     println!("chat model: {}", config.provider.chat_model);
                 }
@@ -950,12 +960,37 @@ fn model_candidate(
     current_provider: impl FnOnce() -> anyhow::Result<Arc<dyn ChatProvider>>,
 ) -> anyhow::Result<Config> {
     let name = name.trim();
-    // `validate` only knows the field is non-empty, so a typo would be
-    // written down and surface as a failed request later. When the
-    // provider answers, check the name against what it actually offers;
-    // when it does not answer, save anyway rather than block a machine
-    // that is offline or pointed at an endpoint that lists nothing.
-    if let Ok(p) = current_provider() {
+    let mut config = current.clone();
+    config.provider.chat_model = name.to_string();
+    if let Some(url) = base_url {
+        config.provider.base_url = url;
+    }
+    let issues = config.issues();
+    if !issues.is_empty() {
+        for issue in &issues {
+            eprintln!("refused: {}", issue.text());
+        }
+        return Err(anyhow!("the model was not saved"));
+    }
+
+    let provider = current_provider();
+    if config.provider.base_url.trim_end_matches('/')
+        != current.provider.base_url.trim_end_matches('/')
+    {
+        let reason = match provider {
+            Ok(_) => "the current provider has a saved key",
+            Err(e) if matches!(e.downcast_ref(), Some(openclicky_core::Error::NoApiKey)) => {
+                return Ok(config);
+            }
+            Err(_) => "could not check for a saved key",
+        };
+        return Err(anyhow!(
+            "{reason}. Set the new address and key together in Settings."
+        ));
+    }
+
+    // Catch typos when the current provider answers. Offline changes still work.
+    if let Ok(p) = provider {
         if let Ok(models) = p.list_models() {
             if !models.iter().any(|m| same_model(m, name)) {
                 eprintln!("refused: {name} is not in the provider's list");
@@ -968,18 +1003,6 @@ fn model_candidate(
                 return Err(anyhow!("the model was not saved"));
             }
         }
-    }
-    let mut config = current.clone();
-    config.provider.chat_model = name.to_string();
-    if let Some(url) = base_url {
-        config.provider.base_url = url;
-    }
-    let issues = config.issues();
-    if !issues.is_empty() {
-        for issue in &issues {
-            eprintln!("refused: {}", issue.text());
-        }
-        return Err(anyhow!("the model was not saved"));
     }
     Ok(config)
 }
@@ -1336,12 +1359,23 @@ mod tests {
             &Config::default(),
             "shared",
             Some("https://new.example/v1".into()),
-            || Ok(Arc::new(Models(Ok(vec!["shared".into()])))),
+            || Ok(Arc::new(Models(|| Ok(vec!["shared".into()])))),
         );
         assert!(
             candidate.is_err(),
             "the saved key would be reused at a new address"
         );
+    }
+
+    #[test]
+    fn changing_the_address_or_entering_an_empty_model_never_queries_the_provider() {
+        let current = Config::default();
+        let provider = || -> anyhow::Result<Arc<dyn ChatProvider>> {
+            Ok(Arc::new(Models(|| panic!("unexpected model list request"))))
+        };
+        let url = "https://new.example/v1";
+        assert!(model_candidate(&current, "custom", Some(url.into()), provider).is_err());
+        assert!(model_candidate(&current, " ", None, provider).is_err());
     }
 
     #[test]
@@ -1372,7 +1406,7 @@ mod tests {
         let url = format!("{}/", current.provider.base_url);
         let select = |name| {
             model_candidate(&current, name, Some(url.clone()), || {
-                Ok(Arc::new(Models(Ok(vec!["available".into()]))))
+                Ok(Arc::new(Models(|| Ok(vec!["available".into()]))))
             })
         };
         assert!(select("available").is_ok());
@@ -1383,18 +1417,18 @@ mod tests {
     fn the_current_provider_allows_a_model_change_offline() {
         let current = Config::default();
         let config = model_candidate(&current, "custom", None, || {
-            Ok(Arc::new(Models(Err(openclicky_core::Error::Timeout))))
+            Ok(Arc::new(Models(|| Err(openclicky_core::Error::Timeout))))
         })
         .unwrap();
         assert_eq!(config.provider.base_url, current.provider.base_url);
         assert_eq!(config.provider.chat_model, "custom");
     }
 
-    struct Models(openclicky_core::Result<Vec<String>>);
+    struct Models(fn() -> openclicky_core::Result<Vec<String>>);
 
     impl ChatProvider for Models {
         fn list_models(&self) -> openclicky_core::Result<Vec<String>> {
-            self.0.clone()
+            (self.0)()
         }
 
         fn complete(&self, _: &ChatRequest) -> openclicky_core::Result<ChatResponse> {
