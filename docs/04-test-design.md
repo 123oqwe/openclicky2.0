@@ -245,7 +245,7 @@
 | `FakeInjector` | 注入 | 记录文本与目标 | 真实应用行为 |
 | `TestClock` | 时间 | 手动推进 | 时区夏令时 |
 
-CLI 的 `ask` 无需转写服务，见 `apps/cli/src/main.rs::a_typed_command_never_builds_the_transcriber`。`doctor --online` 使用合成的蓝色方块。`crates/platform/src/capture.rs::the_probe_decodes_as_a_blue_jpeg` 验证图片能解码，不证明远端模型会读图。
+CLI 的 `ask` 无需转写服务，见 `apps/cli/src/main.rs::a_typed_command_never_builds_the_transcriber`。`doctor --online` 使用合成的蓝色方块。`crates/platform/src/capture.rs::the_probe_decodes_as_a_blue_jpeg` 验证图片能以 JPEG 解码。两项测试均在离线环境运行，不能证明真实密钥有效、服务商支持图像输入或操作系统已授予录屏权限。
 
 ### 10 测试数据、版本与隔离
 
