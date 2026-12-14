@@ -853,6 +853,14 @@ struct SelfForgettingStore {
 }
 
 impl SelfForgettingStore {
+    fn durable() -> Self {
+        Self {
+            stored: Mutex::new(Vec::new()),
+            durable: true,
+            reason: Mutex::new(None),
+        }
+    }
+
     fn memory_only() -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             stored: Mutex::new(Vec::new()),
@@ -893,6 +901,62 @@ impl Secrets for SelfForgettingStore {
     fn degraded_reason(&self) -> Option<String> {
         self.reason.lock().unwrap().clone()
     }
+}
+
+#[test]
+fn a_failed_config_write_keeps_the_previous_settings() {
+    use openclicky_core::providers::{save_provider, KEY_NAME};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut config = Config::default();
+    config.provider.chat_model = "previous".into();
+    config.save(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let store = SelfForgettingStore::durable();
+    store
+        .set(KEY_NAME, &SecretString::from("original"))
+        .unwrap();
+
+    // Block the staged file even if the test runs as an administrator.
+    std::fs::create_dir(path.with_extension("toml.tmp")).unwrap();
+    config.provider.base_url = "https://new.example/v1".into();
+    let err = save_provider(
+        &mut config,
+        &path,
+        FakeHttp::json(200, r#"{"data":[{"id":"new"}]}"#),
+        &store,
+        Some(&SecretString::from("replacement")),
+        "new",
+    )
+    .unwrap_err();
+
+    assert_eq!(err.code(), "E_IO");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(store.get(KEY_NAME).unwrap().unwrap().expose() == "original");
+}
+
+#[test]
+fn a_failed_first_config_rename_leaves_no_saved_credential() {
+    use openclicky_core::providers::{save_provider, KEY_NAME};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    // Writing the sibling file succeeds. Replacing a directory with it fails.
+    std::fs::create_dir(&path).unwrap();
+    let store = SelfForgettingStore::durable();
+    let err = save_provider(
+        &mut Config::default(),
+        &path,
+        FakeHttp::json(200, r#"{"data":[{"id":"new"}]}"#),
+        &store,
+        Some(&SecretString::from("replacement")),
+        "new",
+    )
+    .unwrap_err();
+
+    assert_eq!(err.code(), "E_IO");
+    assert!(store.get(KEY_NAME).unwrap().is_none());
 }
 
 #[test]
