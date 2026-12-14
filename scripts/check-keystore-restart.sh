@@ -114,13 +114,14 @@ esac
 
 if [ "$status" -ne 0 ]; then
     echo "keystore: the key did not survive a restart"
-    exit 1
+else
+    echo "keystore: the key survived a restart"
 fi
-echo "keystore: the key survived a restart"
 
 # Linux has no system keychain. A lookup failure in this separate profile
 # must reach both commands, and must not be mistaken for an offline model list.
 if [ "$(uname -s)" = Linux ]; then
+    lookup_status=0
     profile="$scratch/unreadable"
     "$bin" --data-dir "$profile" model use original --base-url https://example.invalid/v1 >/dev/null || exit 1
     cp "$profile/config/config.toml" "$scratch/before" || exit 1
@@ -129,14 +130,17 @@ if [ "$(uname -s)" = Linux ]; then
     change_rc=$?
     if [ "$change_rc" -eq 0 ] || ! cmp -s "$profile/config/config.toml" "$scratch/before"; then
         echo "keystore: an unreadable store allowed a model change"
-        status=1
+        lookup_status=1
     fi
     report="$("$bin" --data-dir "$profile" doctor 2>&1)" || exit 1
     if [[ "$change" != *"encrypted file"* || "$report" != *"encrypted file"* ]]; then
         echo "keystore: model use or doctor lost the file diagnostic"
+        lookup_status=1
+    fi
+    if [ "$lookup_status" -eq 0 ]; then
+        echo "keystore: an unreadable store left the model unchanged and both commands reported why"
+    else
         status=1
     fi
-    [ "$status" -eq 0 ] || exit 1
-    echo "keystore: an unreadable store left the model unchanged and both commands reported why"
 fi
-exit 0
+exit "$status"
