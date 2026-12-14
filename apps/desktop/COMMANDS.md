@@ -39,12 +39,14 @@ CLI differ, and this is where that difference can be checked.
 - `usage`
 - `wipe_all_data`
 
-## CLI subcommands (`apps/cli/src/main.rs`, 16)
+## CLI subcommands (`apps/cli/src/main.rs`, 18)
 
 - `app`
+- `approve`
 - `ask`
 - `daemon`
 - `delete`
+- `deny`
 - `dictate`
 - `doctor`
 - `forget`
@@ -63,14 +65,14 @@ CLI differ, and this is where that difference can be checked.
 Every capability names the command that provides it on each side, and the
 script refuses a name that is not in the lists above. A row that says
 `CLI only` is the asymmetry #57 describes, written down where it can be
-counted: 5 capabilities the app has and the terminal does not,
+counted: 4 capabilities the app has and the terminal does not,
 0 the other way.
 
 | capability | app | CLI | |
 |---|---|---|---|
 | ask a question | `ask_text` | `ask`, `voice` | **both** |
 | run a task | `create_task` | `task` | **both** |
-| approve or deny a waiting call | `approve_task`, `deny_task` | — | **app only** |
+| approve or deny a waiting call | `approve_task`, `deny_task` | `approve`, `deny` | **both** |
 | answer a question the task asked | `answer_question` | — | **app only** |
 | watch a task | `tasks`, `task_detail` | — | **app only** |
 | see what was spent | `usage` | `usage` | **both** |
