@@ -4,7 +4,7 @@
 set -euo pipefail
 root="$(mktemp -d)"
 trap 'rm -rf "$root"' EXIT
-export HOME="$root/home" PREFIX="$root/bin" APPS_DIR="$root/apps"
+export HOME="$root/home" PREFIX="$root/bin" APPS_DIR="$root/Custom Apps"
 export XDG_DATA_HOME="$root/share" VERSION=v1.2.3 RELEASE_BASE="file://$root/release"
 export RELEASES_API="file://$root/latest.json" NO_LAUNCH=0
 mkdir -p "$root/release" "$PREFIX" "$HOME" "$root/shims"
@@ -50,8 +50,12 @@ printf '#!/bin/sh\necho "openclicky 1.2.3"\n' >"$root/release/$cli"
   fi
 ) >"$root/release/SHA256SUMS"
 
-sh -s <scripts/install.sh
+sh -s <scripts/install.sh | tee "$root/output"
 test -x "$PREFIX/openclicky"
+if [ "$cli" = openclicky-macos ] && ! grep -Fq "open \"$expected\"" "$root/output"; then
+  echo 'VIOLATION: the reopen hint must use the selected applications folder'
+  exit 1
+fi
 if [ ! -e "$expected" ] || [ ! -f "$MARKER" ] || [ "$(cat "$MARKER")" != "$expected" ]; then
   echo "VIOLATION: the release included $desktop but the installer did not launch $expected"
   exit 1

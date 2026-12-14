@@ -320,7 +320,11 @@ say "next:"
 if [ "$desktop_installed" = 1 ]; then
     say "  In the window, check the provider address before pasting your key."
     say "  Choose a chat model that accepts images, then save."
-    say "  \"$PREFIX/openclicky\" app     # reopen the window"
+    if [ "$os" = "macos" ]; then
+        say "  open \"$mac_app\"     # reopen the window"
+    else
+        say "  \"$PREFIX/openclicky\" app     # reopen the window"
+    fi
 else
     say "  CLI only. Set the provider address and model before entering any key."
 fi
