@@ -373,7 +373,7 @@ impl TaskRunner {
 
         // Charge one agent turn; long-running continuation is waived.
         let elapsed_long = now.signed_duration_since(task.created_at) > Duration::minutes(20);
-        let units = self.deps.usage.meter(&MeterInput {
+        let (units, charge) = self.deps.usage.charge_row(&MeterInput {
             kind: UsageKind::AgentStep,
             task_id: Some(task.id.clone()),
             session_id: None,
@@ -390,7 +390,7 @@ impl TaskRunner {
             } else {
                 None
             },
-        })?;
+        });
         task.units += units;
         task.steps_done += 1;
 
@@ -400,17 +400,20 @@ impl TaskRunner {
             } else {
                 response.text
             };
-            self.deps.store.record_step(&StepRecord {
-                task_id: task.id.clone(),
-                step: task.steps_done,
-                kind: "answer".into(),
-                tool: None,
-                request_json: None,
-                result_json: Some(json!({ "text": text }).to_string()),
-                ok: true,
-                code: None,
-                created_at: now,
-            })?;
+            self.deps.store.record_step_with_usage(
+                &StepRecord {
+                    task_id: task.id.clone(),
+                    step: task.steps_done,
+                    kind: "answer".into(),
+                    tool: None,
+                    request_json: None,
+                    result_json: Some(json!({ "text": text }).to_string()),
+                    ok: true,
+                    code: None,
+                    created_at: now,
+                },
+                &charge,
+            )?;
             let msg = text.clone();
             self.persist(
                 &mut task,
@@ -427,7 +430,7 @@ impl TaskRunner {
 
         let mut last_tool = None;
         for call in response.tool_calls {
-            let outcome = self.execute(&mut task, call)?;
+            let outcome = self.execute(&mut task, call, &charge)?;
             last_tool = Some(outcome.tool.clone().unwrap_or_default());
             if !matches!(task.state, TaskState::Running) {
                 return Ok(outcome);
@@ -577,11 +580,19 @@ impl TaskRunner {
         }
     }
 
-    fn execute(&self, task: &mut Task, call: crate::ports::ToolCall) -> Result<StepOutcome> {
+    fn execute(
+        &self,
+        task: &mut Task,
+        call: crate::ports::ToolCall,
+        charge: &crate::store::UsageRow,
+    ) -> Result<StepOutcome> {
         let name = call.name.clone();
         let args = call.arguments.clone();
 
         if name == "finish" {
+            // No step record on this path, so the charge goes on its own; the pair it
+            // would otherwise join does not exist (#38).
+            self.deps.store.insert_usage(charge)?;
             return self.finish(task, &args);
         }
         if name == "ask_user" {
@@ -738,7 +749,7 @@ impl TaskRunner {
                 args,
             },
         )?;
-        self.after_tool_with(task, name, outcome, Some(digest))
+        self.after_tool_with(task, name, outcome, Some(digest), Some(charge))
     }
 
     fn run_tool(&self, task: &Task, ctx: &ToolCtx, call: &PendingCall) -> Result<ToolOutcome> {
@@ -777,7 +788,7 @@ impl TaskRunner {
         name: String,
         outcome: ToolOutcome,
     ) -> Result<StepOutcome> {
-        self.after_tool_with(task, name, outcome, None)
+        self.after_tool_with(task, name, outcome, None, None)
     }
 
     fn after_tool_with(
@@ -786,6 +797,7 @@ impl TaskRunner {
         name: String,
         outcome: ToolOutcome,
         digest: Option<String>,
+        charge: Option<&crate::store::UsageRow>,
     ) -> Result<StepOutcome> {
         let now = self.deps.clock.now();
         let (ok, code, summary) = match &outcome {
@@ -797,7 +809,7 @@ impl TaskRunner {
             ),
             ToolOutcome::Failed { code, message } => (false, Some(code.clone()), message.clone()),
         };
-        self.deps.store.record_step(&StepRecord {
+        let record = StepRecord {
             task_id: task.id.clone(),
             step: task.steps_done,
             kind: "tool".into(),
@@ -807,7 +819,11 @@ impl TaskRunner {
             ok,
             code: code.clone(),
             created_at: now,
-        })?;
+        };
+        match charge {
+            Some(row) => self.deps.store.record_step_with_usage(&record, row)?,
+            None => self.deps.store.record_step(&record)?,
+        }
         let fenced = crate::prompt::wrap_tool_result(&name, &outcome.model_text());
         if !ok {
             crate::agent::push_fact(&mut task.checkpoint, format!("{name} 失败：{fenced}"));
