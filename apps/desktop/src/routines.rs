@@ -8,13 +8,13 @@ use crate::view::routine_view;
 use crate::AppState;
 
 #[tauri::command]
-pub fn routines(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
+pub(crate) fn routines(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
     let rows = state.store.routines().map_err(|e| e.user_message())?;
     Ok(routine_view(&rows))
 }
 
 #[tauri::command]
-pub fn add_routine(
+pub(crate) fn add_routine(
     state: TauriState<'_, AppState>,
     spec: String,
     goal: String,
@@ -45,7 +45,7 @@ pub fn add_routine(
 }
 
 #[tauri::command]
-pub fn set_routine_enabled(
+pub(crate) fn set_routine_enabled(
     state: TauriState<'_, AppState>,
     id: String,
     enabled: bool,
@@ -70,7 +70,7 @@ pub fn set_routine_enabled(
 }
 
 #[tauri::command]
-pub fn delete_routine(
+pub(crate) fn delete_routine(
     state: TauriState<'_, AppState>,
     id: String,
 ) -> Result<serde_json::Value, String> {
