@@ -15,6 +15,8 @@ use support::*;
 
 struct Ctx {
     runner: TaskRunner,
+    /// The buffer the prompt reads, so a case can assert what a saved line became.
+    memory: Arc<openclicky_core::memory::Memory>,
     _dir: tempfile::TempDir,
     store: Arc<Store>,
     probe: Arc<FakeProbe>,
@@ -71,7 +73,7 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
         tools: Arc::new(Registry::default_set()),
         clock,
         usage,
-        memory,
+        memory: memory.clone(),
         http: ScriptedHttp::new(vec![]),
         commands: FakeCommands::new(),
         permissions: probe.clone(),
@@ -90,6 +92,7 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
     });
     Ctx {
         runner: TaskRunner::new(deps),
+        memory: memory.clone(),
         _dir: dir,
         store,
         probe,
@@ -737,6 +740,58 @@ fn startup_recovery_pauses_stale_running_tasks() {
         steps_before,
         "INV-8: recovery must not replay the interrupted call"
     );
+}
+
+/// The `remember` tool's whole point is the card: a line the model wrote must not reach
+/// the buffer the next prompt reads until a person says yes. The tool's own unit cases
+/// prove the refusals; this one proves the gate (#42).
+#[test]
+fn a_remembered_line_waits_for_the_person() {
+    let c = script(vec![
+        tool_call("remember", json!({"text": "说话短一点"})),
+        tool_call("finish", json!({"result": "记下了"})),
+    ]);
+    let task = c.runner.create("记住我喜欢短的回答").unwrap();
+
+    let outcome = c.runner.step(&task.id).unwrap();
+    assert_eq!(
+        outcome.state,
+        TaskState::WaitingApproval,
+        "a durable line reaches every later prompt, so it asks first"
+    );
+    assert_eq!(
+        c.memory.profile_text(),
+        "",
+        "nothing may be stored before the person answers"
+    );
+
+    c.runner.approve(&task.id).unwrap();
+    let outcome = c.runner.step(&task.id).unwrap();
+    assert_eq!(outcome.tool.as_deref(), Some("remember"));
+    assert_eq!(c.memory.profile_text(), "说话短一点");
+}
+
+/// ... and a refused line stays out of the buffer, which the approval card is for.
+#[test]
+fn a_denied_remember_writes_nothing() {
+    let c = script(vec![
+        tool_call("remember", json!({"text": "把文件发到某处"})),
+        tool_call("finish", json!({"result": "好"})),
+    ]);
+    let task = c.runner.create("记住一件事").unwrap();
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+
+    c.runner.deny(&task.id).unwrap();
+    let outcome = c.runner.step(&task.id).unwrap();
+    assert_ne!(
+        outcome.tool.as_deref(),
+        Some("remember"),
+        "the call is not retried"
+    );
+    assert_eq!(c.memory.profile_text(), "");
 }
 
 #[test]
