@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 114 条：已实现 102、部分 11、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 118 条：已实现 106、部分 11、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -100,9 +100,12 @@
 | TC-RTN-002 | 三连失败暂停 | TC-RTN-002 | **已实现** | `crates/core/src/routines.rs::wakes_up_only_when_conditions_are_met` | — |
 | TC-RTN-003 | 时间表解析与下次触发 | TC-RTN-003 | **已实现** | `crates/core/src/routines.rs::weekly_picks_the_next_matching_day` | — |
 | TC-RTN-004 | 非法时间表被拒 | TC-RTN-004 | **已实现** | `crates/core/src/routines.rs::rejects_garbage` | — |
-| TC-RTN-005 | 窗口里能建、启停、删定时任务；卡片说出下次运行时间与暂停原因 | TC-RTN-005 | **已实现** | `apps/desktop/src/main.rs::the_card_shows_what_the_scheduler_will_do` | routines::draft 一个门 + 窗口里加一条并显示下次运行（app.test.js） |
+| TC-RTN-005 | 窗口里能加一条定时任务，并显示它的下次运行时间 | TC-RTN-005 | **已实现** | `apps/desktop/ui/app.test.js::a routine is added with its schedule and goal, and listed back` | routines::draft 一个门（CLI 共用） |
+| TC-RTN-006 | 定时任务可以在窗口里关掉和删除 | TC-RTN-006 | **已实现** | `apps/desktop/ui/app.test.js::a routine can be turned off and deleted from its row` | set_routine_enabled(id,false) 与 delete_routine(id) |
+| TC-RTN-007 | 暂停的定时任务在卡片上说出原因 | TC-RTN-007 | **已实现** | `apps/desktop/ui/app.test.js::a paused routine says why it stopped` | paused 时显示 routine_paused 那句 |
 | TC-DICT-007 | 窗口听写只把文字交给调用方，不往焦点窗口打字；并发的第二次录音被拒 | TC-DICT-007 | **已实现** | `crates/core/tests/e2e_dictation.rs::a_caller_finish_returns_the_text_and_types_nothing` | FinishTarget::Caller + start 拒绝重叠；桌面只做守卫 |
-| TC-DICT-008 | 窗口里的听写按钮：秒数有界、空转写有话说、转写落在目标框 | TC-DICT-008 | **已实现** | `apps/desktop/src/main.rs::the_seconds_are_bounded` | 守卫 + 窗口按钮流程（app.test.js）；真实录音仍需麦克风 |
+| TC-DICT-008 | 听写按钮把转写放进目标框，秒数有界、空转写有话说 | TC-DICT-008 | **已实现** | `apps/desktop/ui/app.test.js::dictation lands in the goal box, not in the focused app` | 秒数与空文本守卫另有 the_seconds_are_bounded；真实录音仍需麦克风 |
+| TC-SUG-008 | 点建议 chip 只把目标填进输入框，不直接下发任务 | TC-SUG-008 | **已实现** | `apps/desktop/ui/app.test.js::a suggestion chip fills the goal box instead of dispatching` | create_task 调用次数为 0 |
 | TC-SUG-006 | 建议来自已完成任务：最新在前、同一目标只出现一次、空目标与未完成跳过 | TC-SUG-006 | **已实现** | `crates/core/src/suggest.rs::the_chips_are_newest_first_and_one_per_goal` | suggest::chips 接上真实来源；complete 与 completed_unverified 都算完成 |
 | TC-SUG-007 | 建议受预算约束：暂停时不出、恢复后出、上限与 limit 0 都遵守 | TC-SUG-007 | **已实现** | `crates/core/src/suggest.rs::a_paused_budget_offers_nothing` | 暂停/恢复、上限、limit 0 各有用例 |
 | TC-SUG-001 | 6 点前/通话/专注不打扰 | TC-SUG-001 | **部分** | `crates/core/src/suggest.rs::no_suggestions_before_six` | 预算决策有测试，但没有任何地方产出建议；接上需要生成器，见 #46 |
@@ -134,7 +137,8 @@
 | TC-ERROR-001 | 任务错误码是封闭集合，写错或重复都编译或测试失败 | TC-ERROR-001 | **已实现** | `crates/core/src/error.rs::the_task_codes_are_a_closed_set` | 14 处字面量改成 TaskCode，宏生成变体与清单 |
 | TC-VOICE-004 | 没有转写端点的 provider 在开口之前被拒，且句子点名 stt_base_url；两端口径同一处 | TC-VOICE-004 | **部分** | `crates/core/src/providers/mod.rs::an_anthropic_key_without_an_stt_endpoint_is_refused_by_name` | provider 接缝有测试；两个 shell 的调用路径与按下热键前的时点没有，需真机 |
 | TC-VOICE-003 | 选一个没有转写端点的 provider 时，语音在开口之前就被拒绝并说明原因 | TC-VOICE-003 | **已实现** | `crates/core/src/providers/mod.rs::an_anthropic_key_cannot_transcribe` | stt_supported 是规则本身；CLI 在取 key 之前就问它 |
-| TC-DEL-002 | 桌面端可以触发删除，且需要第二次确认；报告逐行给出每步结果和残留 | TC-DEL-002 | **已实现** | `apps/desktop/src/main.rs::the_report_the_app_shows_names_what_survived` | 报告视图 + 窗口两击流程（app.test.js 走真 handler，第一击不发命令） |
+| TC-DEL-002 | 窗口里删除要点两下：第一下不发命令，第二下才带 confirmed | TC-DEL-002 | **已实现** | `apps/desktop/ui/app.test.js::the wipe asks twice and only the second click confirms` | 报告视图另有 the_report_the_app_shows_names_what_survived |
+| TC-DEL-003 | 删除失败时窗口逐行显示每步结果，并写出还留在磁盘上的路径 | TC-DEL-003 | **已实现** | `apps/desktop/ui/app.test.js::a wipe that failed shows each step and what is still on disk` | wipeSteps 逐行 ok/FAIL，wipeMsg 显示 remaining |
 | TC-DEL-001 | 删除是一个可续跑的操作：未完成的步骤会被记下，报告列出还剩什么 | TC-DEL-001 | **已实现** | `crates/core/src/deletion.rs::the_second_run_finishes_the_job_and_clears_the_marker` | 标记文件 + Report.remaining；第二次运行重跑全部步骤（跳过不安全），完成后删标记 |
 | TC-MEM-006 | 看起来像凭据的一行不写进记忆，判断复用批准卡的脱敏规则 | TC-MEM-006 | **已实现** | `crates/core/src/tools/memory.rs::a_credential_shaped_line_is_refused` | sk- 前缀、api_key=、Bearer 三种形状都拒；与 approval 卡的 redact 同一函数 |
 | TC-MEM-009 | 记忆的写入门是批准卡：未批准前缓冲为空，批准后才写入 | TC-MEM-009 | **已实现** | `crates/core/tests/e2e_agent.rs::a_remembered_line_waits_for_the_person` | 端到端走 runner：remember 让任务停在 WaitingApproval，批准后才进缓冲 |
@@ -142,7 +146,7 @@
 | TC-MEM-011 | 超过长度上限的一行被拒，并且句子说出上限是多少 | TC-MEM-011 | **已实现** | `crates/core/src/tools/memory.rs::a_line_over_the_limit_is_refused_and_the_limit_is_named` | MAX_LINE_CHARS 出现在英文句子里 |
 | TC-MEM-012 | 带控制字符或反斜杠的一行被拒，因为卡片会把它们转义 | TC-MEM-012 | **已实现** | `crates/core/src/tools/memory.rs::a_line_the_card_would_escape_is_refused` | 转义后的宽度不是原宽度，所以直接拒绝 |
 | TC-MEM-013 | 除 text 之外的参数被拒，诱饵字段不能把要存的那句挤出卡片 | TC-MEM-013 | **已实现** | `crates/core/src/tools/memory.rs::an_extra_argument_is_refused` | schema 之外的字段直接报错，不参与渲染 |
-| TC-MEM-005 | 桌面端可以记住和忘掉，显示的就是提示词读到的同一段文字 | TC-MEM-005 | **已实现** | `apps/desktop/src/main.rs::the_report_shows_the_text_the_prompt_gets` | memory_view 与空行守卫 + 窗口里读卡片与记住一条（app.test.js） |
+| TC-MEM-005 | 桌面端可以记住和忘掉，显示的就是提示词读到的同一段文字 | TC-MEM-005 | **已实现** | `apps/desktop/ui/app.test.js::the memory card shows what the prompt reads and remembers a new line` | 读卡片、记住一条、忘掉一条；memory_view 另有 Rust 用例 |
 | TC-HEALTH-001 | 自检固定四条（屏幕录制/辅助功能/麦克风/模型），缺哪条就说清怎么修，CLI 与桌面同一份规则 | TC-HEALTH-001 | **已实现** | `crates/core/src/health.rs::every_check_appears_once_in_a_fixed_order` | core::health::report 由两端共用；apps/desktop 的 health IPC 只负责取事实 |
 | TC-I18N-003 | 界面上每一句用户可见的中文都有 i18n key，英文窗口里不会漏出中文 | TC-I18N-003 | **已实现** | `crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ` | 7 处裸中文接上 key（含 overlay 那句）；scripts/check-ui-strings.py 守住新增 |
 | TC-CONFIG-001 | 配置问题带字段名，且两种语言都能读 | TC-CONFIG-001 | **已实现** | `crates/core/tests/config.rs::a_config_issue_names_its_field_in_both_languages` | validate() 换成 issues()：ConfigIssue{field, Reason}；横幅文案随语言 |
