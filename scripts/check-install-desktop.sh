@@ -61,6 +61,37 @@ if [ ! -e "$expected" ] || [ ! -f "$MARKER" ] || [ "$(cat "$MARKER")" != "$expec
   exit 1
 fi
 rm -f "$MARKER"
+if [ "$cli" = openclicky-macos ]; then
+  touch "$expected/previous-build"
+  cat >"$root/shims/mv" <<'EOF'
+#!/bin/sh
+if [ "$2" = "$APPS_DIR/OpenClicky.app" ] && [ ! -f "$1/previous-build" ]; then
+  echo "replacement failed" >&2
+  exit 1
+fi
+exec /bin/mv "$@"
+EOF
+  chmod +x "$root/shims/mv"
+  sh -s <scripts/install.sh >"$root/upgrade" 2>&1 || true
+  rm "$root/shims/mv"
+  if ! grep -q 'replacement failed' "$root/upgrade" || [ ! -f "$expected/previous-build" ] || [ -f "$MARKER" ]; then
+    cat "$root/upgrade"
+    echo 'VIOLATION: a failed upgrade must preserve the previous app without launching it'
+    exit 1
+  fi
+  echo 'ok: the old app survives a failed replacement'
+else
+  printf '#!/bin/sh\necho "libfixture.so => not found"\n' >"$root/shims/ldd"
+  chmod +x "$root/shims/ldd"
+  sh -s <scripts/install.sh >"$root/missing"
+  rm "$root/shims/ldd"
+  if grep -q 'In the window' "$root/missing" || ! grep -q 'doctor' "$root/missing" || [ -f "$MARKER" ]; then
+    cat "$root/missing"
+    echo 'VIOLATION: missing libraries require a diagnostic instead of window instructions'
+    exit 1
+  fi
+  echo 'ok: missing libraries lead to diagnostics without a launch'
+fi
 echo damaged >>"$root/release/$desktop"
 if sh -s <scripts/install.sh >"$root/retry" 2>&1 || ! grep -q 'does not match SHA256SUMS' "$root/retry"; then
   cat "$root/retry"

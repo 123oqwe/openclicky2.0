@@ -59,6 +59,16 @@ try {
         Write-Host "ok: selected and launched matching Windows setup for $suffix"
     }
     $requests.Clear()
+    $env:NO_LAUNCH = '1'
+    $hint = & "$PSScriptRoot/install.ps1" 6>&1 | Out-String
+    $open = $hint.IndexOf('openclicky.exe" app')
+    if (!$requests.Contains('start /S') -or $requests.Contains('start app') -or
+        $open -lt 0 -or $hint.IndexOf('In the window') -lt $open) {
+        throw "NO_LAUNCH must show how to open the app before configuring it. $hint"
+    }
+    Write-Host 'ok: NO_LAUNCH installs and shows how to open the window first'
+    $env:NO_LAUNCH = '0'
+    $requests.Clear()
     $setupExit = 1
     & "$PSScriptRoot/install.ps1"
     if (!$requests.Contains('start /S') -or $requests.Contains('start app')) {
