@@ -333,17 +333,22 @@ impl PointerOverlay for WindowOverlay {
     }
 }
 
+fn startup_config_and_issues(path: &std::path::Path) -> (Config, Vec<String>, Vec<String>) {
+    let (loaded, mut issues) = load_config_at_startup(path);
+    let config = loaded.unwrap_or_default();
+    // Reported, not enforced: a config with a missing model still starts, and the
+    // banner is how the user finds out why nothing works.
+    let from_config = config_issues(path, &config);
+    issues.extend(from_config.iter().cloned());
+    (config, issues, from_config)
+}
+
 fn build_state(
     app: &tauri::AppHandle,
     paths: Paths,
 ) -> Result<AppState, Box<dyn std::error::Error>> {
     paths.ensure()?;
-    let (loaded, mut issues) = load_config_at_startup(&paths.config_file());
-    let config = loaded.unwrap_or_default();
-    // Reported, not enforced: a config with a missing model still starts, and the
-    // banner is how the user finds out why nothing works.
-    let from_config = config_issues(&paths.config_file(), &config);
-    issues.extend(from_config.iter().cloned());
+    let (config, mut issues, from_config) = startup_config_and_issues(&paths.config_file());
     // A Wayland session cannot inject or draw a pointer, and the key press that does
     // nothing is otherwise indistinguishable from a bug in the app.
     let session = openclicky_platform::session::classify(
@@ -1904,6 +1909,24 @@ mod config_issue_tests {
             "the unreadable file has to survive so it can be repaired"
         );
         cleanup(&path);
+    }
+
+    #[test]
+    fn repairing_the_config_clears_the_startup_warning_and_keeps_the_session_notice() {
+        use openclicky_platform::session::{notice, Session};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "provider = [oops\n").unwrap();
+        let (mut config, mut issues, mut previous) = startup_config_and_issues(&path);
+        assert!(issues.iter().any(|line| line.contains("配置读不了")));
+
+        let session = notice(Session::Wayland).unwrap();
+        issues.push(session.to_string());
+        usable().save(&path).unwrap();
+        assert!(reload_from_disk(&path, &mut config).is_empty());
+        refresh_issues(&mut issues, &mut previous, &path, &config);
+        assert_eq!(issues, [session]);
     }
 
     #[test]
