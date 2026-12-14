@@ -101,7 +101,6 @@ const T = window.__TAURI__;
     // scroll jumped back to the top and any open 详情 collapsed. Cards are now
     // created once per id and patched in place; the host is never emptied.
     const lastMsg = new Map();   // id -> 最近一条 TaskUpdated.message
-    const lastCode = new Map();  // id -> error_code, when the payload carries one
     const expanded = new Set();  // 详情 打开着的任务
     const cards = new Map();     // id -> { node, parts, pendingSig, actionsSig }
     const LIVE = ['running', 'queued', 'waiting_user', 'waiting_approval'];
@@ -113,8 +112,8 @@ const T = window.__TAURI__;
       canceled: 'rec',
     };
 
-    function pendingBlock(t) {
-      const p = t.pending;
+    function pendingBlock(task) {
+      const p = task.pending;
       const box = el('div', { class: 'pending' });
       if (p.kind === 'approval') {
         box.append(el('div', { class: 'muted', text: t('approval_hint') }));
@@ -125,8 +124,8 @@ const T = window.__TAURI__;
           text: p.undoable ? t('undoable') : t('not_undoable'),
         }));
         const row = el('div', { class: 'row' });
-        row.append(act(t('approve'), () => invoke('approve_task', { id: t.id })));
-        row.append(act(t('deny'), () => invoke('deny_task', { id: t.id })));
+        row.append(act(t('approve'), () => invoke('approve_task', { id: task.id })));
+        row.append(act(t('deny'), () => invoke('deny_task', { id: task.id })));
         box.append(row);
       } else {
         box.append(el('div', { class: 'muted', text: t('waiting_answer') }));
@@ -134,7 +133,7 @@ const T = window.__TAURI__;
         const input = el('input', { attrs: { placeholder: t('answer_here') } });
         const row = el('div', { class: 'row' });
         row.append(input);
-        row.append(act(t('answer'), () => invoke('answer_question', { id: t.id, answer: input.value })));
+        row.append(act(t('answer'), () => invoke('answer_question', { id: task.id, answer: input.value })));
         box.append(row);
       }
       return box;
@@ -160,8 +159,8 @@ const T = window.__TAURI__;
       }
     }
 
-    function cardFor(t) {
-      const cached = cards.get(t.id);
+    function cardFor(task) {
+      const cached = cards.get(task.id);
       if (cached) return cached;
       const node = el('div', { class: 'card task' });
       const body = el('div', { class: 'body' });
@@ -181,27 +180,27 @@ const T = window.__TAURI__;
       body.append(title, msg, broken, code, pending, detail);
       node.append(body, actions);
       const card = { node, parts: { name, pill, msg, broken, code, pending, detail, actions }, pendingSig: null, actionsSig: null };
-      cards.set(t.id, card);
+      cards.set(task.id, card);
       return card;
     }
 
-    function patchCard(t) {
-      const card = cardFor(t);
+    function patchCard(task) {
+      const card = cardFor(task);
       const p = card.parts;
-      p.name.textContent = t.name;
-      p.pill.textContent = t.state;
-      p.pill.className = 'pill' + (PILL[t.state] ? ' ' + PILL[t.state] : '');
+      p.name.textContent = task.name;
+      p.pill.textContent = task.state;
+      p.pill.className = 'pill' + (PILL[task.state] ? ' ' + PILL[task.state] : '');
 
       // 最近一条 TaskUpdated.message wins; `result` is the fallback so a task
       // created before this window opened still has something to show.
-      const msg = lastMsg.get(t.id) || t.result || '';
+      const msg = lastMsg.get(task.id) || task.result || '';
       p.msg.textContent = msg;
       p.msg.hidden = !msg;
 
-      p.broken.textContent = t.checkpoint_error || '';
-      p.broken.hidden = !t.checkpoint_error;
+      p.broken.textContent = task.checkpoint_error || '';
+      p.broken.hidden = !task.checkpoint_error;
 
-      const code = t.error_code || lastCode.get(t.id) || '';
+      const code = task.error_code || '';
       p.code.textContent = '';
       p.code.hidden = !code;
       if (code) {
@@ -209,37 +208,36 @@ const T = window.__TAURI__;
         p.code.append(document.createTextNode(' ' + t('not_finished')));
       }
 
-      const pendingSig = t.pending ? JSON.stringify(t.pending) : '';
+      const pendingSig = task.pending ? JSON.stringify(task.pending) : '';
       if (pendingSig !== card.pendingSig) {
         card.pendingSig = pendingSig;
         p.pending.textContent = '';
-        if (t.pending) p.pending.append(pendingBlock(t));
+        if (task.pending) p.pending.append(pendingBlock(task));
       }
 
-      const actionsSig = LIVE.includes(t.state) ? 'live' : '';
+      const actionsSig = LIVE.includes(task.state) ? 'live' : '';
       if (actionsSig !== card.actionsSig) {
         card.actionsSig = actionsSig;
         p.actions.textContent = '';
         if (actionsSig) {
-          p.actions.append(act(t('details'), () => loadDetail(t.id, p.detail)));
-          p.actions.append(act(t('cancel'), () => invoke('cancel_task', { id: t.id })));
+          p.actions.append(act(t('details'), () => loadDetail(task.id, p.detail)));
+          p.actions.append(act(t('cancel'), () => invoke('cancel_task', { id: task.id })));
         }
       }
-      p.detail.hidden = !expanded.has(t.id);
+      p.detail.hidden = !expanded.has(task.id);
       return card;
     }
 
     function renderTasks(tasks) {
       const host = $('tasks');
       const alive = new Set();
-      const order = tasks.map((t) => { alive.add(t.id); return patchCard(t).node; });
+      const order = tasks.map((task) => { alive.add(task.id); return patchCard(task).node; });
       for (const [id, card] of cards) {
         if (alive.has(id)) continue;
         card.node.remove();
         cards.delete(id);
         expanded.delete(id);
         lastMsg.delete(id);
-        lastCode.delete(id);
       }
       // Reorder only the nodes that are actually out of place, so untouched
       // cards keep their scroll anchor.
@@ -799,7 +797,6 @@ const T = window.__TAURI__;
         case 'TaskUpdated':
           if (d && d.id) {
             if (d.message) lastMsg.set(String(d.id), String(d.message));
-            if (d.error_code) lastCode.set(String(d.id), String(d.error_code));
           }
           refresh();
           break;

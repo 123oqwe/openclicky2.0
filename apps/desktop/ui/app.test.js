@@ -9,9 +9,13 @@ const source = readFileSync(join(__dirname, 'dist/app.js'), 'utf8');
 // Run the shipped handlers. Drive refresh explicitly so no timers, network or
 // real credentials are needed. Only the fields used by the window are stubbed.
 async function openWindow(overrides = {}) {
-  function element() {
+  function element(tag) {
     return {
-      style: {}, children: [], value: '', textContent: '',
+      tag, style: {}, children: [], value: '', label: '',
+      set textContent(value) { this.label = value; this.children = []; },
+      get textContent() { return this.label + this.children.map(c => c.textContent).join(''); },
+      get firstElementChild() { return this.children[0]; },
+      insertBefore(item) { this.children.push(item); },
       addEventListener() {}, setAttribute() {},
       append(...items) { this.children.push(...items); },
       add(option) { this.value = option.value; },
@@ -37,7 +41,10 @@ async function openWindow(overrides = {}) {
   };
   const context = {
     window: { __TAURI__: { core: { invoke }, event: { listen() {} } } },
-    document: { getElementById: $, querySelectorAll: () => [], createElement: element },
+    document: {
+      getElementById: $, querySelectorAll: () => [], createElement: element,
+      createTextNode: textContent => ({ textContent }),
+    },
     Option: class { constructor(label, value) { this.value = value; } },
     setInterval() {},
   };
@@ -128,4 +135,57 @@ test('a failed save keeps the draft for retry and explicit reload clears it', as
   assert.equal($('baseUrl').value, 'https://saved.test/v1');
   assert.equal($('key').value, '');
   assert.equal($('save').disabled, true);
+});
+
+function descendants(node) {
+  return [node, ...(node.children || []).flatMap(descendants)];
+}
+
+for (const [label, command] of [
+  ['Approve', 'approve_task'], ['Deny', 'deny_task'], ['Cancel', 'cancel_task'],
+]) {
+  test(`a polled task can be acted on with ${label}`, async () => {
+    const approval = { kind: 'approval', tool: 'fs_write', summary: 'notes.txt' };
+    const waiting = command !== 'cancel_task';
+    const { $, refresh, calls } = await openWindow({
+      ui_strings: () => ({ approve: 'Approve', deny: 'Deny', cancel: 'Cancel', details: 'Details' }),
+      tasks: () => [{
+        id: 'a', name: 'Write', state: waiting ? 'waiting_approval' : 'running',
+        pending: waiting ? approval : null,
+      }],
+    });
+    assert.equal($('answer').textContent, '');
+    await refresh();
+    const buttons = descendants($('tasks')).filter(n => n.tag === 'button');
+    assert.ok(buttons.some(n => n.textContent === 'Details'));
+    if (waiting) assert.match($('tasks').textContent, /notes\.txt/);
+    await buttons.find(n => n.textContent === label).onclick();
+    assert.equal(calls.find(([cmd]) => cmd === command)[1].id, 'a');
+  });
+}
+
+test('the answer survives a task poll and reaches the right question', async () => {
+  const { $, refresh, calls } = await openWindow({
+    ui_strings: () => ({ answer: 'Reply' }),
+    tasks: () => [{
+      id: 'q', state: 'waiting_user', name: 'Plan',
+      pending: { kind: 'question', question: 'Which day?' },
+    }],
+  });
+  assert.match($('tasks').textContent, /Which day/);
+  descendants($('tasks')).find(n => n.tag === 'input').value = 'Friday';
+  await refresh();
+  await descendants($('tasks')).find(n => n.textContent === 'Reply' && n.tag === 'button').onclick();
+  const reply = calls.find(([cmd]) => cmd === 'answer_question')[1];
+  assert.equal(reply.id, 'q');
+  assert.equal(reply.answer, 'Friday');
+});
+
+test('a failed task shows its code without breaking refresh', async () => {
+  const { $ } = await openWindow({
+    ui_strings: () => ({ not_finished: 'Stopped' }),
+    tasks: () => [{ id: 'f', name: 'List', state: 'failed', error_code: 'E_AUTH' }],
+  });
+  assert.match($('tasks').textContent, /E_AUTH Stopped/);
+  assert.equal($('answer').textContent, '');
 });

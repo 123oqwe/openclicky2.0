@@ -135,6 +135,7 @@ struct TaskView {
     name: String,
     state: String,
     result: Option<String>,
+    error_code: Option<String>,
     waiting_since: Option<String>,
     pending: Option<PendingView>,
     /// Set when the checkpoint on disk cannot be read. The card must say so: an empty
@@ -198,8 +199,14 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
         name: row.name.clone(),
         state: row.state.clone(),
         result: row.result.clone(),
+        error_code: row.error_code.clone(),
         waiting_since: row.waiting_since.map(|t| t.to_rfc3339()),
-        pending: approval.or(question),
+        // A canceled task keeps its checkpoint. Only a waiting task can act on it.
+        pending: match row.state.as_str() {
+            "waiting_approval" => approval,
+            "waiting_user" => question,
+            _ => None,
+        },
         checkpoint_error,
     }
 }
@@ -1934,16 +1941,13 @@ mod shortcut_tests {
         assert_eq!(rebinder.release(false), None, "nothing was deferred");
     }
 
-    #[test]
-    fn a_task_whose_checkpoint_is_unreadable_says_so() {
-        // `unwrap_or_default()` turned a corrupt checkpoint into an empty card, which reads
-        // exactly like a task with nothing waiting.
-        let row = openclicky_core::store::TaskRow {
+    fn card_row(state: &str, checkpoint_json: String) -> TaskRow {
+        TaskRow {
             id: "t1".into(),
             name: "name".into(),
             goal: "goal".into(),
-            state: "running".into(),
-            checkpoint_json: "not json".into(),
+            state: state.into(),
+            checkpoint_json,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
             heartbeat_at: None,
@@ -1957,7 +1961,14 @@ mod shortcut_tests {
             prompt_version: None,
             tool_schema_version: None,
             waiting_since: None,
-        };
+        }
+    }
+
+    #[test]
+    fn a_task_whose_checkpoint_is_unreadable_says_so() {
+        // `unwrap_or_default()` turned a corrupt checkpoint into an empty card, which reads
+        // exactly like a task with nothing waiting.
+        let row = card_row("running", "not json".into());
         let view = task_view(&row, &openclicky_core::tools::Registry::default_set());
         assert!(
             view.checkpoint_error
@@ -1968,6 +1979,30 @@ mod shortcut_tests {
             view.checkpoint_error
         );
         assert!(view.pending.is_none(), "and show nothing it cannot know");
+    }
+
+    #[test]
+    fn only_a_waiting_card_offers_a_decision() {
+        let checkpoint = Checkpoint {
+            pending_call: Some(openclicky_core::agent::PendingCall {
+                name: "fs_write".into(),
+                args: serde_json::json!({"path": "notes.txt"}),
+            }),
+            ..Default::default()
+        };
+        let tools = Registry::default_set();
+        let mut row = card_row(
+            "waiting_approval",
+            serde_json::to_string(&checkpoint).unwrap(),
+        );
+        assert_eq!(task_view(&row, &tools).pending.unwrap().kind, "approval");
+        row.state = "canceled".into();
+        assert!(task_view(&row, &tools).pending.is_none());
+        row.state = "failed".into();
+        row.error_code = Some("E_AUTH".into());
+        let failure = serde_json::json!(task_view(&row, &tools));
+        assert_eq!(failure["error_code"], "E_AUTH");
+        assert!(failure["pending"].is_null());
     }
 
     #[test]
