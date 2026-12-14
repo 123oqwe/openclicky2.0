@@ -268,6 +268,25 @@ test('the wipe asks twice and only the second click confirms', async () => {
   assert.equal(wipes[0][1].confirmed, true);
 });
 
+test('a wipe that failed shows each step and what is still on disk', async () => {
+  const { $ } = await openWindow({
+    ui_strings: () => ({ wipe_done: 'Deleted' }),
+    wipe_all_data: () => ({
+      all_ok: false,
+      remaining: ['/tmp/workspace'],
+      steps: [
+        { step: '1/8 sqlite rows and handle', ok: true, detail: '' },
+        { step: '3/8 workspace and task artifacts', ok: false, detail: 'busy' },
+      ],
+    }),
+  });
+  await $('wipe').onclick();
+  await $('wipe').onclick();
+  assert.match($('wipeSteps').textContent, /ok\s+1\/8 sqlite rows and handle/);
+  assert.match($('wipeSteps').textContent, /FAIL 3\/8 workspace and task artifacts/);
+  assert.match($('wipeMsg').textContent, /\/tmp\/workspace/);
+});
+
 test('a routine is added with its schedule and goal, and listed back', async () => {
   let rows = [];
   const { $, calls } = await openWindow({
@@ -286,6 +305,36 @@ test('a routine is added with its schedule and goal, and listed back', async () 
   assert.equal(added[1].spec, 'daily at 09:00');
   assert.equal(added[1].goal, '看今天的邮件');
   assert.match($('routineList').textContent, /2026-12-14 09:00/);
+});
+
+test('a routine can be turned off and deleted from its row', async () => {
+  let rows = [{ id: 'r1', name: '早间邮件', schedule: 'daily at 09:00', goal: '看今天的邮件', enabled: true, failures: 0, paused: false, next_run: '2026-12-14 09:00' }];
+  const { $, calls } = await openWindow({
+    routines: () => rows,
+    set_routine_enabled: (args) => {
+      rows = rows.map(r => (r.id === args.id ? { ...r, enabled: args.enabled } : r));
+      return rows;
+    },
+    delete_routine: () => {
+      rows = [];
+      return rows;
+    },
+  });
+  const buttons = () => descendants($('routineList')).filter(n => n.tag === 'button');
+  await buttons()[0].onclick();
+  const toggle = calls.find(([cmd]) => cmd === 'set_routine_enabled');
+  assert.equal(toggle[1].id, 'r1');
+  assert.equal(toggle[1].enabled, false);
+  await buttons()[1].onclick();
+  assert.equal(calls.filter(([cmd]) => cmd === 'delete_routine').length, 1);
+});
+
+test('a paused routine says why it stopped', async () => {
+  const { $ } = await openWindow({
+    routines: () => [{ id: 'r1', name: '坏了', schedule: 'daily at 09:00', goal: '看今天的邮件', enabled: true, failures: 3, paused: true, next_run: '2026-12-14 09:00' }],
+    ui_strings: () => ({ routine_paused: 'paused: three failures in a row' }),
+  });
+  assert.match($('routineList').textContent, /paused: three failures in a row/);
 });
 
 test('dictation lands in the goal box, not in the focused app', async () => {
@@ -309,4 +358,8 @@ test('the memory card shows what the prompt reads and remembers a new line', asy
   await $('remember').onclick();
   assert.equal(calls.find(([cmd]) => cmd === 'remember')[1].text, '喜欢表格');
   assert.match($('memoryLines').textContent, /喜欢表格/);
+
+  $('forgetText').value = '短一点';
+  await $('forget').onclick();
+  assert.equal(calls.find(([cmd]) => cmd === 'forget')[1].needle, '短一点');
 });
