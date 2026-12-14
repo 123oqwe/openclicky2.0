@@ -11,7 +11,9 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DESKTOP = ROOT / "apps" / "desktop" / "src" / "main.rs"
+# Every source file of the shell, because a command may live in a module of its own:
+# `routines.rs` holds the four schedule commands (#33) and the surface is unchanged.
+DESKTOP = sorted((ROOT / "apps" / "desktop" / "src").glob("*.rs"))
 CLI = ROOT / "apps" / "cli" / "src" / "main.rs"
 OUT = ROOT / "apps" / "desktop" / "COMMANDS.md"
 
@@ -91,7 +93,7 @@ def cli_name(variant):
 
 
 def render():
-    desktop = sorted(set(TAURI.findall(DESKTOP.read_text(encoding="utf-8"))))
+    desktop = sorted(set([name for f in DESKTOP for name in TAURI.findall(f.read_text(encoding="utf-8"))]))
     body = CLI_ENUM.search(CLI.read_text(encoding="utf-8"))
     cli = sorted(set(CLI_VARIANT.findall(body.group(1)))) if body else []
     lines = [
@@ -129,7 +131,7 @@ def render():
 
 
 def main(argv):
-    desktop = sorted(set(TAURI.findall(DESKTOP.read_text(encoding="utf-8"))))
+    desktop = sorted(set([name for f in DESKTOP for name in TAURI.findall(f.read_text(encoding="utf-8"))]))
     body = CLI_ENUM.search(CLI.read_text(encoding="utf-8"))
     cli = sorted(set(CLI_VARIANT.findall(body.group(1)))) if body else []
     _, problems = gap_table(desktop, cli)
