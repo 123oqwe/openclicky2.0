@@ -126,6 +126,14 @@ enum Command {
         #[arg(long, default_value_t = false)]
         dry_run: bool,
     },
+    /// Say yes to the call a task is waiting on, from the terminal.
+    Approve {
+        id: String,
+    },
+    /// Say Not now: the task pauses instead of asking again for 30 minutes.
+    Deny {
+        id: String,
+    },
     Selftest {
         #[arg(long)]
         out: Option<PathBuf>,
@@ -320,6 +328,8 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Task { goal, dry_run } => task(&app, &goal, dry_run),
+        Command::Approve { id } => verdict(&app, &id, true),
+        Command::Deny { id } => verdict(&app, &id, false),
         Command::Memory => {
             let memory = Memory::load(&app.paths.memory_dir())?;
             let profile = memory.profile_text();
@@ -989,6 +999,23 @@ fn runner_for(app: &App, workspace: std::path::PathBuf) -> anyhow::Result<TaskRu
         })),
     });
     Ok(TaskRunner::new(agent_deps))
+}
+
+/// Approve or deny the call a task is waiting on.
+///
+/// Without this the terminal was a dead end: a task that reached `WaitingApproval`
+/// had nobody to answer it, because only the window could (#57). The work is the
+/// runner's; this is the door.
+fn verdict(app: &App, id: &str, approve: bool) -> anyhow::Result<()> {
+    let runner = runner_for(app, app.paths.workspace_dir())?;
+    if approve {
+        runner.approve(id)?;
+        println!("approved: {id}");
+    } else {
+        runner.deny(id)?;
+        println!("denied: {id}");
+    }
+    Ok(())
 }
 
 fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {

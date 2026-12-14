@@ -32,7 +32,7 @@ CLI_VARIANT = re.compile(r"^    ([A-Z][A-Za-z0-9]*)", re.M)
 CAPABILITIES = [
     ("ask a question", ["ask_text"], ["ask", "voice"]),
     ("run a task", ["create_task"], ["task"]),
-    ("approve or deny a waiting call", ["approve_task", "deny_task"], []),
+    ("approve or deny a waiting call", ["approve_task", "deny_task"], ["approve", "deny"]),
     ("answer a question the task asked", ["answer_question"], []),
     ("watch a task", ["tasks", "task_detail"], []),
     ("see what was spent", ["usage"], ["usage"]),
