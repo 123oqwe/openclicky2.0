@@ -1608,6 +1608,7 @@ mod config_issue_tests {
     /// rebuilt its provider or kept the one it made first.
     struct RecordingHttp {
         urls: std::sync::Mutex<Vec<String>>,
+        models: std::sync::Mutex<Vec<serde_json::Value>>,
     }
 
     impl openclicky_core::ports::HttpTransport for RecordingHttp {
@@ -1624,9 +1625,10 @@ mod config_issue_tests {
             &self,
             url: &str,
             _h: &[(String, String)],
-            _b: &serde_json::Value,
+            body: &serde_json::Value,
             _t: std::time::Duration,
         ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
+            self.models.lock().unwrap().push(body["model"].clone());
             self.urls.lock().unwrap().push(url.to_string());
             Ok(reply())
         }
@@ -1695,6 +1697,7 @@ mod config_issue_tests {
         // address and this test is the only thing that says so.
         let http = std::sync::Arc::new(RecordingHttp {
             urls: std::sync::Mutex::new(Vec::new()),
+            models: std::sync::Mutex::new(Vec::new()),
         });
         let mut first = usable();
         first.provider.base_url = "http://one.test".into();
@@ -1705,9 +1708,14 @@ mod config_issue_tests {
             config: config.clone(),
         };
 
-        let req = openclicky_core::ports::ChatRequest::simple("m", "s", "u");
+        // A task runner built before onboarding still has the empty startup model.
+        let req = openclicky_core::ports::ChatRequest::simple("", "s", "u");
         chat.complete(&req).unwrap();
-        config.write().unwrap().provider.base_url = "http://two.test".into();
+        {
+            let mut cfg = config.write().unwrap();
+            cfg.provider.base_url = "http://two.test".into();
+            cfg.provider.deep_model = "chosen-deep".into();
+        }
         chat.complete(&req).unwrap();
 
         let urls = http.urls.lock().unwrap().clone();
@@ -1726,6 +1734,19 @@ mod config_issue_tests {
             "the second call must use the saved address, got: {}",
             urls[1]
         );
+        assert_eq!(
+            *http.models.lock().unwrap(),
+            vec![
+                serde_json::json!("gpt-4o-mini"),
+                serde_json::json!("chosen-deep"),
+            ]
+        );
+        *config.write().unwrap() = Config::default();
+        assert!(matches!(
+            chat.complete(&req),
+            Err(openclicky_core::error::Error::NoModel)
+        ));
+        assert_eq!(http.urls.lock().unwrap().len(), 2);
     }
 
     fn scratch(name: &str) -> PathBuf {

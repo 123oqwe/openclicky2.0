@@ -22,6 +22,8 @@ struct Ctx {
     probe: Arc<FakeProbe>,
     clock: Arc<FakeClock>,
     chat: Arc<ScriptedChat>,
+    screen: Arc<FakeScreen>,
+    gate: Arc<openclicky_core::privacy::CaptureGate>,
 }
 
 fn script(responses: Vec<ChatResponse>) -> Ctx {
@@ -48,6 +50,15 @@ fn script_with_memory(responses: Vec<ChatResponse>, prefs: &[&str]) -> Ctx {
 }
 
 fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatResponse>) -> Ctx {
+    script_configured(store, dir, responses, |_| {})
+}
+
+fn script_configured(
+    store: Arc<Store>,
+    dir: tempfile::TempDir,
+    responses: Vec<ChatResponse>,
+    configure: impl FnOnce(&mut AgentDeps),
+) -> Ctx {
     let chat = ScriptedChat::new(responses);
     let chat_handle = chat.clone();
     // Deterministic time: the approval windows are minutes wide, so tests move
@@ -67,7 +78,9 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let probe = FakeProbe::allowing();
-    let deps = Arc::new(AgentDeps {
+    let screen = FakeScreen::new();
+    let gate = Arc::new(openclicky_core::privacy::CaptureGate::default());
+    let mut deps = AgentDeps {
         store: store.clone(),
         chat,
         tools: Arc::new(Registry::default_set()),
@@ -77,8 +90,8 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
         http: ScriptedHttp::new(vec![]),
         commands: FakeCommands::new(),
         permissions: probe.clone(),
-        screen: FakeScreen::new(),
-        capture_gate: Arc::new(openclicky_core::privacy::CaptureGate::default()),
+        screen: screen.clone(),
+        capture_gate: gate.clone(),
         workspace,
         // The test workspace is not the app's config; the protected-path tests pass
         // their own list to prove the guard, these do not need one.
@@ -89,9 +102,12 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
         allow_domains: Vec::new(),
         shell_enabled: false,
         events: None,
-    });
+    };
+    configure(&mut deps);
     Ctx {
-        runner: TaskRunner::new(deps),
+        runner: TaskRunner::new(Arc::new(deps)),
+        screen,
+        gate,
         memory: memory.clone(),
         _dir: dir,
         store,
@@ -604,6 +620,69 @@ fn approval_lets_the_action_run_once() {
         c.store.pending_approvals().unwrap().is_empty(),
         "the granted call is no longer pending"
     );
+}
+
+#[test]
+fn a_routine_runs_without_opening_the_screen_gate() {
+    use openclicky_core::routines;
+    let c = script(vec![ScriptedChat::text("ok")]);
+    let now = c.clock.now_utc().with_timezone(&chrono::Local);
+    let mut row = routines::draft("every 30 minutes", "summarise", None, now).unwrap();
+    row.next_run_at = Some(c.clock.now_utc());
+    c.store.upsert_routine(&row).unwrap();
+    let fired = routines::tick(&c.store, now, true, true, true, &|goal| {
+        c.runner.create(goal).map(|t| t.id)
+    })
+    .unwrap();
+    assert_eq!(fired.len(), 1);
+    let done = c.runner.run(&fired[0].1, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    let sent = c.chat.last_request().unwrap();
+    assert_eq!(
+        (c.gate.opens(), c.screen.capture_count(), sent.images.len()),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn an_exhausted_budget_returns_after_one_pause() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let pauses = Arc::new(AtomicUsize::new(0));
+    let count = pauses.clone();
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    let stop = token.clone();
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![],
+        |deps| {
+            deps.usage = Arc::new(UsageMeter::new(
+                deps.store.clone(),
+                deps.clock.clone(),
+                Default::default(),
+                0.0,
+                1.0,
+            ));
+            deps.events = Some(Arc::new(move |event| {
+                if let openclicky_core::AppEvent::TaskUpdated {
+                    state: TaskState::Paused,
+                    ..
+                } = event
+                {
+                    // Bound the failing case too. A second pause would otherwise loop forever.
+                    if count.fetch_add(1, Ordering::SeqCst) > 0 {
+                        stop.cancel();
+                    }
+                }
+            }));
+        },
+    );
+    let task = c.runner.create("wait for budget").unwrap();
+    let done = c.runner.run(&task.id, &token).unwrap();
+    assert_eq!(pauses.load(Ordering::SeqCst), 1);
+    assert_eq!(done.state, TaskState::Paused);
+    assert_eq!(c.gate.opens(), 0);
+    assert!(c.chat.last_request().is_none());
 }
 
 #[test]
