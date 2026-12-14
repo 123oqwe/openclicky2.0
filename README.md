@@ -20,37 +20,67 @@ Windows, in PowerShell:
 irm https://raw.githubusercontent.com/123oqwe/openclicky2.0/main/scripts/install.ps1 | iex
 ```
 
-That installs `openclicky` into `~/.local/bin`. On a fresh macOS that directory is not on
-your PATH yet, so the script prints the one line that adds it and you paste it once.
-Where the release carries a desktop shell for your machine, the script installs that too:
-`OpenClicky.app` on macOS, the window unpacked from the `.deb` plus a menu entry on Linux,
-and the installer on Windows. Then it starts it.
+The installer reads the latest GitHub release, even when the script comes from
+`main`. Set `VERSION` to a release tag to pin both downloads. The CLI goes in
+`~/.local/bin` by default. Use the full path printed by the installer if
+`openclicky` is not on your PATH. `PREFIX` changes the CLI destination and
+`NO_LAUNCH=1` skips opening the window.
 
-On Linux a release is two artifacts: the `openclicky` command, and the desktop shell that
-opens the window. Each needs its own set of shared libraries, and they fail in opposite
-directions.
+The v2.2.0 downloads target Apple Silicon, x64 Windows and x86_64 Linux.
+The installer checks SHA-256 against the release manifest. The manifest is
+unsigned and the macOS app is ad-hoc signed without notarization. Linux
+needs the CLI libraries and, separately, WebKitGTK for the window.
+`openclicky doctor` reports missing desktop libraries.
 
-The command links the wayland client, `libxkbcommon` and ALSA, so a machine missing one of
-them cannot start it at all. The loader stops before the program does, and its message names
-a soname, never the package that provides it. Nothing inside the program can report that,
-because the program is what did not start. The installer checks those before it declares
-success, and names the apt package.
+## First question with your own API key
 
-The window needs more, and the command needs none of it: webkit2gtk, JavaScriptCore and
-libsoup. A machine without them still runs `openclicky doctor`, `ask` and `task` normally.
-`openclicky app` is what fails. So the installer covers them too, and `openclicky doctor`
-names whichever are still missing, in case a partial install got past it.
+1. **Choose the provider first.** The default is OpenAI. For another
+   OpenAI-compatible endpoint on v2.2.0, use the fresh setup below to set the
+   address before entering a key. Confirm the destination before fetching
+   models. Choose an image-capable chat model and save. Linux users who want
+   persistence can opt into local file storage. The decryption key lives in
+   the same data directory.
+2. **Try text first.** Bring a harmless test window to the foreground. Allow
+   screen recording when asked. A typed question can send the screen to your
+   provider and incur charges. Ask “Which button should I click?” in the
+   window or run `openclicky ask --text "Which button should I click?"`.
+3. **Try voice.** Allow microphone access. Hold `Ctrl+Alt+Space`, speak and
+   release. `Ctrl+Alt+O` recalls the window. The API must also accept audio
+   transcription with the configured key. Listing a model alone does not
+   establish image, streaming, transcription or tool support.
 
-The artifacts are ad-hoc signed, not notarized. macOS blocks the first launch and you have to
-allow it under System Settings → Privacy & Security. That is a known gap, not something you
-did wrong.
+### Fresh setup for a custom endpoint
 
-`PREFIX` changes the destination (default `~/.local/bin`). `VERSION` pins a release tag.
+Quit the desktop app first. Use this sequence only with no existing key or
+configuration. Replace both placeholders with the model ID and the trusted
+API base URL, including its version path. Use HTTPS for remote providers.
 
-The rest of this page is in Chinese. The next section is about building from source, which
-you do not need if the one-liner above worked.
+```sh
+openclicky model use "<vision-model-id>" --base-url "https://example.com/v1"
+openclicky doctor
+```
 
-## Requirements
+Check the saved address in the config file printed by `doctor`. Reopen with
+`openclicky app` and enter the key in the masked field. Stop if the address
+changes. For CLI-only setup, `openclicky set-key` reads standard input until
+EOF. Use `--remember-file` only if you accept file storage. Terminal input can
+echo. Keep keys out of shell commands and logs. Relaunch the app after CLI
+changes.
+
+`openclicky doctor` is offline. `openclicky doctor --online` contacts the
+provider and may cost money. See [compatible endpoints](docs/07-compatible-endpoints.md)
+for the API routes and speech settings.
+
+### 首次使用排查
+
+- `openclicky app` 提示找不到桌面端时，先看安装输出。只装好 CLI 也能跑 `doctor`。
+- `openclicky model list` 列出服务商返回的模型。选择支持图片输入的聊天模型。模型列表里也可能有嵌入或音频模型。
+- 如果缺少屏幕录制权限，在 macOS 的系统设置 → 隐私与安全性里授权提问的程序，重新打开后再试。听写、注入按键另需辅助功能权限。
+- 能打字提问但语音失败时，检查麦克风权限、转写接口和模型。用 `openclicky usage` 查看已记录的用量。
+
+## Build from source (optional)
+
+### Requirements
 
 - **Rust 1.95.0**。`rust-toolchain.toml` 已锁定版本，装了 [rustup](https://rustup.rs) 就会自动用对。
 - **macOS**：`xcode-select --install`。
@@ -60,7 +90,7 @@ you do not need if the one-liner above worked.
   - 屏幕录制：提问要用，必须给。
   - 辅助功能：听写与工具要注入按键，必须给。
 
-## Build and run
+### Build and run
 
 三个平台同一套命令，只有最后一步的路径不同：
 
@@ -93,50 +123,7 @@ displays: 1
   screen0 3024x1964 @ 2.00 origin (0,0) primary
 ```
 
-## First run
-
-三步。每步都写了失败时你看到什么。
-
-**1. 设 key。** key 从标准输入读，不进命令行历史。
-
-```bash
-./target/release/openclicky set-key
-# 粘贴 key，回车，再按 Ctrl-D
-```
-
-- 失败：`Error: empty key on stdin`，说明输入是空的。
-
-**2. 选模型 + 给权限。** 桌面端首次启动有向导，选模型、存 key、给权限都在里面。只用 CLI 也够：
-
-```bash
-./target/release/openclicky model              # 列出 provider 提供的模型，标出在用的那个
-./target/release/openclicky model use gpt-4o   # 写进 config.toml 的 chat_model
-```
-
-`model` 在没有 key 时会说 `密钥被拒绝了`，而不是打印一个空列表；`model use` 在能问到时先对一遍 provider 的列表，名字打错会被拒绝并列出前几个真实名字。
-
-给了权限之后 `doctor` 应显示 `screen recording: ok` / `accessibility: ok`。
-
-- 失败：`缺少「屏幕录制」权限。在系统设置里打开它，然后回到 OpenClicky。`
-  处理：`系统设置 → 隐私与安全性 → 屏幕录制 → 勾选 OpenClicky，然后重启应用。`
-- 失败：`缺少「辅助功能」权限。…`
-  处理：`系统设置 → 隐私与安全性 → 辅助功能 → 勾选 OpenClicky（听写与工具需要）。`
-
-**3. 起界面，按一次热键。**
-
-```bash
-openclicky app          # 起桌面壳；加 --wait 留在前台看输出
-```
-
-窗口起来后按 `Ctrl+Alt+Space`。按住说话，松开提问，答案会播报并在屏幕上指出来。`Ctrl+Alt+O` 召回窗口。
-
-- 失败：`the desktop shell is not installed yet. Run this, then try again:` 后面跟着安装命令，说明桌面壳没装到位，回到安装那一步。
-
-- 失败：`no api key; run: openclicky set-key`，回到第 1 步。
-- 失败：`还没有选择模型（Settings → 模型）`，回到第 2 步。
-- 失败：`请求太频繁了，请过一会儿再试。`，上游限流，没有自动重试。
-
-一次问答后可以用 `./target/release/openclicky usage` 看到用量。
+源码构建后，按上文首次配置步骤操作。把 `openclicky` 换成 `./target/release/openclicky`。在 Windows 上使用 `.\target\release\openclicky.exe`。
 
 ## Data and limits
 
@@ -150,7 +137,7 @@ openclicky app          # 起桌面壳；加 --wait 留在前台看输出
 **怎么删干净**
 
 ```bash
-./target/release/openclicky delete --yes
+openclicky delete --yes
 ```
 
 八步逐项打印，失败会写成 `FAIL` 而不是假装成功：
@@ -166,15 +153,15 @@ out of scope: 磁盘上已释放区块的残留
 
 **能不能用别家端点**
 
-`provider.base_url` 可以指向任何 OpenAI 兼容端点，LiteLLM、OpenRouter、vLLM、LM Studio 都行。代价（截图会经过第三方、听写要另配地址、本机没声音时指针改跟字幕）写在 [`docs/07-compatible-endpoints.md`](docs/07-compatible-endpoints.md)。那是一个选项，不是推荐路径。
+`provider.base_url` 可指向受信任的兼容端点。聊天、图像、语音和工具调用各有独立要求，详见[兼容端点说明](docs/07-compatible-endpoints.md)。
 
 **现在不支持什么**
 
 - **Linux 只有 x86_64 构建。** 发布产物是 `_amd64.deb`，没有 arm64 版本，所以 ARM 机器（多数 ARM 服务器、Snapdragon 笔记本、树莓派）装不了桌面端；CLI 同样是 x86_64 构建。
-- 没有签名安装包，只能源码运行；macOS 上会带未签名警告。
+- macOS 安装包尚未公证。下载前请确认来源。
 - 没有自动更新，也没有更新包验签。
 - 任务卡住时没有实时看门狗：启动时会把心跳过期的 `running` 任务停掉，但应用运行期间卡死的那一条要等下次启动才被回收。
-- 依赖失败会重试，但只重试两类：`RateLimited`/`Outage`/`Timeout`/`Network`，两次退避（0.5s、2s），且遵守 `Retry-After` 最多等 30s。4xx 与鉴权失败不重试——重试一个写错的 key 只会多花你的额度。
+- 以下临时故障可重试 `RateLimited`/`Outage`/`Timeout`/`Network`，两次退避（0.5s、2s），且遵守 `Retry-After` 最多等 30s。4xx 与鉴权失败不重试——重试一个写错的 key 只会多花你的额度。
 - 多屏只覆盖鼠标所在那一块屏幕（鼠标在哪块屏，就截哪块屏；其余屏不参与）。
 - Wayland 下不注入按键，需要切 X11。
 - 截图只存在内存里，30 秒就丢，不落盘。

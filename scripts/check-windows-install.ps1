@@ -10,6 +10,7 @@ $env:RELEASE_BASE = $null
 $fixture = Join-Path $root 'fixture'
 $desktopName = 'OpenClicky_1.2.3_x64-setup.exe'
 $requests = [System.Collections.Generic.List[string]]::new()
+$setupExit = 0
 
 function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
     $requests.Add($Uri)
@@ -31,7 +32,7 @@ function Invoke-RestMethod($Uri, $Headers) {
 function Unblock-File($Path) {}
 function Start-Process($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) {
     $requests.Add("start $ArgumentList")
-    if ($PassThru) { return @{ ExitCode = 0 } }
+    if ($PassThru) { return @{ ExitCode = $setupExit } }
 }
 
 try {
@@ -57,6 +58,24 @@ try {
         }
         Write-Host "ok: selected and launched matching Windows setup for $suffix"
     }
+    $requests.Clear()
+    $setupExit = 1
+    & "$PSScriptRoot/install.ps1"
+    if (!$requests.Contains('start /S') -or $requests.Contains('start app')) {
+        throw 'A failed setup must not launch a previously installed desktop'
+    }
+    $requests.Clear()
+    Set-Content "$root/setup" 'damaged'
+    try {
+        & "$PSScriptRoot/install.ps1"
+        throw 'A damaged setup was accepted'
+    } catch {
+        if ($_.Exception.Message -notlike '*does not match SHA256SUMS*') { throw }
+    }
+    if ($requests.Contains('start /S') -or $requests.Contains('start app')) {
+        throw 'The installer started a process after an integrity failure'
+    }
+    Write-Host 'ok: failed setup and bad checksum never launch the desktop'
 } finally {
     Remove-Item -Recurse -Force $root
 }

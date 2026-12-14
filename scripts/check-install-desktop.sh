@@ -32,6 +32,7 @@ EOF
     desktop=OpenClicky.app.zip
     mkdir -p "$root/OpenClicky.app/Contents/MacOS"
     echo fixture >"$root/OpenClicky.app/Contents/MacOS/openclicky-desktop"
+    chmod +x "$root/OpenClicky.app/Contents/MacOS/openclicky-desktop"
     ditto -c -k --keepParent "$root/OpenClicky.app" "$root/release/$desktop"
     printf '#!/bin/sh\necho "$1" >"$MARKER"\n' >"$root/shims/open"
     chmod +x "$root/shims/open"
@@ -63,4 +64,9 @@ if sh -s <scripts/install.sh >"$root/retry" 2>&1 || ! grep -q 'does not match SH
   exit 1
 fi
 test ! -e "$MARKER"
-echo "ok: installed and launched $desktop, refused damaged bytes"
+# A CLI-only release must not bring an older desktop to the foreground.
+head -1 "$root/release/SHA256SUMS" >"$root/cli-only"
+mv "$root/cli-only" "$root/release/SHA256SUMS"
+sh -s <scripts/install.sh
+test ! -e "$MARKER"
+echo "ok: installed and launched $desktop, refused damaged bytes and skipped stale desktop"

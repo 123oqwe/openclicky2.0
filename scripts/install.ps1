@@ -1,4 +1,4 @@
-# Install the OpenClicky CLI from the latest release.
+# Install the OpenClicky CLI and desktop from the same release.
 #
 #   irm https://raw.githubusercontent.com/123oqwe/openclicky2.0/main/scripts/install.ps1 | iex
 #
@@ -12,47 +12,46 @@ $ErrorActionPreference = 'Stop'
 
 $Repo = '123oqwe/openclicky2.0'
 $Prefix = if ($env:PREFIX) { $env:PREFIX } else { Join-Path $HOME '.local\bin' }
-$Version = $env:VERSION
 
 $asset = 'openclicky-windows.exe'
 $base = if ($env:RELEASE_BASE) {
     $env:RELEASE_BASE
-} elseif ($Version) {
-    "https://github.com/$Repo/releases/download/$Version"
+} elseif ($env:VERSION) {
+    "https://github.com/$Repo/releases/download/$env:VERSION"
 } else {
     "https://github.com/$Repo/releases/latest/download"
 }
 $url = "$base/$asset"
 
-# Integrity, not authenticity: SHA256SUMS is unsigned and comes from the host that
-# served the asset, so it catches a truncated or swapped download and nothing more.
+# Use one manifest for discovery and verification. It proves download integrity,
+# not authenticity, since the publisher serves the checksums with the files.
+try {
+    $sums = (Invoke-WebRequest -Uri "$base/SHA256SUMS" -UseBasicParsing).Content
+} catch {
+    throw "could not fetch SHA256SUMS from $base, so nothing can be verified: $_"
+}
+if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
+$checksums = @{}
+foreach ($line in ($sums -split "`r?`n")) {
+    if ($line -match '^([a-f0-9]{64})\s+(\S+)$') {
+        $checksums[$Matches[2]] = $Matches[1]
+    }
+}
+
 function Assert-Checksum([string]$Path, [string]$Name) {
-    try {
-        $response = Invoke-WebRequest -Uri "$base/SHA256SUMS" -UseBasicParsing
-    } catch {
-        throw "could not fetch SHA256SUMS from $base, so nothing can be verified: $_"
-    }
-    $sums = $response.Content
-    # GitHub serves release assets as octet-stream, so .Content can arrive as bytes.
-    if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
-    $expected = $null
-    foreach ($line in ($sums -split "`r?`n")) {
-        $parts = $line -split '\s+'
-        if ($parts.Count -ge 2 -and $parts[1] -eq $Name) { $expected = $parts[0]; break }
-    }
+    $expected = $checksums[$Name]
     if (-not $expected) {
-        throw "$Name is not listed in SHA256SUMS, so it cannot be verified. Nothing was installed."
+        throw "$Name is not listed in SHA256SUMS, so it cannot be verified. This file was not installed."
     }
     $actual = (Get-FileHash -Path $Path -Algorithm SHA256).Hash
     if ($actual -ne $expected) {
-        throw "$Name does not match SHA256SUMS. Nothing was installed.`n  expected $expected`n  got      $actual"
+        throw "$Name does not match SHA256SUMS. This file was not installed.`n  expected $expected`n  got      $actual"
     }
     Write-Host "verified $Name"
 }
 
 $target = Join-Path $Prefix 'openclicky.exe'
-# Staged beside the destination, not in it: a file that fails its checksum must
-# not already be sitting where the next `openclicky` call will run it.
+# Check both the digest and --version before replacing a working CLI.
 $staging = Join-Path ([IO.Path]::GetTempPath()) "openclicky-$([Guid]::NewGuid().ToString('N')).exe"
 
 Write-Host "downloading $asset"
@@ -66,44 +65,33 @@ try {
     }
 
     Assert-Checksum -Path $staging -Name $asset
+    $cliVersion = & $staging --version
+    if ($LASTEXITCODE -ne 0) { throw "CLI --version failed with exit code $LASTEXITCODE" }
     New-Item -ItemType Directory -Force -Path $Prefix | Out-Null
     Move-Item -Force -Path $staging -Destination $target
 } finally {
     Remove-Item -Force -ErrorAction SilentlyContinue $staging
 }
 
-try {
-    $version = (& $target --version) 2>&1
-    Write-Host "installed $version"
-} catch {
-    throw "the downloaded file did not run: $_"
-}
-
+Write-Host "installed $cliVersion"
 Write-Host "  at $target"
 
-# The desktop shell, from the NSIS installer the release already publishes. Its
-# name carries the release's own version, so it has to come from the API: a
-# constructed name goes stale with the next release and 404s.
-$api = if ($Version) { "https://api.github.com/repos/$Repo/releases/tags/$Version" } else { "https://api.github.com/repos/$Repo/releases/latest" }
-$setup = $null
+$setup = $checksums.Keys | Where-Object {
+    $_ -match '^OpenClicky_[0-9][0-9A-Za-z.+_-]*_x64-setup[.]exe$'
+} | Select-Object -First 1
 $installedShell = $false
-try {
-    $release = Invoke-RestMethod -Uri $api -Headers @{ 'User-Agent' = 'openclicky-install' }
-    $setup = ($release.assets | Where-Object { $_.name -like '*_x64-setup.exe' } | Select-Object -First 1).name
-} catch {
-    $setup = $null
-}
 
 if (-not $setup) {
     Write-Host "  this release has no Windows desktop build; the CLI still works"
 } else {
-    $tmpSetup = Join-Path $env:TEMP $setup
+    $tmpSetup = Join-Path $env:TEMP "openclicky-$([Guid]::NewGuid().ToString('N'))-setup.exe"
     $downloaded = $false
     try {
         Write-Host "downloading $setup"
         Invoke-WebRequest -Uri "$base/$setup" -OutFile $tmpSetup -UseBasicParsing
         $downloaded = $true
     } catch {
+        Remove-Item -Force -ErrorAction SilentlyContinue $tmpSetup
         Write-Host "  could not download the desktop shell; the CLI still works: $_"
     }
     if ($downloaded) {
@@ -116,7 +104,8 @@ if (-not $setup) {
             Unblock-File -Path $tmpSetup
             Write-Host "installing the desktop shell (silent)"
             try {
-                Start-Process -FilePath $tmpSetup -ArgumentList '/S' -Wait
+                $process = Start-Process -FilePath $tmpSetup -ArgumentList '/S' -Wait -PassThru
+                if ($process.ExitCode -ne 0) { throw "setup exited with code $($process.ExitCode)" }
                 $installedShell = $true
             } catch {
                 Write-Host "  could not run the desktop installer; the CLI still works: $_"
@@ -130,14 +119,20 @@ if (-not $setup) {
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if ($userPath -notlike "*$Prefix*") {
     Write-Host ""
-    Write-Host "  $Prefix is not on your PATH. Add it once:"
-    Write-Host "    [Environment]::SetEnvironmentVariable('Path', `"$userPath;$Prefix`", 'User')"
+    Write-Host "  $Prefix is not on your user PATH. For this session, run:"
+    Write-Host "    `$env:Path = `"$Prefix;`$env:Path`""
 }
 
 Write-Host ""
 Write-Host "next:"
-Write-Host "  openclicky set-key      # paste your provider key"
-Write-Host "  openclicky doctor       # check permissions"
+if ($installedShell) {
+    Write-Host "  In the window, check the provider address before pasting your key."
+    Write-Host "  Choose a chat model that accepts images, then save."
+    Write-Host "  & `"$target`" app     # reopen the window"
+} else {
+    Write-Host "  CLI only. Set the provider address and model before entering any key."
+}
+Write-Host "  & `"$target`" doctor  # check configuration and permissions"
 
 if ($env:NO_LAUNCH -ne '1' -and $installedShell) {
     Write-Host "starting OpenClicky"
