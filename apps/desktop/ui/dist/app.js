@@ -101,7 +101,6 @@ const T = window.__TAURI__;
     // scroll jumped back to the top and any open 详情 collapsed. Cards are now
     // created once per id and patched in place; the host is never emptied.
     const lastMsg = new Map();   // id -> 最近一条 TaskUpdated.message
-    const lastCode = new Map();  // id -> error_code, when the payload carries one
     const expanded = new Set();  // 详情 打开着的任务
     const cards = new Map();     // id -> { node, parts, pendingSig, actionsSig }
     const LIVE = ['running', 'queued', 'waiting_user', 'waiting_approval'];
@@ -113,8 +112,8 @@ const T = window.__TAURI__;
       canceled: 'rec',
     };
 
-    function pendingBlock(t) {
-      const p = t.pending;
+    function pendingBlock(task) {
+      const p = task.pending;
       const box = el('div', { class: 'pending' });
       if (p.kind === 'approval') {
         box.append(el('div', { class: 'muted', text: t('approval_hint') }));
@@ -125,8 +124,8 @@ const T = window.__TAURI__;
           text: p.undoable ? t('undoable') : t('not_undoable'),
         }));
         const row = el('div', { class: 'row' });
-        row.append(act(t('approve'), () => invoke('approve_task', { id: t.id })));
-        row.append(act(t('deny'), () => invoke('deny_task', { id: t.id })));
+        row.append(act(t('approve'), () => invoke('approve_task', { id: task.id })));
+        row.append(act(t('deny'), () => invoke('deny_task', { id: task.id })));
         box.append(row);
       } else {
         box.append(el('div', { class: 'muted', text: t('waiting_answer') }));
@@ -134,7 +133,7 @@ const T = window.__TAURI__;
         const input = el('input', { attrs: { placeholder: t('answer_here') } });
         const row = el('div', { class: 'row' });
         row.append(input);
-        row.append(act(t('answer'), () => invoke('answer_question', { id: t.id, answer: input.value })));
+        row.append(act(t('answer'), () => invoke('answer_question', { id: task.id, answer: input.value })));
         box.append(row);
       }
       return box;
@@ -160,8 +159,8 @@ const T = window.__TAURI__;
       }
     }
 
-    function cardFor(t) {
-      const cached = cards.get(t.id);
+    function cardFor(task) {
+      const cached = cards.get(task.id);
       if (cached) return cached;
       const node = el('div', { class: 'card task' });
       const body = el('div', { class: 'body' });
@@ -181,65 +180,66 @@ const T = window.__TAURI__;
       body.append(title, msg, broken, code, pending, detail);
       node.append(body, actions);
       const card = { node, parts: { name, pill, msg, broken, code, pending, detail, actions }, pendingSig: null, actionsSig: null };
-      cards.set(t.id, card);
+      cards.set(task.id, card);
       return card;
     }
 
-    function patchCard(t) {
-      const card = cardFor(t);
+    function patchCard(task) {
+      const card = cardFor(task);
       const p = card.parts;
-      p.name.textContent = t.name;
-      p.pill.textContent = t.state;
-      p.pill.className = 'pill' + (PILL[t.state] ? ' ' + PILL[t.state] : '');
+      p.name.textContent = task.name;
+      p.pill.textContent = task.state;
+      p.pill.className = 'pill' + (PILL[task.state] ? ' ' + PILL[task.state] : '');
 
       // 最近一条 TaskUpdated.message wins; `result` is the fallback so a task
       // created before this window opened still has something to show.
-      const msg = lastMsg.get(t.id) || t.result || '';
+      const msg = lastMsg.get(task.id) || task.result || '';
       p.msg.textContent = msg;
       p.msg.hidden = !msg;
 
-      p.broken.textContent = t.checkpoint_error || '';
-      p.broken.hidden = !t.checkpoint_error;
+      p.broken.textContent = task.checkpoint_error || '';
+      p.broken.hidden = !task.checkpoint_error;
 
-      const code = t.error_code || lastCode.get(t.id) || '';
+      // A successful retry can retain the earlier permission error in storage.
+      const code = task.state === 'completed' ? '' : task.error_code || '';
       p.code.textContent = '';
       p.code.hidden = !code;
       if (code) {
         p.code.append(el('code', { text: code }));
-        p.code.append(document.createTextNode(' ' + t('not_finished')));
+        const status = task.state === 'completed_unverified' ? t('task_unverified') : t('not_finished');
+        p.code.append(document.createTextNode(' ' + status));
       }
 
-      const pendingSig = t.pending ? JSON.stringify(t.pending) : '';
+      const pendingSig = task.pending ? JSON.stringify(task.pending) : '';
       if (pendingSig !== card.pendingSig) {
         card.pendingSig = pendingSig;
         p.pending.textContent = '';
-        if (t.pending) p.pending.append(pendingBlock(t));
+        if (task.pending) p.pending.append(pendingBlock(task));
       }
 
-      const actionsSig = LIVE.includes(t.state) ? 'live' : '';
+      const actionsSig = LIVE.includes(task.state) ? 'live' : '';
       if (actionsSig !== card.actionsSig) {
         card.actionsSig = actionsSig;
         p.actions.textContent = '';
         if (actionsSig) {
-          p.actions.append(act(t('details'), () => loadDetail(t.id, p.detail)));
-          p.actions.append(act(t('cancel'), () => invoke('cancel_task', { id: t.id })));
+          p.actions.append(act(t('details'), () => loadDetail(task.id, p.detail)));
+          p.actions.append(act(t('cancel'), () => invoke('cancel_task', { id: task.id })));
         }
       }
-      p.detail.hidden = !expanded.has(t.id);
+      p.detail.hidden = !expanded.has(task.id);
       return card;
     }
 
     function renderTasks(tasks) {
       const host = $('tasks');
       const alive = new Set();
-      const order = tasks.map((t) => { alive.add(t.id); return patchCard(t).node; });
+      const order = tasks.map((task) => { alive.add(task.id); return patchCard(task).node; });
       for (const [id, card] of cards) {
         if (alive.has(id)) continue;
         card.node.remove();
         cards.delete(id);
         expanded.delete(id);
         lastMsg.delete(id);
-        lastCode.delete(id);
       }
       // Reorder only the nodes that are actually out of place, so untouched
       // cards keep their scroll anchor.
@@ -322,7 +322,31 @@ const T = window.__TAURI__;
     // The card above is the only place a provider can be configured, and it used
     // to disappear the moment the app was ready. That left the address with no
     // way in at all after the first run (#143).
+    // The initial config may arrive after the user opens settings manually.
+    $('openSettings').disabled = true;
     let settingsOpen = false;
+    let providerDirty = false;
+    let modelRequest = 0;
+    let providerKind, defaultAddress;
+
+    function showTarget() {
+      const base = $('baseUrl').value.trim() || defaultAddress;
+      $('targetNow').textContent = t('request_to', { kind: providerKind, base });
+    }
+
+    function invalidateModels() {
+      ++modelRequest;
+      $('models').textContent = '';
+      $('models').disabled = $('save').disabled = true;
+      $('fetchMsg').textContent = '';
+      $('keyOffer').textContent = '';
+    }
+
+    $('baseUrl').oninput = $('key').oninput = () => {
+      providerDirty = true;
+      invalidateModels();
+      showTarget();
+    };
 
     async function refresh() {
       try {
@@ -330,13 +354,14 @@ const T = window.__TAURI__;
         setState(s.state);
         $('meta').textContent = `${s.model || t('no_model')} · ${s.data_dir}`;
         $('configPath').textContent = s.config_path;
-        // Which endpoint answers is the thing #143 was missing: a stale address in
-        // the file kept answering while the model name changed, and nothing on
-        // screen said where the request went.
-        $('targetNow').textContent = t('request_to', { kind: s.kind, base: s.base_url });
-        // The poll below runs every two seconds; rewriting the field while someone
-        // is typing an address would eat it.
-        if (document.activeElement !== $('baseUrl')) $('baseUrl').value = s.base_url;
+        // Moving focus to the model picker does not end a settings edit.
+        if (!providerDirty) {
+          providerKind = s.kind;
+          defaultAddress = s.default_base_url;
+          if ($('baseUrl').value !== s.base_url) $('baseUrl').value = s.base_url;
+          showTarget();
+          $('openSettings').disabled = false;
+        }
         renderIssues(s.issues);
         // Accessibility is the one problem the app cannot fix by reading a file:
         // the switch lives in System Settings, and asking to type without it is
@@ -615,32 +640,50 @@ const T = window.__TAURI__;
       $('openSettings').textContent = settingsOpen ? t('collapse') : t('settings');
     };
 
+    $('models').onchange = () => {
+      $('save').disabled = !$('models').value;
+    };
+
     $('fetch').onclick = async () => {
+      providerDirty = true;
+      invalidateModels();
+      const request = modelRequest;
       $('fetchMsg').textContent = t('connecting');
       try {
         const models = await invoke('list_models', {
           key: $('key').value,
           baseUrl: $('baseUrl').value,
         });
+        if (request !== modelRequest) return;
         const sel = $('models');
-        sel.textContent = '';
+        // The first item may be a transcription or embedding model.
+        if (models.length > 1) sel.add(new Option(t('choose_model'), ''));
         for (const m of models) sel.add(new Option(m, m));
         sel.disabled = models.length === 0;
-        $('save').disabled = models.length === 0;
+        $('save').disabled = models.length !== 1;
         $('fetchMsg').textContent = t('found_models', { n: models.length });
       } catch (e) {
-        $('fetchMsg').textContent = String(e);
+        if (request === modelRequest) $('fetchMsg').textContent = String(e);
       }
     };
 
     async function saveProvider() {
+      if ($('save').disabled) return;
       const model = $('models').value;
-      await invoke('save_provider', {
-        key: $('key').value,
-        model,
-        baseUrl: $('baseUrl').value,
-      });
+      const fields = ['key', 'baseUrl', 'fetch', 'models', 'save'];
+      for (const id of fields) $(id).disabled = true;
+      try {
+        await invoke('save_provider', {
+          key: $('key').value,
+          model,
+          baseUrl: $('baseUrl').value,
+        });
+      } finally {
+        for (const id of fields) $(id).disabled = false;
+      }
       $('key').value = '';
+      providerDirty = false;
+      invalidateModels();
       // The card disappearing is the only other signal, and it is easy to miss.
       $('fetchMsg').textContent = t('verified_model', { model });
       await refresh();
@@ -668,7 +711,7 @@ const T = window.__TAURI__;
         await saveProvider();
       } catch (e) {
         const text = String(e && e.message ? e.message : e);
-        showError(e);
+        $('fetchMsg').textContent = text;
         if (text.includes('E_KEY_NOT_STORED')) offerFileStore();
       }
     };
@@ -678,7 +721,10 @@ const T = window.__TAURI__;
     };
 
     $('reloadConfig').onclick = async () => {
-      try { await invoke('reload_config'); } catch (e) { showError(e); }
+      try { await invoke('reload_config'); } catch (e) { showError(e); return; }
+      $('key').value = '';
+      providerDirty = false;
+      invalidateModels();
       await refresh();
     };
 
@@ -753,7 +799,6 @@ const T = window.__TAURI__;
         case 'TaskUpdated':
           if (d && d.id) {
             if (d.message) lastMsg.set(String(d.id), String(d.message));
-            if (d.error_code) lastCode.set(String(d.id), String(d.error_code));
           }
           refresh();
           break;

@@ -135,6 +135,7 @@ struct TaskView {
     name: String,
     state: String,
     result: Option<String>,
+    error_code: Option<String>,
     waiting_since: Option<String>,
     pending: Option<PendingView>,
     /// Set when the checkpoint on disk cannot be read. The card must say so: an empty
@@ -198,8 +199,14 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
         name: row.name.clone(),
         state: row.state.clone(),
         result: row.result.clone(),
+        error_code: row.error_code.clone(),
         waiting_since: row.waiting_since.map(|t| t.to_rfc3339()),
-        pending: approval.or(question),
+        // A canceled task keeps its checkpoint. Only a waiting task can act on it.
+        pending: match row.state.as_str() {
+            "waiting_approval" => approval,
+            "waiting_user" => question,
+            _ => None,
+        },
         checkpoint_error,
     }
 }
@@ -472,6 +479,7 @@ fn app_state_view(
         "model": config.provider.chat_model,
         "kind": config.provider.kind.as_str(),
         "base_url": config.provider.base_url,
+        "default_base_url": config.provider.kind.default_base_url(),
         "issues": issues,
         "budget": { "daily": config.budget.daily_units, "monthly": config.budget.monthly_units },
         "config_path": paths.config_file().to_string_lossy(),
@@ -605,15 +613,18 @@ fn list_models(
     key: Option<String>,
     base_url: Option<String>,
 ) -> Result<Vec<String>, String> {
-    let mut cfg = state.config.read().unwrap().clone();
-    apply_provider_target(&mut cfg, base_url.as_deref());
+    let (cfg, candidate) = provider_draft(
+        state.config.read().unwrap().clone(),
+        base_url.as_deref(),
+        key.as_deref(),
+    )?;
     let target = providers::describe_target(&cfg);
     // Trying a key is not the same as keeping it. Storing it here meant a key the
     // keychain accepts on write but cannot read back left `has_key` true, the
     // onboarding card gone, and the save path that checks durability never
     // reached. `build_with_key` exercises the key without writing anything.
-    let provider = match key.filter(|k| !k.trim().is_empty()) {
-        Some(k) => providers::build_with_key(&cfg, state.http.clone(), &k.as_str().into()),
+    let provider = match candidate {
+        Some(k) => providers::build_with_key(&cfg, state.http.clone(), &k),
         None => providers::build(&cfg, state.http.clone(), state.secrets.clone()),
     };
     provider
@@ -628,11 +639,11 @@ fn save_provider(
     model: String,
     base_url: Option<String>,
 ) -> Result<(), String> {
-    let candidate = key
-        .filter(|k| !k.trim().is_empty())
-        .map(|k| k.as_str().into());
-    let mut cfg = state.config.read().unwrap().clone();
-    apply_provider_target(&mut cfg, base_url.as_deref());
+    let (mut cfg, candidate) = provider_draft(
+        state.config.read().unwrap().clone(),
+        base_url.as_deref(),
+        key.as_deref(),
+    )?;
     // After the address has been applied: a refusal has to name the endpoint that
     // refused, not the one that was in the file before.
     let target = providers::describe_target(&cfg);
@@ -1930,16 +1941,13 @@ mod shortcut_tests {
         assert_eq!(rebinder.release(false), None, "nothing was deferred");
     }
 
-    #[test]
-    fn a_task_whose_checkpoint_is_unreadable_says_so() {
-        // `unwrap_or_default()` turned a corrupt checkpoint into an empty card, which reads
-        // exactly like a task with nothing waiting.
-        let row = openclicky_core::store::TaskRow {
+    fn card_row(state: &str, checkpoint_json: String) -> TaskRow {
+        TaskRow {
             id: "t1".into(),
             name: "name".into(),
             goal: "goal".into(),
-            state: "running".into(),
-            checkpoint_json: "not json".into(),
+            state: state.into(),
+            checkpoint_json,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
             heartbeat_at: None,
@@ -1953,7 +1961,14 @@ mod shortcut_tests {
             prompt_version: None,
             tool_schema_version: None,
             waiting_since: None,
-        };
+        }
+    }
+
+    #[test]
+    fn a_task_whose_checkpoint_is_unreadable_says_so() {
+        // `unwrap_or_default()` turned a corrupt checkpoint into an empty card, which reads
+        // exactly like a task with nothing waiting.
+        let row = card_row("running", "not json".into());
         let view = task_view(&row, &openclicky_core::tools::Registry::default_set());
         assert!(
             view.checkpoint_error
@@ -1964,6 +1979,30 @@ mod shortcut_tests {
             view.checkpoint_error
         );
         assert!(view.pending.is_none(), "and show nothing it cannot know");
+    }
+
+    #[test]
+    fn only_a_waiting_card_offers_a_decision() {
+        let checkpoint = Checkpoint {
+            pending_call: Some(openclicky_core::agent::PendingCall {
+                name: "fs_write".into(),
+                args: serde_json::json!({"path": "notes.txt"}),
+            }),
+            ..Default::default()
+        };
+        let tools = Registry::default_set();
+        let mut row = card_row(
+            "waiting_approval",
+            serde_json::to_string(&checkpoint).unwrap(),
+        );
+        assert_eq!(task_view(&row, &tools).pending.unwrap().kind, "approval");
+        row.state = "canceled".into();
+        assert!(task_view(&row, &tools).pending.is_none());
+        row.state = "failed".into();
+        row.error_code = Some("E_AUTH".into());
+        let failure = serde_json::json!(task_view(&row, &tools));
+        assert_eq!(failure["error_code"], "E_AUTH");
+        assert!(failure["pending"].is_null());
     }
 
     #[test]
@@ -2099,6 +2138,23 @@ mod provider_target_tests {
         cfg.provider.base_url = "http://127.0.0.1:8787/v1".into();
         cfg.provider.chat_model = "gpt-4o".into();
         cfg
+    }
+
+    #[test]
+    fn changing_the_destination_requires_an_explicit_key() {
+        let here = "http://127.0.0.1:8787/v1/";
+        let there = "https://gateway.example/v1";
+        let prompt =
+            openclicky_core::ui::label("key_for_address", openclicky_core::error::Lang::from_env());
+        for target in [there, ""] {
+            let result = provider_draft(stale(), Some(target), Some("  "));
+            assert_eq!(result.err().as_deref(), Some(prompt));
+        }
+        let (_, key) = provider_draft(stale(), Some(here), None).unwrap();
+        assert!(key.is_none());
+        let (cfg, key) = provider_draft(stale(), Some(there), Some(" fixture ")).unwrap();
+        assert_eq!(cfg.provider.base_url, there);
+        assert_eq!(key.unwrap().expose(), "fixture");
     }
 
     #[test]
