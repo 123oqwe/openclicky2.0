@@ -35,6 +35,7 @@ use openclicky_platform::speech::SystemSpeech;
 mod memory;
 mod permissions;
 mod routines;
+mod settings;
 mod tasks;
 mod view;
 
@@ -588,75 +589,11 @@ fn app_state(state: TauriState<'_, AppState>) -> serde_json::Value {
     )
 }
 
-#[tauri::command]
-fn reload_config(state: TauriState<'_, AppState>) {
-    let mut next = state.config.read().unwrap().clone();
-    let issues = reload_from_disk(&state.paths.config_file(), &mut next);
-    *state.config.write().unwrap() = next;
-    *state.issues.write().unwrap() = issues;
-    // The file is the source of truth for shortcuts whichever way it changed: an edit
-    // picked up by a reload has to reach the keyboard just like a save does.
-    reregister_dictation(&state, "");
-    reregister_talk(&state);
-}
-
-#[tauri::command]
-fn list_models(
-    state: TauriState<'_, AppState>,
-    key: Option<String>,
-    base_url: Option<String>,
-) -> Result<Vec<String>, String> {
-    let mut cfg = state.config.read().unwrap().clone();
-    apply_provider_target(&mut cfg, base_url.as_deref());
-    let target = providers::describe_target(&cfg);
-    // Trying a key is not the same as keeping it. Storing it here meant a key the
-    // keychain accepts on write but cannot read back left `has_key` true, the
-    // onboarding card gone, and the save path that checks durability never
-    // reached. `build_with_key` exercises the key without writing anything.
-    let provider = match key.filter(|k| !k.trim().is_empty()) {
-        Some(k) => providers::build_with_key(&cfg, state.http.clone(), &k.as_str().into()),
-        None => providers::build(&cfg, state.http.clone(), state.secrets.clone()),
-    };
-    provider
-        .and_then(|p| p.list_models())
-        .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))
-}
-
-#[tauri::command]
-fn save_provider(
-    state: TauriState<'_, AppState>,
-    key: Option<String>,
-    model: String,
-    base_url: Option<String>,
-) -> Result<(), String> {
-    let candidate = key
-        .filter(|k| !k.trim().is_empty())
-        .map(|k| k.as_str().into());
-    let mut cfg = state.config.read().unwrap().clone();
-    apply_provider_target(&mut cfg, base_url.as_deref());
-    // After the address has been applied: a refusal has to name the endpoint that
-    // refused, not the one that was in the file before.
-    let target = providers::describe_target(&cfg);
-    providers::save_provider(
-        &mut cfg,
-        &state.paths.config_file(),
-        state.http.clone(),
-        state.secrets.as_ref(),
-        candidate.as_ref(),
-        &model,
-    )
-    .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))?;
-    *state.config.write().unwrap() = cfg;
-    reregister_dictation(&state, &model);
-    reregister_talk(&state);
-    Ok(())
-}
-
 /// The config file is the source of truth for shortcuts, so a save has to take
 /// effect without a restart. Re-registering is best effort: a binding the
 /// system refuses leaves the previous one unbound rather than failing the save,
 /// which has already happened by the time this runs.
-fn reregister_dictation(state: &AppState, _saved_model: &str) {
+pub(crate) fn reregister_dictation(state: &AppState, _saved_model: &str) {
     let requested = state.config.read().unwrap().shortcuts.dictation.clone();
     let previous = *state.dictation_shortcut.lock().unwrap();
     let Some(shortcut) = previous else { return };
@@ -1173,7 +1110,7 @@ fn apply_pending_talk(state: &AppState) {
     }
 }
 
-fn reregister_talk(state: &AppState) {
+pub(crate) fn reregister_talk(state: &AppState) {
     let requested = state.config.read().unwrap().shortcuts.talk.clone();
     if already_bound(*state.talk_shortcut.lock().unwrap(), &requested) {
         // A→B→A during one turn: the newest save wins, so the queued B is dropped.
@@ -1328,9 +1265,9 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
             app_state,
-            reload_config,
-            list_models,
-            save_provider,
+            settings::reload_config,
+            settings::list_models,
+            settings::save_provider,
             ask_text,
             usage,
             tasks::tasks,
