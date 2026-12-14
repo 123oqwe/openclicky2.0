@@ -92,6 +92,7 @@ pub const KEYS: &[&str] = &[
     "requested_allow",
     "collapse",
     "connecting",
+    "choose_model",
     "found_models",
     "verified_model",
     "to_encrypted",
@@ -281,10 +282,14 @@ pub fn label(key: &str, lang: Lang) -> &'static str {
         ("collapse", Lang::En) => "Collapse settings",
         ("connecting", Lang::Zh) => "正在连接…",
         ("connecting", Lang::En) => "Connecting…",
-        ("found_models", Lang::Zh) => "找到 {n} 个模型",
-        ("found_models", Lang::En) => "Found {n} models",
-        ("verified_model", Lang::Zh) => "已验证 {model}，可以直接提问",
-        ("verified_model", Lang::En) => "Verified {model}; ask away",
+        ("choose_model", Lang::Zh) => "选择支持图片的对话模型",
+        ("choose_model", Lang::En) => "Choose a chat model that accepts images",
+        ("found_models", Lang::Zh) => "找到 {n} 个模型。看屏需要视觉模型，语音输入还需要转写服务。",
+        ("found_models", Lang::En) => {
+            "Found {n} models. Screen questions need vision. Voice input also needs transcription."
+        }
+        ("verified_model", Lang::Zh) => "已保存 {model}。还未测试看屏和语音。",
+        ("verified_model", Lang::En) => "Saved {model}. Vision and speech are still untested.",
         ("to_encrypted", Lang::Zh) => "改为存到加密文件",
         ("to_encrypted", Lang::En) => "Store it in the encrypted file",
         ("dictate_goal", Lang::Zh) => "听写目标",

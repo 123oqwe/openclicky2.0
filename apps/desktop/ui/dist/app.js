@@ -322,6 +322,8 @@ const T = window.__TAURI__;
     // The card above is the only place a provider can be configured, and it used
     // to disappear the moment the app was ready. That left the address with no
     // way in at all after the first run (#143).
+    // The initial config may arrive after the user opens settings manually.
+    $('openSettings').disabled = true;
     let settingsOpen = false;
     let providerDirty = false;
     let modelRequest = 0;
@@ -356,8 +358,9 @@ const T = window.__TAURI__;
         if (!providerDirty) {
           providerKind = s.kind;
           defaultAddress = s.default_base_url;
-          $('baseUrl').value = s.base_url;
+          if ($('baseUrl').value !== s.base_url) $('baseUrl').value = s.base_url;
           showTarget();
+          $('openSettings').disabled = false;
         }
         renderIssues(s.issues);
         // Accessibility is the one problem the app cannot fix by reading a file:
@@ -637,6 +640,10 @@ const T = window.__TAURI__;
       $('openSettings').textContent = settingsOpen ? t('collapse') : t('settings');
     };
 
+    $('models').onchange = () => {
+      $('save').disabled = !$('models').value;
+    };
+
     $('fetch').onclick = async () => {
       providerDirty = true;
       invalidateModels();
@@ -649,10 +656,11 @@ const T = window.__TAURI__;
         });
         if (request !== modelRequest) return;
         const sel = $('models');
-        sel.textContent = '';
+        // The first item may be a transcription or embedding model.
+        if (models.length > 1) sel.add(new Option(t('choose_model'), ''));
         for (const m of models) sel.add(new Option(m, m));
         sel.disabled = models.length === 0;
-        $('save').disabled = models.length === 0;
+        $('save').disabled = models.length !== 1;
         $('fetchMsg').textContent = t('found_models', { n: models.length });
       } catch (e) {
         if (request === modelRequest) $('fetchMsg').textContent = String(e);

@@ -50,6 +50,29 @@ async function openWindow(overrides = {}) {
   return { $, edit, refresh, calls };
 }
 
+test('opening settings waits for the initial address, even if permissions are slow', async () => {
+  let ready;
+  const { $ } = await openWindow({
+    app_state: () => new Promise(resolve => { ready = resolve; }),
+  });
+  assert.equal($('openSettings').disabled, true);
+  ready({ kind: 'compatible', base_url: 'https://saved.test/v1', issues: [] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal($('openSettings').disabled, false);
+  assert.equal($('baseUrl').value, 'https://saved.test/v1');
+});
+
+test('a list with several models requires a deliberate choice', async () => {
+  const { $, calls } = await openWindow({ list_models: () => ['audio', 'vision'] });
+  await $('fetch').onclick();
+  assert.equal($('save').disabled, true);
+  $('models').value = 'vision';
+  $('models').onchange();
+  assert.equal($('save').disabled, false);
+  await $('save').onclick();
+  assert.equal(calls.find(([cmd]) => cmd === 'save_provider')[1].model, 'vision');
+});
+
 test('the chosen address survives a refresh between listing and saving', async () => {
   const { $, edit, refresh, calls } = await openWindow();
   const address = 'https://gateway.test/v1';
