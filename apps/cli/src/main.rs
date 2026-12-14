@@ -139,6 +139,12 @@ enum Command {
         id: String,
         text: String,
     },
+    /// List the tasks, newest first, so an id can be found without remembering it.
+    Tasks {
+        /// Only the ones in this state, e.g. waiting_approval.
+        #[arg(long)]
+        state: Option<String>,
+    },
     Selftest {
         #[arg(long)]
         out: Option<PathBuf>,
@@ -335,6 +341,18 @@ fn main() -> anyhow::Result<()> {
         Command::Task { goal, dry_run } => task(&app, &goal, dry_run),
         Command::Approve { id } => verdict(&app, &id, true),
         Command::Deny { id } => verdict(&app, &id, false),
+        Command::Tasks { state } => {
+            let rows = app.store.list_tasks(state.as_deref())?;
+            if rows.is_empty() {
+                println!("no tasks");
+                return Ok(());
+            }
+            for t in rows {
+                let goal: String = t.goal.chars().take(60).collect();
+                println!("{}\t{}\t{}", t.id, t.state, goal);
+            }
+            Ok(())
+        }
         Command::Answer { id, text } => {
             let runner = runner_for(&app, app.paths.workspace_dir())?;
             runner.answer_question(&id, &text)?;
