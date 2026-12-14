@@ -185,10 +185,8 @@ python3 scripts/check-transitions.py --self-test >/dev/null \
   fi
 
   note "== desktop: window interactions and overlay coordinates =="
-  # The overlay window is not at the screen's origin: macOS clamps it below the
-  # menu bar, and a second display puts it somewhere else again. A canvas that
-  # assumes its own top-left is (0,0) draws every stroke that far off, which is
-  # #140. The transform that carries the origin has a case in a node test.
+  # Rust checks cannot catch a window refresh discarding a provider draft or task controls.
+  # The overlay must also account for the menu bar and secondary display origins (#140).
   if command -v node >/dev/null 2>&1; then
     if ! ui_out=$(node --test apps/desktop/ui/app.test.js apps/desktop/ui/overlay-coords.test.js 2>&1); then
       echo "$ui_out"

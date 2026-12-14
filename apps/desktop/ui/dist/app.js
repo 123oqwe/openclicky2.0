@@ -206,7 +206,8 @@ const T = window.__TAURI__;
       p.code.hidden = !code;
       if (code) {
         p.code.append(el('code', { text: code }));
-        p.code.append(document.createTextNode(' ' + t('not_finished')));
+        const status = task.state === 'completed_unverified' ? t('task_unverified') : t('not_finished');
+        p.code.append(document.createTextNode(' ' + status));
       }
 
       const pendingSig = task.pending ? JSON.stringify(task.pending) : '';

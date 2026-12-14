@@ -2144,10 +2144,8 @@ mod provider_target_tests {
     fn changing_the_destination_requires_an_explicit_key() {
         let here = "http://127.0.0.1:8787/v1/";
         let there = "https://gateway.example/v1";
-        let prompt = openclicky_core::ui::label(
-            "key_for_address",
-            openclicky_core::error::Lang::from_env(),
-        );
+        let prompt =
+            openclicky_core::ui::label("key_for_address", openclicky_core::error::Lang::from_env());
         for target in [there, ""] {
             let result = provider_draft(stale(), Some(target), Some("  "));
             assert_eq!(result.err().as_deref(), Some(prompt));

@@ -106,7 +106,8 @@ pub(crate) fn provider_draft(
     let key = key.map(str::trim).filter(|k| !k.is_empty());
     let changed = config.provider.base_url.trim_end_matches('/') != saved.trim_end_matches('/');
     if key.is_none() && changed {
-        return Err(openclicky_core::Error::NoApiKey.user_message());
+        let lang = openclicky_core::error::Lang::from_env();
+        return Err(openclicky_core::ui::label("key_for_address", lang).into());
     }
     Ok((config, key.map(SecretString::from)))
 }
