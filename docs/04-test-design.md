@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 110 条：已实现 94、部分 15、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 114 条：已实现 98、部分 15、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -136,8 +136,12 @@
 | TC-VOICE-003 | 选一个没有转写端点的 provider 时，语音在开口之前就被拒绝并说明原因 | TC-VOICE-003 | **已实现** | `crates/core/src/providers/mod.rs::an_anthropic_key_cannot_transcribe` | stt_supported 是规则本身；CLI 在取 key 之前就问它 |
 | TC-DEL-002 | 桌面端可以触发删除，且需要第二次确认；报告逐行给出每步结果和残留 | TC-DEL-002 | **部分** | `apps/desktop/src/main.rs::the_report_the_app_shows_names_what_survived` | 命令与报告视图有测试；IPC 调用与两击流程没有，需要真机窗口 |
 | TC-DEL-001 | 删除是一个可续跑的操作：未完成的步骤会被记下，报告列出还剩什么 | TC-DEL-001 | **已实现** | `crates/core/src/deletion.rs::the_second_run_finishes_the_job_and_clears_the_marker` | 标记文件 + Report.remaining；第二次运行重跑全部步骤（跳过不安全），完成后删标记 |
-| TC-MEM-006 | 写进记忆的一行不能是密钥、不能超长、不能带控制字符，也不能夹带别的参数 | TC-MEM-006 | **已实现** | `crates/core/src/tools/memory.rs::a_credential_shaped_line_is_refused` | 五种拒绝；凭据判断复用 approval 卡的 redact，两边不会说法不一 |
-| TC-MEM-009 | 记忆的写入门是批准卡：未批准前缓冲为空，批准后才写入，拒绝则什么都不写 | TC-MEM-009 | **已实现** | `crates/core/tests/e2e_agent.rs::a_remembered_line_waits_for_the_person` | 端到端走 runner：remember 让任务停在 WaitingApproval |
+| TC-MEM-006 | 看起来像凭据的一行不写进记忆，判断复用批准卡的脱敏规则 | TC-MEM-006 | **已实现** | `crates/core/src/tools/memory.rs::a_credential_shaped_line_is_refused` | sk- 前缀、api_key=、Bearer 三种形状都拒；与 approval 卡的 redact 同一函数 |
+| TC-MEM-009 | 记忆的写入门是批准卡：未批准前缓冲为空，批准后才写入 | TC-MEM-009 | **已实现** | `crates/core/tests/e2e_agent.rs::a_remembered_line_waits_for_the_person` | 端到端走 runner：remember 让任务停在 WaitingApproval，批准后才进缓冲 |
+| TC-MEM-010 | 拒绝一条记忆就什么都不写，也不重试那次调用 | TC-MEM-010 | **已实现** | `crates/core/tests/e2e_agent.rs::a_denied_remember_writes_nothing` | deny 之后 tool 不是 remember，缓冲仍为空 |
+| TC-MEM-011 | 超过长度上限的一行被拒，并且句子说出上限是多少 | TC-MEM-011 | **已实现** | `crates/core/src/tools/memory.rs::a_line_over_the_limit_is_refused_and_the_limit_is_named` | MAX_LINE_CHARS 出现在英文句子里 |
+| TC-MEM-012 | 带控制字符或反斜杠的一行被拒，因为卡片会把它们转义 | TC-MEM-012 | **已实现** | `crates/core/src/tools/memory.rs::a_line_the_card_would_escape_is_refused` | 转义后的宽度不是原宽度，所以直接拒绝 |
+| TC-MEM-013 | 除 text 之外的参数被拒，诱饵字段不能把要存的那句挤出卡片 | TC-MEM-013 | **已实现** | `crates/core/src/tools/memory.rs::an_extra_argument_is_refused` | schema 之外的字段直接报错，不参与渲染 |
 | TC-MEM-005 | 桌面端可以记住和忘掉，显示的就是提示词读到的同一段文字 | TC-MEM-005 | **部分** | `apps/desktop/src/main.rs::the_report_shows_the_text_the_prompt_gets` | memory_view 与空行守卫有测试；三个 IPC 的调用与窗口流程没有，需要真机窗口 |
 | TC-HEALTH-001 | 自检固定四条（屏幕录制/辅助功能/麦克风/模型），缺哪条就说清怎么修，CLI 与桌面同一份规则 | TC-HEALTH-001 | **已实现** | `crates/core/src/health.rs::every_check_appears_once_in_a_fixed_order` | core::health::report 由两端共用；apps/desktop 的 health IPC 只负责取事实 |
 | TC-I18N-003 | 界面上每一句用户可见的中文都有 i18n key，英文窗口里不会漏出中文 | TC-I18N-003 | **已实现** | `crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ` | 7 处裸中文接上 key（含 overlay 那句）；scripts/check-ui-strings.py 守住新增 |
