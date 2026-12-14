@@ -766,6 +766,19 @@ mod tests {
     }
 
     #[test]
+    fn a_store_that_cannot_be_read_is_distinct_from_a_fresh_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = PlatformSecrets::open(dir.path(), Keychain::Absent);
+        assert!(fresh.get("k").unwrap().is_none());
+        assert!(fresh.file_problem().is_none());
+
+        std::fs::create_dir(dir.path().join("secrets.enc")).unwrap();
+        let unreadable = PlatformSecrets::open(dir.path(), Keychain::Absent);
+        assert!(unreadable.get("k").unwrap().is_none());
+        assert!(unreadable.file_problem().is_some());
+    }
+
+    #[test]
     fn a_damaged_file_says_why_it_reads_as_empty() {
         let (dir, store) = disk_store();
         store.set("k", &"value".into()).unwrap();
