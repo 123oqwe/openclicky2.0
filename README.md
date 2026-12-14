@@ -36,18 +36,20 @@ needs the CLI libraries and, separately, WebKitGTK for the window.
 1. **Choose the provider first.** The default is OpenAI. For another
    OpenAI-compatible endpoint on v2.2.0, use the fresh setup below to set the
    address before entering a key. Confirm the destination before fetching
-   models. Choose an image-capable chat model and save. Linux users who want
-   persistence can opt into local file storage. The material needed to recover
-   the key is stored beside it.
+   models. Choose a chat model that accepts images and streams replies. Save.
+   On a fresh Linux install, a valid key can still produce `E_KEY_NOT_STORED`.
+   To finish, choose **Store it in the encrypted file**. Anyone who can read
+   that file has the material needed to recover the key.
 2. **Try text first.** Hide sensitive content on **every display**. With
    screen recording permission, both typed and spoken questions can send an
    image of each display to the provider and incur charges. Ask “Which button
    should I click?” in the window or run
    `openclicky ask --text "Which button should I click?"`.
-3. **Try voice.** Allow microphone access. Hold `Ctrl+Alt+Space`, speak and
-   release. `Ctrl+Alt+O` recalls the window. The API must also accept audio
-   transcription with the configured key. Listing a model alone does not
-   establish image, streaming, transcription or tool support.
+3. **Try voice.** Give OpenClicky microphone and screen recording access.
+   Hold `Ctrl+Alt+Space`, speak and release. `Ctrl+Alt+O` recalls the window.
+   Voice needs an audio transcription endpoint that accepts the same key.
+   Listing a model alone does not establish image, streaming, transcription
+   or tool support.
 
 ### Fresh setup for a custom endpoint
 
@@ -65,15 +67,24 @@ openclicky model use "<vision-model-id>" --base-url "https://example.com/v1"
 openclicky doctor
 ```
 
-Check the saved address in the config file printed by `doctor`. Reopen with
+Check the saved address in the config file printed by `doctor`. For CLI-only
+setup, skip the window and continue below. Otherwise, reopen with
 `openclicky app`. On macOS with a custom `APPS_DIR`, use the `open` command
 printed by the installer instead. Confirm the address in the window before
 entering the key in the masked field. Stop if the address changes.
 
-For CLI-only setup, `openclicky set-key` reads standard input until
-EOF. Use `--remember-file` only if you accept file storage. Terminal input can
-echo. Keep keys out of shell commands and logs. Relaunch the app after CLI
-changes.
+### CLI-only setup
+
+On a fresh install with the default OpenAI endpoint, first run
+`openclicky model use "<vision-model-id>"` with your model ID. For a custom
+endpoint, use the command with `--base-url` above. Check the address before
+entering a key.
+
+On macOS and Windows, run `openclicky set-key`. On a fresh Linux install,
+saving a key requires file storage. If you accept that, run
+`openclicky set-key --remember-file`. The command reads standard input until
+EOF. Terminal input can echo. Keep keys out of shell commands and logs.
+Relaunch the app after CLI changes.
 
 `openclicky doctor` is offline. `openclicky doctor --online` contacts the
 provider and may cost money. See [compatible endpoints](docs/07-compatible-endpoints.md)
@@ -84,7 +95,7 @@ for the API routes and speech settings.
 - `openclicky app` 提示找不到桌面端时，先看安装输出。只装好 CLI 也能跑 `doctor`。
 - `openclicky model list` 列出服务商返回的模型。选择支持图片输入的聊天模型。模型列表里也可能有嵌入或音频模型。
 - 如果缺少屏幕录制权限，在 macOS 的系统设置 → 隐私与安全性里授权提问的程序，重新打开后再试。听写、注入按键另需辅助功能权限。
-- 能打字提问但语音失败时，检查麦克风权限、转写接口和模型。用 `openclicky usage` 查看已记录的用量。
+- 能打字提问但语音失败时，检查麦克风和屏幕录制权限、转写接口和模型。用 `openclicky usage` 查看已记录的用量。
 
 ## Build from source (optional)
 
