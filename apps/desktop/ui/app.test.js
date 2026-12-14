@@ -240,3 +240,73 @@ test('a failed task shows its code without breaking refresh', async () => {
   assert.match($('tasks').textContent, /E_AUTH Stopped/);
   assert.equal($('answer').textContent, '');
 });
+
+test('a suggestion chip fills the goal box instead of dispatching', async () => {
+  const { $, calls } = await openWindow({
+    suggestions: () => [{ name: '整理截图', goal: '把截图整理成清单' }],
+  });
+  const chip = descendants($('chips')).find(n => n.tag === 'button');
+  assert.equal(chip.textContent, '整理截图');
+  await chip.onclick();
+  assert.equal($('goal').value, '把截图整理成清单');
+  assert.equal(
+    calls.filter(([cmd]) => cmd === 'create_task').length,
+    0,
+    'a chip fills the box; the person still decides to dispatch',
+  );
+});
+
+test('the wipe asks twice and only the second click confirms', async () => {
+  const { $, calls } = await openWindow({
+    wipe_all_data: () => ({ all_ok: true, remaining: [], steps: [{ step: '1/8 rows', ok: true, detail: '' }] }),
+  });
+  await $('wipe').onclick();
+  assert.equal(calls.filter(([cmd]) => cmd === 'wipe_all_data').length, 0);
+  await $('wipe').onclick();
+  const wipes = calls.filter(([cmd]) => cmd === 'wipe_all_data');
+  assert.equal(wipes.length, 1);
+  assert.equal(wipes[0][1].confirmed, true);
+});
+
+test('a routine is added with its schedule and goal, and listed back', async () => {
+  let rows = [];
+  const { $, calls } = await openWindow({
+    add_routine: (args) => {
+      rows = [{ id: 'r1', name: args.goal, schedule: args.spec, goal: args.goal, enabled: true, failures: 0, paused: false, next_run: '2026-12-14 09:00' }];
+      return rows;
+    },
+    routines: () => rows,
+  });
+  $('routineSpec').value = 'daily at 09:00';
+  $('routineGoal').value = '看今天的邮件';
+  await $('routineAdd').onclick();
+  const added = calls.find(([cmd]) => cmd === 'add_routine');
+  // Field by field: the arguments object comes from another VM realm, so a deep
+  // equality against a local literal compares prototypes and always fails.
+  assert.equal(added[1].spec, 'daily at 09:00');
+  assert.equal(added[1].goal, '看今天的邮件');
+  assert.match($('routineList').textContent, /2026-12-14 09:00/);
+});
+
+test('dictation lands in the goal box, not in the focused app', async () => {
+  const { $, calls } = await openWindow({ dictate: () => ({ text: '把截图整理成清单' }) });
+  await $('dictate').onclick();
+  assert.equal(calls.find(([cmd]) => cmd === 'dictate')[1].seconds, 5);
+  assert.equal($('goal').value, '把截图整理成清单');
+});
+
+test('the memory card shows what the prompt reads and remembers a new line', async () => {
+  let view = { preferences: '说话短一点', projects: '', over_budget: false };
+  const { $, calls } = await openWindow({
+    memory_report: () => view,
+    remember: (args) => {
+      view = { ...view, preferences: `${view.preferences}\n${args.text}` };
+      return view;
+    },
+  });
+  assert.match($('memoryLines').textContent, /说话短一点/);
+  $('rememberText').value = '喜欢表格';
+  await $('remember').onclick();
+  assert.equal(calls.find(([cmd]) => cmd === 'remember')[1].text, '喜欢表格');
+  assert.match($('memoryLines').textContent, /喜欢表格/);
+});
