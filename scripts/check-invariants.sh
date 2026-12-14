@@ -156,7 +156,9 @@ if [ "$has_code" -eq 1 ]; then
   note "== state: a transition is never turned into a silent fallback =="
   python3 scripts/check-transitions.py \
     || bad "a rejected transition is swallowed into the old state instead of reported (scripts/check-transitions.py)"
-  python3 scripts/check-transitions.py --self-test >/dev/null \
+  python3 scripts/check-callbacks.py \
+    || bad "a lock is unwrapped inside an audio callback, so a poisoned lock panics the audio thread (scripts/check-callbacks.py)"
+python3 scripts/check-transitions.py --self-test >/dev/null \
     || bad "the transition guard fires on prose, not on code (scripts/check-transitions.py --self-test)"
 
   note "== core: every module is wired, or declares UNWIRED =="
