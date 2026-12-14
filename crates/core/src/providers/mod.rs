@@ -191,7 +191,7 @@ fn restore_key(
     restored.is_ok()
         && matches!(secrets.get(KEY_NAME), Ok(current) if current.as_ref() == previous)
         && secrets.is_durable()
-        && (previous.is_some() || secrets.degraded_reason().is_none())
+        && secrets.degraded_reason().is_none()
 }
 
 fn store_checked_key(secrets: &dyn Secrets, key: &SecretString) -> Result<()> {
