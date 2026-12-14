@@ -261,11 +261,30 @@ fn load(data_dir: Option<PathBuf>) -> anyhow::Result<App> {
     })
 }
 
+// Deps also serves the audio paths, but a typed question has no audio to transcribe.
+struct TypedOnly;
+
+impl Transcriber for TypedOnly {
+    fn transcribe(
+        &self,
+        _clip: &AudioClip,
+        _prompt: Option<&str>,
+    ) -> openclicky_core::Result<Transcript> {
+        Err(openclicky_core::Error::State(
+            "typed questions have no audio".into(),
+        ))
+    }
+}
+
 fn command_transcriber(
-    _command: &Command,
+    command: &Command,
     build: impl FnOnce() -> anyhow::Result<Arc<dyn Transcriber>>,
 ) -> anyhow::Result<Arc<dyn Transcriber>> {
-    build()
+    if matches!(command, Command::Ask { .. }) {
+        Ok(Arc::new(TypedOnly))
+    } else {
+        build()
+    }
 }
 
 impl App {
@@ -899,32 +918,12 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The agent, wired the same way for `task` and for the daemon that fires routines.
-/// Two constructions of this would drift, and the second one would drift silently
-/// because nothing runs it in the same breath.
-/// A 16x16 PNG: enough to be an image, small enough to cost nothing.
-/// A 32 by 32 solid blue PNG, embedded rather than generated: the probe needs an
-/// image a provider will actually decode, and 99 bytes costs nothing to carry.
-const PROBE_PNG: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x20, 0x08, 0x02, 0x00, 0x00, 0x00, 0xFC, 0x18, 0xED,
-    0xA3, 0x00, 0x00, 0x00, 0x2A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0xED, 0xCD, 0x41, 0x09, 0x00,
-    0x00, 0x08, 0x04, 0xB0, 0x8B, 0x6D, 0x30, 0x83, 0x19, 0xC1, 0x14, 0x3E, 0x84, 0xC1, 0xFE, 0x4B,
-    0xF5, 0x9C, 0x8A, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x81, 0x40, 0x20, 0xF8, 0x12, 0x2C, 0x2B,
-    0x78, 0x70, 0x79, 0xE5, 0x7D, 0xBD, 0xC3, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
-    0x42, 0x60, 0x82,
-];
-
 /// The colour the probe image is filled with, and the words that count as naming it.
 /// Not a proof — a model that ignores the image and guesses "blue" would pass — but
 /// an answer that does not land near it is the signal worth acting on, and a bare
 /// "did it reply at all" check has no signal in it.
 const PROBE_COLOUR_WORDS: &[&str] = &["blue", "藍", "蓝", "青"];
 
-/// Ask the configured model to look at one image and name its colour.
-///
-/// Listing models says nothing about whether the chosen one can see: a user whose key
-/// only does text finds out by pressing the hotkey and watching nothing happen.
 /// Whether the name a person typed means the model the provider listed.
 ///
 /// Gemini's compatible endpoint lists `models/gemini-3.5-flash-lite` and refuses
@@ -948,6 +947,7 @@ fn screen_hit(ds: &[openclicky_core::ports::DisplayInfo], x: f64, y: f64) -> Opt
         .map(|d| d.index)
 }
 
+/// Test image input with a generated colour patch. No display pixels enter the request.
 fn vision_request(model: &str) -> openclicky_core::Result<ChatRequest> {
     use openclicky_core::ports::ImageInput;
     let mut req = ChatRequest::simple(
@@ -957,7 +957,7 @@ fn vision_request(model: &str) -> openclicky_core::Result<ChatRequest> {
     );
     req.images.push(ImageInput {
         screen_index: 0,
-        jpeg: PROBE_PNG.to_vec(),
+        jpeg: openclicky_platform::capture::vision_probe_jpeg()?,
     });
     Ok(req)
 }

@@ -63,7 +63,7 @@
 | TC-E2E-ASK-002 | TTS 失败回退剪贴板 | TC-E2E-ASK-002 | **已实现** | `crates/core/tests/e2e_ask.rs::silent_tts_falls_back_to_text_and_clipboard` | — |
 | TC-E2E-ASK-003 | 缺模型报 E_MODEL | TC-E2E-ASK-003 | **已实现** | `crates/core/tests/e2e_ask.rs::missing_model_is_a_clear_error` | — |
 | TC-E2E-ASK-004 | 消息与用量同事务落库 | TC-E2E-ASK-004 | **已实现** | `crates/core/tests/e2e_ask.rs::messages_and_usage_are_persisted_together` | — |
-| TC-E2E-ASK-005 | 打字提问不采集/不录音 | TC-E2E-ASK-005 | **已实现** | `crates/core/tests/e2e_ask.rs::typed_question_captures_once_and_can_point` | — |
+| TC-E2E-ASK-005 | 打字不录音，无需转写端点，有权限时可附屏幕图像 | TC-E2E-ASK-005 | **已实现** | `crates/core/tests/e2e_ask.rs::typed_question_captures_once_and_can_point` | CLI 入口见 `apps/cli/src/main.rs::a_typed_command_never_builds_the_transcriber` |
 | TC-E2E-ASK-006 | 199ms 短按拒绝（不采集不计费） | TC-E2E-ASK-006 | **已实现** | `crates/core/tests/e2e_ask.rs::short_press_is_rejected_and_not_charged` | — |
 | TC-E2E-ASK-008 | 语音句柄在播报中途可被别的线程叫停 | TC-E2E-ASK-008 | **已实现** | `crates/core/tests/e2e_ask.rs::a_speech_handle_can_be_cancelled_before_it_finishes` | Box 换成 Arc 之后，按键才够得着 |
 | TC-E2E-ASK-007 | 被打断的一轮也要落一行并说明是取消（三秒内免费，超过计费） | TC-E2E-ASK-007 | **已实现** | `crates/core/src/usage.rs::a_cancelled_turn_writes_a_row_that_says_so` | 停止流已有用例；这条管账本 |
@@ -143,7 +143,7 @@
 | TC-MEM-012 | 带控制字符或反斜杠的一行被拒，因为卡片会把它们转义 | TC-MEM-012 | **已实现** | `crates/core/src/tools/memory.rs::a_line_the_card_would_escape_is_refused` | 转义后的宽度不是原宽度，所以直接拒绝 |
 | TC-MEM-013 | 除 text 之外的参数被拒，诱饵字段不能把要存的那句挤出卡片 | TC-MEM-013 | **已实现** | `crates/core/src/tools/memory.rs::an_extra_argument_is_refused` | schema 之外的字段直接报错，不参与渲染 |
 | TC-MEM-005 | 桌面端可以记住和忘掉，显示的就是提示词读到的同一段文字 | TC-MEM-005 | **部分** | `apps/desktop/src/main.rs::the_report_shows_the_text_the_prompt_gets` | memory_view 与空行守卫有测试；三个 IPC 的调用与窗口流程没有，需要真机窗口 |
-| TC-HEALTH-001 | 自检固定四条（屏幕录制/辅助功能/麦克风/模型），缺哪条就说清怎么修，CLI 与桌面同一份规则 | TC-HEALTH-001 | **已实现** | `crates/core/src/health.rs::every_check_appears_once_in_a_fixed_order` | core::health::report 由两端共用；apps/desktop 的 health IPC 只负责取事实 |
+| TC-HEALTH-001 | 自检固定四条（屏幕录制/辅助功能/麦克风/模型），缺哪条就说清怎么修，CLI 与桌面同一份规则 | TC-HEALTH-001 | **已实现** | `crates/core/src/health.rs::every_check_appears_once_in_a_fixed_order` | core::health::report 由两端共用；apps/desktop 的 health IPC 只负责取事实。可选的在线检测使用合成图 `crates/platform/src/capture.rs::the_probe_decodes_as_a_blue_jpeg` |
 | TC-I18N-003 | 界面上每一句用户可见的中文都有 i18n key，英文窗口里不会漏出中文 | TC-I18N-003 | **已实现** | `crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ` | 7 处裸中文接上 key（含 overlay 那句）；scripts/check-ui-strings.py 守住新增 |
 | TC-CONFIG-001 | 配置问题带字段名，且两种语言都能读 | TC-CONFIG-001 | **已实现** | `crates/core/tests/config.rs::a_config_issue_names_its_field_in_both_languages` | validate() 换成 issues()：ConfigIssue{field, Reason}；横幅文案随语言 |
 | TC-STATE-001 | 只有表里列出的转换合法，未列出的自环不再被静默接受 | TC-STATE-001 | **已实现** | `crates/core/src/agent/mod.rs::a_self_loop_is_only_legal_where_it_is_listed` | 删掉 (a,b) if a==b 兜底；Running→Running 是表里唯一自环 |
