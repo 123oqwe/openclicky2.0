@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use openclicky_core::agent::runner::{self, AgentDeps, CancelToken};
+use openclicky_core::agent::runner::{AgentDeps, CancelToken};
 use openclicky_core::agent::{Checkpoint, TaskRunner};
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
@@ -32,6 +32,9 @@ use openclicky_platform::paths::Paths;
 use openclicky_platform::permissions as platform_permissions;
 use openclicky_platform::singleton::Singleton;
 use openclicky_platform::speech::SystemSpeech;
+mod memory;
+mod routines;
+mod tasks;
 mod view;
 
 use tauri::{Emitter, Manager, State as TauriState};
@@ -85,7 +88,7 @@ impl Transcriber for ReloadableStt {
     }
 }
 
-struct AppState {
+pub(crate) struct AppState {
     engine: Arc<VoiceEngine>,
     runner: Arc<TaskRunner>,
     store: Arc<Store>,
@@ -151,7 +154,7 @@ struct PendingView {
     question: Option<String>,
 }
 
-fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
+pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
     let (checkpoint, checkpoint_error) =
         match serde_json::from_str::<Checkpoint>(&row.checkpoint_json) {
             Ok(c) => (c, None),
@@ -247,7 +250,7 @@ fn ui_strings() -> std::collections::BTreeMap<&'static str, &'static str> {
         .collect()
 }
 
-fn spawn_run(state: &AppState, id: String) {
+pub(crate) fn spawn_run(state: &AppState, id: String) {
     let token = Arc::new(CancelToken::new());
     state
         .cancels
@@ -719,80 +722,6 @@ fn usage(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn routines(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
-    let rows = state.store.routines().map_err(|e| e.user_message())?;
-    Ok(routine_view(&rows))
-}
-
-#[tauri::command]
-fn add_routine(
-    state: TauriState<'_, AppState>,
-    spec: String,
-    goal: String,
-    name: Option<String>,
-) -> Result<serde_json::Value, String> {
-    // The lock, not the flag: a flag checked here can go up while the row is being
-    // written, and the upsert would then land in the database the wipe had just
-    // emptied and reopened.
-    {
-        let _gate = state
-            .wipe_lock
-            .lock()
-            .map_err(|_| "the wipe gate is poisoned".to_string())?;
-        if state.wiping.load(Ordering::SeqCst) {
-            return Err("正在删除本机数据，等它结束再加".into());
-        }
-        // The same door the CLI uses, so an empty goal or an unparseable schedule is
-        // refused identically on both surfaces.
-        let row =
-            openclicky_core::routines::draft(&spec, &goal, name.as_deref(), chrono::Local::now())
-                .map_err(|e| e.user_message())?;
-        state
-            .store
-            .upsert_routine(&row)
-            .map_err(|e| e.user_message())?;
-    }
-    routines(state)
-}
-
-#[tauri::command]
-fn set_routine_enabled(
-    state: TauriState<'_, AppState>,
-    id: String,
-    enabled: bool,
-) -> Result<serde_json::Value, String> {
-    {
-        let _gate = state
-            .wipe_lock
-            .lock()
-            .map_err(|_| "the wipe gate is poisoned".to_string())?;
-        state
-            .store
-            .set_routine_enabled(&id, enabled)
-            .map_err(|e| e.user_message())?;
-        // Three failures leave `enabled` alone and pause the schedule instead, so the
-        // switch on its own would leave the routine idle while the card says it is on.
-        // Turning it back on is the moment the streak is meant to be forgiven.
-        if enabled {
-            openclicky_core::routines::resume(&state.store, &id).map_err(|e| e.user_message())?;
-        }
-    }
-    routines(state)
-}
-
-#[tauri::command]
-fn delete_routine(
-    state: TauriState<'_, AppState>,
-    id: String,
-) -> Result<serde_json::Value, String> {
-    state
-        .store
-        .delete_routine(&id)
-        .map_err(|e| e.user_message())?;
-    routines(state)
-}
-
-#[tauri::command]
 fn suggestions(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
     let rows = state.store.list_tasks(None).map_err(|e| e.user_message())?;
     let refs: Vec<&openclicky_core::store::TaskRow> = rows.iter().collect();
@@ -801,73 +730,6 @@ fn suggestions(state: TauriState<'_, AppState>) -> Result<serde_json::Value, Str
         chrono::Utc::now(),
         &refs,
     ))
-}
-
-#[tauri::command]
-fn tasks(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
-    let rows = state.store.list_tasks(None).map_err(|e| e.user_message())?;
-    Ok(serde_json::json!(rows
-        .iter()
-        .map(|row| task_view(row, &state.tools))
-        .collect::<Vec<_>>()))
-}
-
-#[tauri::command]
-fn task_detail(state: TauriState<'_, AppState>, id: String) -> Result<serde_json::Value, String> {
-    let task = state.runner.get(&id).map_err(|e| e.user_message())?;
-    let row = runner::to_row(&task).map_err(|e| e.user_message())?;
-    Ok(serde_json::json!(task_view(&row, &state.tools)))
-}
-
-#[tauri::command]
-fn create_task(state: TauriState<'_, AppState>, goal: String) -> Result<String, String> {
-    // A task started mid-wipe writes into a directory the report is about to call
-    // deleted, so it is refused rather than queued.
-    if state.wiping.load(Ordering::SeqCst) {
-        return Err("正在删除本机数据，等它结束再交办".into());
-    }
-    let task = state.runner.create(&goal).map_err(|e| e.user_message())?;
-    spawn_run(&state, task.id.clone());
-    Ok(task.id)
-}
-
-#[tauri::command]
-fn approve_task(state: TauriState<'_, AppState>, id: String) -> Result<(), String> {
-    state.runner.approve(&id).map_err(|e| e.user_message())?;
-    spawn_run(&state, id);
-    Ok(())
-}
-
-#[tauri::command]
-fn deny_task(state: TauriState<'_, AppState>, id: String) -> Result<(), String> {
-    state.runner.deny(&id).map_err(|e| e.user_message())
-}
-
-#[tauri::command]
-fn answer_question(
-    state: TauriState<'_, AppState>,
-    id: String,
-    answer: String,
-) -> Result<(), String> {
-    state
-        .runner
-        .answer_question(&id, &answer)
-        .map_err(|e| e.user_message())?;
-    spawn_run(&state, id);
-    Ok(())
-}
-
-#[tauri::command]
-fn cancel_task(state: TauriState<'_, AppState>, id: String) -> Result<(), String> {
-    // Signal the loop first, then forget the token: `run` exits on the flag and
-    // must not be able to miss it between these two steps.
-    let mut cancels = state.cancels.lock().unwrap();
-    if let Some(token) = cancels.get(&id) {
-        token.cancel();
-    }
-    cancels.remove(&id);
-    drop(cancels);
-    state.runner.cancel(&id).map_err(|e| e.user_message())
 }
 
 #[tauri::command]
@@ -911,34 +773,6 @@ fn permission_snapshot() -> serde_json::Value {
         "microphone": probe.microphone.as_str(),
         "guidance": platform_permissions::missing_guidance(probe),
     })
-}
-
-#[tauri::command]
-fn memory_report(state: TauriState<'_, AppState>) -> serde_json::Value {
-    memory_view(state.memory.as_ref())
-}
-
-#[tauri::command]
-fn remember(state: TauriState<'_, AppState>, text: String) -> Result<serde_json::Value, String> {
-    if state.wiping.load(Ordering::SeqCst) {
-        return Err("正在删除本机数据，等它结束再记".into());
-    }
-    let line = remember_guard(&text)?;
-    state
-        .memory
-        .add_preference(&line)
-        .map_err(|e| e.user_message())?;
-    Ok(memory_view(state.memory.as_ref()))
-}
-
-#[tauri::command]
-fn forget(state: TauriState<'_, AppState>, needle: String) -> Result<serde_json::Value, String> {
-    if state.wiping.load(Ordering::SeqCst) {
-        return Err("正在删除本机数据，等它结束再改".into());
-    }
-    let needle = remember_guard(&needle)?;
-    state.memory.forget(&needle).map_err(|e| e.user_message())?;
-    Ok(memory_view(state.memory.as_ref()))
 }
 
 /// The four checks, from the app. Same rule as the CLI's `doctor`, same lines
@@ -1520,27 +1354,27 @@ fn main() {
             save_provider,
             ask_text,
             usage,
-            tasks,
-            task_detail,
+            tasks::tasks,
+            tasks::task_detail,
             suggestions,
-            routines,
-            add_routine,
-            set_routine_enabled,
-            delete_routine,
-            answer_question,
+            routines::routines,
+            routines::add_routine,
+            routines::set_routine_enabled,
+            routines::delete_routine,
+            tasks::answer_question,
             permissions,
             health,
-            memory_report,
-            remember,
-            forget,
+            memory::memory_report,
+            memory::remember,
+            memory::forget,
             request_permission,
             allow_file_store,
             wipe_all_data,
-            create_task,
-            approve_task,
+            tasks::create_task,
+            tasks::approve_task,
             ui_strings,
-            deny_task,
-            cancel_task,
+            tasks::deny_task,
+            tasks::cancel_task,
             cancel_voice,
             dictate,
             selftest,

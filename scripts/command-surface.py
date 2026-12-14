@@ -11,7 +11,9 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DESKTOP = ROOT / "apps" / "desktop" / "src" / "main.rs"
+# Every source file of the shell, because a command may live in a module of its own:
+# `routines.rs` holds the four schedule commands (#33) and the surface is unchanged.
+DESKTOP = sorted((ROOT / "apps" / "desktop" / "src").glob("*.rs"))
 CLI = ROOT / "apps" / "cli" / "src" / "main.rs"
 OUT = ROOT / "apps" / "desktop" / "COMMANDS.md"
 
@@ -19,7 +21,7 @@ OUT = ROOT / "apps" / "desktop" / "COMMANDS.md"
 # `request_permission` and `wipe_all_data` were missing from the surface this script
 # exists to write down, and the count it printed was smaller than the truth.
 TAURI = re.compile(
-    r"#\[tauri::command\]\s*(?:\n\s*)*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)"
+    r"#\[tauri::command\]\s*(?:\n\s*)*(?:pub(?:\(crate\))?\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)"
 )
 CLI_ENUM = re.compile(r"enum Command \{(.*?)\n\}", re.S)
 CLI_VARIANT = re.compile(r"^    ([A-Z][A-Za-z0-9]*)", re.M)
@@ -32,9 +34,9 @@ CLI_VARIANT = re.compile(r"^    ([A-Z][A-Za-z0-9]*)", re.M)
 CAPABILITIES = [
     ("ask a question", ["ask_text"], ["ask", "voice"]),
     ("run a task", ["create_task"], ["task"]),
-    ("approve or deny a waiting call", ["approve_task", "deny_task"], []),
-    ("answer a question the task asked", ["answer_question"], []),
-    ("watch a task", ["tasks", "task_detail"], []),
+    ("approve or deny a waiting call", ["approve_task", "deny_task"], ["approve", "deny"]),
+    ("answer a question the task asked", ["answer_question"], ["answer"]),
+    ("watch a task", ["tasks", "task_detail"], ["tasks"]),
     ("see what was spent", ["usage"], ["usage"]),
     ("change the provider, model or key", ["save_provider", "list_models"], ["set-key", "model"]),
     ("check the four things that break it", ["health"], ["doctor"]),
@@ -91,7 +93,7 @@ def cli_name(variant):
 
 
 def render():
-    desktop = sorted(set(TAURI.findall(DESKTOP.read_text(encoding="utf-8"))))
+    desktop = sorted(set([name for f in DESKTOP for name in TAURI.findall(f.read_text(encoding="utf-8"))]))
     body = CLI_ENUM.search(CLI.read_text(encoding="utf-8"))
     cli = sorted(set(CLI_VARIANT.findall(body.group(1)))) if body else []
     lines = [
@@ -129,7 +131,7 @@ def render():
 
 
 def main(argv):
-    desktop = sorted(set(TAURI.findall(DESKTOP.read_text(encoding="utf-8"))))
+    desktop = sorted(set([name for f in DESKTOP for name in TAURI.findall(f.read_text(encoding="utf-8"))]))
     body = CLI_ENUM.search(CLI.read_text(encoding="utf-8"))
     cli = sorted(set(CLI_VARIANT.findall(body.group(1)))) if body else []
     _, problems = gap_table(desktop, cli)

@@ -126,6 +126,25 @@ enum Command {
         #[arg(long, default_value_t = false)]
         dry_run: bool,
     },
+    /// Say yes to the call a task is waiting on, from the terminal.
+    Approve {
+        id: String,
+    },
+    /// Say Not now: the task pauses instead of asking again for 30 minutes.
+    Deny {
+        id: String,
+    },
+    /// Answer the question a task asked, so it can go on.
+    Answer {
+        id: String,
+        text: String,
+    },
+    /// List the tasks, newest first, so an id can be found without remembering it.
+    Tasks {
+        /// Only the ones in this state, e.g. waiting_approval.
+        #[arg(long)]
+        state: Option<String>,
+    },
     Selftest {
         #[arg(long)]
         out: Option<PathBuf>,
@@ -320,6 +339,26 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Task { goal, dry_run } => task(&app, &goal, dry_run),
+        Command::Approve { id } => verdict(&app, &id, true),
+        Command::Deny { id } => verdict(&app, &id, false),
+        Command::Tasks { state } => {
+            let rows = app.store.list_tasks(state.as_deref())?;
+            if rows.is_empty() {
+                println!("no tasks");
+                return Ok(());
+            }
+            for t in rows {
+                let goal: String = t.goal.chars().take(60).collect();
+                println!("{}\t{}\t{}", t.id, t.state, goal);
+            }
+            Ok(())
+        }
+        Command::Answer { id, text } => {
+            let runner = runner_for(&app, app.paths.workspace_dir())?;
+            runner.answer_question(&id, &text)?;
+            println!("answered: {id}");
+            Ok(())
+        }
         Command::Memory => {
             let memory = Memory::load(&app.paths.memory_dir())?;
             let profile = memory.profile_text();
@@ -989,6 +1028,23 @@ fn runner_for(app: &App, workspace: std::path::PathBuf) -> anyhow::Result<TaskRu
         })),
     });
     Ok(TaskRunner::new(agent_deps))
+}
+
+/// Approve or deny the call a task is waiting on.
+///
+/// Without this the terminal was a dead end: a task that reached `WaitingApproval`
+/// had nobody to answer it, because only the window could (#57). The work is the
+/// runner's; this is the door.
+fn verdict(app: &App, id: &str, approve: bool) -> anyhow::Result<()> {
+    let runner = runner_for(app, app.paths.workspace_dir())?;
+    if approve {
+        runner.approve(id)?;
+        println!("approved: {id}");
+    } else {
+        runner.deny(id)?;
+        println!("denied: {id}");
+    }
+    Ok(())
 }
 
 fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {

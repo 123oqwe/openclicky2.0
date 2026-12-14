@@ -1,0 +1,2 @@
+platform: any
+the-answer-door-is-the-runners-answer-question|python3 scripts/break-one.py crates/core/src/agent/runner.rs "        let answer: String = answer.chars().filter(|c| !c.is_control()).collect();" "        let answer: String = String::new();"|cargo test -q -p openclicky-core --test e2e_agent a_long_answer_reaches_the_next_turn_whole
