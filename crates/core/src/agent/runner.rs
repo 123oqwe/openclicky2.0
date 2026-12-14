@@ -349,7 +349,11 @@ impl TaskRunner {
                 return Ok(None);
             }
         }
-        if task.state != TaskState::Queued || task.epoch != 1 || task.owner != self.instance {
+        if task.state != TaskState::Queued
+            || task.epoch != 1
+            || task.owner != self.instance
+            || task.steps_done != 0
+        {
             *input = TaskInput::NoScreen;
         }
         if task.state == TaskState::Queued {
@@ -1016,10 +1020,7 @@ impl TaskRunner {
     /// moved cost ten times for a picture of its own work.
     ///
     /// A capture that fails is not a failed task. The agent still has its tools.
-    pub(crate) fn first_look(&self, task: &Task) -> Vec<crate::ports::ImageInput> {
-        if task.steps_done != 0 {
-            return Vec::new();
-        }
+    fn first_look(&self) -> Vec<crate::ports::ImageInput> {
         let guard = self
             .deps
             .capture_gate
@@ -1070,7 +1071,7 @@ impl TaskRunner {
             }],
             images: match input {
                 TaskInput::NoScreen => Vec::new(),
-                TaskInput::Manual => self.first_look(task),
+                TaskInput::Manual => self.first_look(),
                 TaskInput::Spoken(images) => std::mem::take(images),
             },
             tools: self.deps.tools.specs(),
