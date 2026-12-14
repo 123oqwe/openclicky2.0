@@ -108,9 +108,8 @@ fn scope_for(data_dir: &Path) -> String {
 }
 
 pub struct PlatformSecrets {
-    /// The backend's own words for why the system keychain stopped being used.
-    /// Recorded so a refusal can be told apart from a locked keychain or a
-    /// missing backend instead of collapsing into "will not persist".
+    /// The first keychain read or write failure in the backend's own words.
+    /// A failed legacy lookup can leave the scoped account usable.
     degraded_reason: Mutex<Option<String>>,
     fallback_path: PathBuf,
     /// Keychain account names are global; a test pointed at a temporary directory
@@ -145,7 +144,13 @@ impl PlatformSecrets {
     /// a lost key — and to the person who has to re-paste it, a lost key and a
     /// stolen one look the same.
     fn adopt_unscoped(&self, key: &str, read: Result<Option<String>>) -> Option<String> {
-        let legacy = read.ok().flatten()?;
+        let legacy = match read {
+            Ok(value) => value?,
+            Err(e) => {
+                self.note_keychain_problem(e.to_string());
+                return None;
+            }
+        };
         let _ = keychain::set(&self.kc_key(key), &legacy);
         Some(legacy)
     }
@@ -183,6 +188,10 @@ impl PlatformSecrets {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|arm| *arm != SecretArm::Keychain);
+        self.note_keychain_problem(why);
+    }
+
+    fn note_keychain_problem(&self, why: String) {
         if let Ok(mut slot) = self.degraded_reason.lock() {
             slot.get_or_insert(why);
         }
