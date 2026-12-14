@@ -144,8 +144,8 @@ impl PlatformSecrets {
     /// Migration that deleted the original would turn one bug in `scope_for` into
     /// a lost key — and to the person who has to re-paste it, a lost key and a
     /// stolen one look the same.
-    fn adopt_unscoped(&self, key: &str) -> Option<String> {
-        let legacy = keychain::get(key).ok().flatten()?;
+    fn adopt_unscoped(&self, key: &str, read: Result<Option<String>>) -> Option<String> {
+        let legacy = read.ok().flatten()?;
         let _ = keychain::set(&self.kc_key(key), &legacy);
         Some(legacy)
     }
@@ -436,7 +436,7 @@ impl Secrets for PlatformSecrets {
                     // A key saved before the names were scoped lives under the
                     // bare name. Copied, not moved: if anything about the scoped
                     // name turns out wrong, the original is still there.
-                    Ok(None) => self.adopt_unscoped(key),
+                    Ok(None) => self.adopt_unscoped(key, keychain::get(key)),
                     Ok(found) => found,
                     // A store that cannot be read is not a store that answered "no
                     // key". Keeping the arm would report a key as saved that the
@@ -615,6 +615,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = PlatformSecrets::open(dir.path(), Keychain::Absent);
         (dir, store)
+    }
+
+    #[test]
+    fn a_failed_legacy_read_reports_a_problem_and_keeps_the_scoped_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PlatformSecrets::open(dir.path(), Keychain::System);
+        let key = "legacy-test";
+
+        assert_eq!(store.adopt_unscoped(key, Ok(None)), None);
+        assert_eq!(store.degraded_reason(), None);
+
+        let denied = Error::Internal("legacy read denied".into());
+        assert_eq!(store.adopt_unscoped(key, Err(denied)), None);
+        assert_eq!(store.arms(), [SecretArm::Keychain]);
+        assert!(
+            store.degraded_reason().is_some(),
+            "a failed legacy lookup must not look like first use"
+        );
     }
 
     #[test]
