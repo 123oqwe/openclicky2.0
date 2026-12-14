@@ -3,8 +3,9 @@
 /// Marks a loop warning fact, so the count and the wording agree.
 const LOOP_FACT_PREFIX: &str = "LOOP:";
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
@@ -93,7 +94,7 @@ pub struct TaskRunner {
     instance: String,
     /// One token per running task. A single runner-wide flag meant cancelling one task
     /// cancelled the commands of every other task, and stayed set forever.
-    cancels: std::sync::Mutex<std::collections::HashMap<String, Arc<CancelToken>>>,
+    cancels: Mutex<HashMap<String, (i64, Arc<CancelToken>)>>,
 }
 
 pub struct CancelToken {
@@ -125,7 +126,7 @@ impl TaskRunner {
         Self {
             deps,
             instance: format!("instance-{}", &uuid::Uuid::new_v4().to_string()[..8]),
-            cancels: std::sync::Mutex::new(std::collections::HashMap::new()),
+            cancels: Mutex::new(HashMap::new()),
         }
     }
 
@@ -210,6 +211,15 @@ impl TaskRunner {
         self.tool_ctx_with(task, false)
     }
 
+    fn cancel_token(&self, task: &Task) -> Option<Arc<CancelToken>> {
+        self.cancels
+            .lock()
+            .unwrap()
+            .get(&task.id)
+            .filter(|(epoch, _)| *epoch == task.epoch)
+            .map(|(_, token)| token.clone())
+    }
+
     pub fn tool_ctx_with(&self, task: &Task, allow_outside_write: bool) -> ToolCtx {
         ToolCtx {
             // The same buffer the prompt reads, so a line the model saves is a line
@@ -230,13 +240,7 @@ impl TaskRunner {
             shell_enabled: self.deps.shell_enabled,
             // The token this task's run registered, so cancelling the task reaches the
             // command it is waiting on. A task with no run gets a fresh, unset one.
-            cancel: self
-                .cancels
-                .lock()
-                .unwrap()
-                .get(&task.id)
-                .cloned()
-                .unwrap_or_default(),
+            cancel: self.cancel_token(task).unwrap_or_default(),
         }
     }
 
@@ -309,21 +313,39 @@ impl TaskRunner {
     /// any more. The check happens here, before the work, rather than at the point where a
     /// failure is recorded, which is what left a stale error able to fail a live attempt.
     pub fn step_if_owned(&self, task_id: &str, expected_epoch: Option<i64>) -> Result<StepOutcome> {
-        let task = self.get(task_id)?;
-        if let Some(epoch) = expected_epoch {
-            if task.epoch != epoch {
-                return Ok(StepOutcome {
-                    state: task.state,
-                    tool: None,
-                    message: "stale runner: the task changed hands".into(),
-                });
-            }
+        match self.step_with_input(task_id, expected_epoch, &mut TaskInput::NoScreen)? {
+            Some(outcome) => Ok(outcome),
+            None => Ok(StepOutcome {
+                state: self.get(task_id)?.state,
+                tool: None,
+                message: "stale runner: the task changed hands".into(),
+            }),
         }
-
-        self.step_current(task, &mut TaskInput::NoScreen)
     }
 
-    fn step_current(&self, mut task: Task, input: &mut TaskInput) -> Result<StepOutcome> {
+    fn still_owns(&self, task: &Task) -> Result<bool> {
+        let current = self.get(&task.id)?;
+        Ok(current.epoch == task.epoch
+            && current.owner == task.owner
+            && current.state == task.state
+            && current.steps_done == task.steps_done)
+    }
+
+    fn step_with_input(
+        &self,
+        task_id: &str,
+        expected_epoch: Option<i64>,
+        input: &mut TaskInput,
+    ) -> Result<Option<StepOutcome>> {
+        let mut task = self.get(task_id)?;
+        if let Some(epoch) = expected_epoch {
+            if task.epoch != epoch {
+                return Ok(None);
+            }
+        }
+        if task.state != TaskState::Queued || task.epoch != 1 || task.owner != self.instance {
+            *input = TaskInput::NoScreen;
+        }
         if task.state == TaskState::Queued {
             self.persist(&mut task, TaskState::Running, None, None)?;
             // The task-level charge happens once, at start (SDD §4.8).
@@ -362,16 +384,19 @@ impl TaskRunner {
                 Some(msg.clone()),
                 Some(crate::error::TaskCode::TooManySteps.as_str().into()),
             )?;
-            return Ok(StepOutcome {
+            return Ok(Some(StepOutcome {
                 state: task.state,
                 tool: None,
                 message: msg,
-            });
+            }));
         }
 
         // A pending approval must be resolved before anything else runs.
         if let Some(pending) = task.checkpoint.pending_call.clone() {
-            return self.resume_pending(&mut task, pending);
+            if !self.still_owns(&task)? {
+                return Ok(None);
+            }
+            return self.resume_pending(&mut task, pending).map(Some);
         }
 
         let now = self.deps.clock.now();
@@ -384,15 +409,25 @@ impl TaskRunner {
                 Some(msg.clone()),
                 Some(crate::error::TaskCode::Budget.as_str().into()),
             )?;
-            return Ok(StepOutcome {
+            return Ok(Some(StepOutcome {
                 state: task.state,
                 tool: None,
                 message: msg,
-            });
+            }));
         }
 
+        if !self.still_owns(&task)? {
+            return Ok(None);
+        }
         let request = self.build_request(&task, input)?;
-        let response = self.deps.chat.complete(&request)?;
+        if matches!(input, TaskInput::Manual) && !self.still_owns(&task)? {
+            return Ok(None);
+        }
+        let response = self.deps.chat.complete(&request);
+        if !self.still_owns(&task)? {
+            return Ok(None);
+        }
+        let response = response?;
 
         // Charge one agent turn; long-running continuation is waived.
         let elapsed_long = now.signed_duration_since(task.created_at) > Duration::minutes(20);
@@ -444,28 +479,31 @@ impl TaskRunner {
                 Some(text),
                 Some(crate::error::TaskCode::NoEvidence.as_str().into()),
             )?;
-            return Ok(StepOutcome {
+            return Ok(Some(StepOutcome {
                 state: task.state,
                 tool: None,
                 message: msg,
-            });
+            }));
         }
 
         let mut last_tool = None;
         for call in response.tool_calls {
+            if last_tool.is_some() && !self.still_owns(&task)? {
+                return Ok(None);
+            }
             let outcome = self.execute(&mut task, call, &charge)?;
             last_tool = Some(outcome.tool.clone().unwrap_or_default());
             if !matches!(task.state, TaskState::Running) {
-                return Ok(outcome);
+                return Ok(Some(outcome));
             }
         }
 
         self.persist(&mut task, TaskState::Running, None, None)?;
-        Ok(StepOutcome {
+        Ok(Some(StepOutcome {
             state: task.state,
             tool: last_tool,
             message: format!("步 {} 完成", task.steps_done),
-        })
+        }))
     }
 
     fn resume_pending(&self, task: &mut Task, pending: PendingCall) -> Result<StepOutcome> {
@@ -1083,13 +1121,30 @@ impl TaskRunner {
     }
 
     pub fn cancel(&self, task_id: &str) -> Result<()> {
-        // Before the row: the tool holding this task's child process is watching it.
-        if let Some(token) = self.cancels.lock().unwrap().get(task_id) {
-            token.cancel();
-        }
-        let mut task = self.get(task_id)?;
-        if !task.state.is_terminal() {
-            self.persist(&mut task, TaskState::Canceled, Some("已取消".into()), None)?;
+        let task = self.get(task_id)?;
+        self.cancel_if_owned(task_id, task.epoch, self.cancel_token(&task).as_deref())
+    }
+
+    fn cancel_if_owned(
+        &self,
+        task_id: &str,
+        epoch: i64,
+        token: Option<&CancelToken>,
+    ) -> Result<()> {
+        let message = "已取消";
+        if self
+            .deps
+            .store
+            .cancel_if_owned(task_id, epoch, message, self.deps.clock.now())?
+        {
+            if let Some(token) = token {
+                token.cancel();
+            }
+            self.emit(crate::AppEvent::TaskUpdated {
+                id: task_id.to_string(),
+                state: TaskState::Canceled,
+                message: message.into(),
+            });
         }
         Ok(())
     }
@@ -1238,32 +1293,31 @@ impl TaskRunner {
         cancel: &Arc<CancelToken>,
         mut input: TaskInput,
     ) -> Result<Task> {
-        let mut task = self.get(task_id)?;
-        let owned = task.epoch;
-        if task.state != TaskState::Queued || owned != 1 || task.owner != self.instance {
-            input = TaskInput::NoScreen;
-        }
+        let owned = self.get(task_id)?.epoch;
         // Registered so the tools this run drives can be stopped by `cancel`. A new run
         // replaces the entry, which is what makes a stale flag harmless: a cancelled
         // attempt cannot poison the next one.
-        self.cancels
-            .lock()
-            .unwrap()
-            .insert(task_id.to_string(), cancel.clone());
+        {
+            let mut cancels = self.cancels.lock().unwrap();
+            if cancels
+                .get(task_id)
+                .is_none_or(|(epoch, _)| *epoch <= owned)
+            {
+                cancels.insert(task_id.to_string(), (owned, cancel.clone()));
+            }
+        }
         loop {
             if cancel.is_cancelled() {
-                // Do not look up a newer runner's token or adopt its epoch.
-                if !task.state.is_terminal() {
-                    self.persist(&mut task, TaskState::Canceled, Some("已取消".into()), None)?;
-                }
+                self.cancel_if_owned(task_id, owned, None)?;
                 return self.get(task_id);
             }
             // A step that returns an error used to leave the task in whatever state it
             // was in, so the window kept showing it as running with no reason and no end.
             // The failure is recorded here, where the state lives, not left to a caller
             // that only sees a `Result` it has nowhere to put.
-            let outcome = match self.step_current(task, &mut input) {
-                Ok(outcome) => outcome,
+            let outcome = match self.step_with_input(task_id, Some(owned), &mut input) {
+                Ok(Some(outcome)) => outcome,
+                Ok(None) => return self.get(task_id),
                 Err(e) => {
                     let mut task = self.get(task_id)?;
                     // A resume bumps the epoch while the task stays Running, so an error
@@ -1285,7 +1339,7 @@ impl TaskRunner {
             };
             // A pause waits for an explicit restart. Also stop if a new run claimed
             // the row, even if it happens to be Running too.
-            task = self.get(task_id)?;
+            let task = self.get(task_id)?;
             if outcome.state != TaskState::Running
                 || task.state != TaskState::Running
                 || task.epoch != owned

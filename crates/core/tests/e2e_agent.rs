@@ -622,12 +622,11 @@ fn approval_lets_the_action_run_once() {
     );
 }
 
-#[test]
-fn a_runner_that_loses_the_first_turn_neither_looks_nor_asks() {
-    let c = script_configured(
+fn handoff_at_step(step: i64, reply: ChatResponse) -> Ctx {
+    script_configured(
         Arc::new(Store::open_memory().unwrap()),
         tempfile::tempdir().unwrap(),
-        vec![ScriptedChat::text("obsolete")],
+        vec![reply],
         |deps| {
             let store = deps.store.clone();
             deps.events = Some(Arc::new(move |event| {
@@ -638,12 +637,19 @@ fn a_runner_that_loses_the_first_turn_neither_looks_nor_asks() {
                 } = event
                 {
                     let mut row = store.task(&id).unwrap().unwrap();
-                    row.epoch += 1;
-                    store.upsert_task(&row).unwrap();
+                    if row.steps_done == step {
+                        row.epoch += 1;
+                        store.upsert_task(&row).unwrap();
+                    }
                 }
             }));
         },
-    );
+    )
+}
+
+#[test]
+fn a_runner_that_loses_the_first_turn_neither_looks_nor_asks() {
+    let c = handoff_at_step(0, ScriptedChat::text("obsolete"));
     let task = c.runner.create("first turn").unwrap();
     let next = c
         .runner
@@ -656,6 +662,25 @@ fn a_runner_that_loses_the_first_turn_neither_looks_nor_asks() {
     assert_eq!((c.gate.opens(), c.screen.capture_count()), (0, 0));
     assert!(c.chat.requests.lock().unwrap().is_empty());
     assert!(c.store.steps(&task.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_handoff_between_tools_stops_the_rest_of_the_turn() {
+    let mut reply = tool_call("fs_list", json!({"path":"."}));
+    reply.tool_calls.push(ToolCall {
+        id: "c2".into(),
+        name: "fs_write".into(),
+        arguments: json!({"path":"late.txt","content":"obsolete"}),
+    });
+    let c = handoff_at_step(1, reply);
+    let task = c.runner.create("one turn").unwrap();
+    let next = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert_eq!(c.store.steps(&task.id).unwrap().len(), 1);
+    assert!(!c.runner.tool_ctx(&task).workspace.join("late.txt").exists());
 }
 
 #[test]
@@ -968,6 +993,9 @@ fn cancellation_is_terminal_and_keeps_the_checkpoint() {
     let t = c.runner.get(&task.id).unwrap();
     assert_eq!(t.state, TaskState::Canceled);
     assert_eq!(t.checkpoint.step, 1);
+    assert_eq!(t.epoch, task.epoch + 1);
+    c.runner.cancel(&task.id).unwrap();
+    assert_eq!(c.runner.get(&task.id).unwrap().epoch, t.epoch);
 }
 
 #[test]
