@@ -73,8 +73,8 @@ enum ModelAction {
     /// Write this model into config.toml as the chat model.
     Use {
         name: String,
-        /// Point the provider here instead of the default. Any OpenAI-compatible
-        /// endpoint works: LiteLLM, OpenRouter, vLLM, LM Studio, or a local stub.
+        /// Set the provider address before storing your first key. To change
+        /// providers with a saved key, enter the address and key together in Settings.
         #[arg(long)]
         base_url: Option<String>,
     },
@@ -529,40 +529,21 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 ModelAction::Use { name, base_url } => {
-                    let name = name.trim().to_string();
-                    // `validate` only knows the field is non-empty, so a typo would be
-                    // written down and surface as a failed request later. When the
-                    // provider answers, check the name against what it actually offers;
-                    // when it does not answer, save anyway rather than block a machine
-                    // that is offline or pointed at an endpoint that lists nothing.
-                    if let Ok(p) = app.provider() {
-                        if let Ok(models) = p.list_models() {
-                            if !models.iter().any(|m| same_model(m, &name)) {
-                                eprintln!("refused: {name} is not in the provider's list");
-                                for m in models.iter().take(8) {
-                                    eprintln!("  {m}");
-                                }
-                                if models.len() > 8 {
-                                    eprintln!("  … {} more", models.len() - 8);
-                                }
-                                return Err(anyhow!("the model was not saved"));
+                    let config = model_candidate(&app.config, &name, base_url, || {
+                        let provider = app.provider();
+                        // A failed keychain or file read can also yield NoApiKey.
+                        if provider.is_err() {
+                            if let Some(why) = app.secrets.file_problem() {
+                                return Err(anyhow!("Cannot read saved credentials ({why})."));
+                            }
+                            if app.secrets.degraded_reason().is_some() {
+                                return Err(anyhow!("The system keychain could not be read"));
                             }
                         }
-                    }
-                    let mut config = app.config.clone();
-                    config.provider.chat_model = name.clone();
-                    if let Some(url) = base_url {
-                        config.provider.base_url = url;
-                    }
-                    let issues = config.issues();
-                    if !issues.is_empty() {
-                        for issue in &issues {
-                            eprintln!("refused: {}", issue.text());
-                        }
-                        return Err(anyhow!("the model was not saved"));
-                    }
+                        provider
+                    })?;
                     config.save(&app.paths.config_file())?;
-                    println!("chat model: {name}");
+                    println!("chat model: {}", config.provider.chat_model);
                 }
             }
             Ok(())
@@ -830,14 +811,12 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
                 "           the encrypted file{mode} — the file key comes from a salt stored beside it"
             );
             println!("           this keeps the key off the command line, not off the disk");
-            // A file that is there but unreadable is not "no key saved". Saying so is
-            // the difference between a user re-entering a key and a user wondering
-            // where it went.
-            if let Some(why) = app.secrets.file_problem() {
-                println!("           this file reads as empty: {why}");
-                println!("           move it aside and save the key again to start clean");
-            }
         }
+    }
+    // A lookup can fail before the file arm is enabled. Other entries may still work.
+    if let Some(why) = app.secrets.file_problem() {
+        println!("           credential file problem ({why})");
+        println!("           back up the file before repairing it, then restart the app");
     }
     let perms = permissions::probe();
     println!(
@@ -990,6 +969,59 @@ fn vision_probe(provider: &dyn ChatProvider, model: &str) -> String {
         }
         Err(e) => format!("could not test: {} ({})", e.user_message(), e.code()),
     }
+}
+
+fn model_candidate(
+    current: &Config,
+    name: &str,
+    base_url: Option<String>,
+    current_provider: impl FnOnce() -> anyhow::Result<Arc<dyn ChatProvider>>,
+) -> anyhow::Result<Config> {
+    let name = name.trim();
+    let mut config = current.clone();
+    config.provider.chat_model = name.to_string();
+    if let Some(url) = base_url {
+        config.provider.base_url = url;
+    }
+    let issues = config.issues();
+    if !issues.is_empty() {
+        for issue in &issues {
+            eprintln!("refused: {}", issue.text());
+        }
+        return Err(anyhow!("the model was not saved"));
+    }
+
+    let provider = match current_provider() {
+        Ok(provider) => provider,
+        Err(e) if matches!(e.downcast_ref(), Some(openclicky_core::Error::NoApiKey)) => {
+            return Ok(config);
+        }
+        Err(e) => {
+            return Err(e.context("Check the key store before changing the model or address."))
+        }
+    };
+    if config.provider.base_url.trim_end_matches('/')
+        != current.provider.base_url.trim_end_matches('/')
+    {
+        return Err(anyhow!(
+            "The current provider has a saved key. Set the new address and key together in Settings."
+        ));
+    }
+
+    // Catch typos when the current provider answers. Offline changes still work.
+    if let Ok(models) = provider.list_models() {
+        if !models.iter().any(|m| same_model(m, name)) {
+            eprintln!("refused: {name} is not in the provider's list");
+            for m in models.iter().take(8) {
+                eprintln!("  {m}");
+            }
+            if models.len() > 8 {
+                eprintln!("  … {} more", models.len() - 8);
+            }
+            return Err(anyhow!("the model was not saved"));
+        }
+    }
+    Ok(config)
 }
 
 /// The runner, with the workspace the agent may see.
@@ -1336,6 +1368,98 @@ mod tests {
         let ds = vec![screen(0, 0.0, 0.0, 1440.0, 900.0)];
         assert_eq!(screen_hit(&ds, -1.0, 10.0), None);
         assert_eq!(screen_hit(&ds, 5000.0, 10.0), None);
+    }
+
+    #[test]
+    fn a_saved_provider_cannot_authorize_a_new_address_even_for_a_shared_model() {
+        let candidate = model_candidate(
+            &Config::default(),
+            "shared",
+            Some("https://new.example/v1".into()),
+            || Ok(Arc::new(Models(|| Ok(vec!["shared".into()])))),
+        );
+        assert!(
+            candidate.is_err(),
+            "the saved key would be reused at a new address"
+        );
+    }
+
+    #[test]
+    fn changing_the_address_or_entering_an_empty_model_never_queries_the_provider() {
+        let current = Config::default();
+        let provider = || -> anyhow::Result<Arc<dyn ChatProvider>> {
+            Ok(Arc::new(Models(|| panic!("unexpected model list request"))))
+        };
+        let url = "https://new.example/v1";
+        assert!(model_candidate(&current, "custom", Some(url.into()), provider).is_err());
+        assert!(model_candidate(&current, " ", None, provider).is_err());
+    }
+
+    #[test]
+    fn an_unreadable_store_cannot_confirm_a_fresh_setup() {
+        for address in [None, Some("https://new.example/v1".into())] {
+            let result = model_candidate(&Config::default(), "custom", address, || {
+                Err(openclicky_core::Error::Store("unavailable".into()).into())
+            });
+            let error = result.unwrap_err();
+            assert!(format!("{error:#}").contains("unavailable"));
+        }
+    }
+
+    #[test]
+    fn a_new_address_can_be_set_before_the_first_key() {
+        let url = "https://new.example/v1";
+        let config = model_candidate(&Config::default(), " custom ", Some(url.into()), || {
+            Err(openclicky_core::Error::NoApiKey.into())
+        })
+        .unwrap();
+        assert_eq!(config.provider.base_url, url);
+        assert_eq!(config.provider.chat_model, "custom");
+    }
+
+    #[test]
+    fn a_trailing_slash_still_checks_the_model_for_typos() {
+        let current = Config::default();
+        let url = format!("{}/", current.provider.base_url);
+        let select = |name| {
+            model_candidate(&current, name, Some(url.clone()), || {
+                Ok(Arc::new(Models(|| Ok(vec!["available".into()]))))
+            })
+        };
+        assert!(select("available").is_ok());
+        assert!(select("typo").is_err());
+    }
+
+    #[test]
+    fn the_current_provider_allows_a_model_change_offline() {
+        let current = Config::default();
+        let config = model_candidate(&current, "custom", None, || {
+            Ok(Arc::new(Models(|| Err(openclicky_core::Error::Timeout))))
+        })
+        .unwrap();
+        assert_eq!(config.provider.base_url, current.provider.base_url);
+        assert_eq!(config.provider.chat_model, "custom");
+    }
+
+    struct Models(fn() -> openclicky_core::Result<Vec<String>>);
+
+    impl ChatProvider for Models {
+        fn list_models(&self) -> openclicky_core::Result<Vec<String>> {
+            (self.0)()
+        }
+
+        fn complete(&self, _: &ChatRequest) -> openclicky_core::Result<ChatResponse> {
+            unreachable!()
+        }
+
+        fn complete_stream(
+            &self,
+            _: &ChatRequest,
+            _: &mut dyn FnMut(&str),
+            _: &dyn Fn() -> bool,
+        ) -> openclicky_core::Result<ChatResponse> {
+            unreachable!()
+        }
     }
 
     #[test]
