@@ -623,6 +623,95 @@ fn approval_lets_the_action_run_once() {
 }
 
 #[test]
+fn a_runner_that_loses_the_first_turn_neither_looks_nor_asks() {
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![ScriptedChat::text("obsolete")],
+        |deps| {
+            let store = deps.store.clone();
+            deps.events = Some(Arc::new(move |event| {
+                if let openclicky_core::AppEvent::TaskUpdated {
+                    id,
+                    state: TaskState::Running,
+                    ..
+                } = event
+                {
+                    let mut row = store.task(&id).unwrap().unwrap();
+                    row.epoch += 1;
+                    store.upsert_task(&row).unwrap();
+                }
+            }));
+        },
+    );
+    let task = c.runner.create("first turn").unwrap();
+    let next = c
+        .runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (0, 0));
+    assert!(c.chat.requests.lock().unwrap().is_empty());
+    assert!(c.store.steps(&task.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_late_cancel_cannot_replace_a_finished_answer_at_the_same_epoch() {
+    use openclicky_core::ports::Clock;
+    use openclicky_core::store::TaskRow;
+    use std::sync::Mutex;
+
+    // Commit another worker's answer between reading the task and writing its cancellation.
+    struct FinishOnTick {
+        clock: Arc<dyn Clock>,
+        store: Arc<Store>,
+        answer: Arc<Mutex<Option<TaskRow>>>,
+    }
+    impl Clock for FinishOnTick {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            if let Some(row) = self.answer.lock().unwrap().take() {
+                self.store.upsert_task(&row).unwrap();
+            }
+            self.clock.now()
+        }
+
+        fn monotonic_ms(&self) -> u64 {
+            self.clock.monotonic_ms()
+        }
+    }
+
+    let answer = Arc::new(Mutex::new(None));
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![],
+        |deps| {
+            deps.clock = Arc::new(FinishOnTick {
+                clock: deps.clock.clone(),
+                store: deps.store.clone(),
+                answer: answer.clone(),
+            });
+        },
+    );
+    let task = c.runner.create("keep the answer").unwrap();
+    let mut row = c.store.task(&task.id).unwrap().unwrap();
+    row.state = "running".into();
+    c.store.upsert_task(&row).unwrap();
+    row.state = "completed_unverified".into();
+    row.steps_done = 1;
+    row.result = Some("answer".into());
+    *answer.lock().unwrap() = Some(row.clone());
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    token.cancel();
+    let result = c.runner.run(&task.id, &token).unwrap();
+    assert_eq!(result.state, TaskState::CompletedUnverified);
+    assert_eq!(c.store.task(&task.id).unwrap().unwrap(), row);
+}
+
+#[test]
 fn an_old_run_returns_when_approval_work_changes_hands() {
     let token = Arc::new(openclicky_core::agent::CancelToken::default());
     let old = token.clone();
