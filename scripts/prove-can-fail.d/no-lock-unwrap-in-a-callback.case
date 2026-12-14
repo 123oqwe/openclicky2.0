@@ -1,0 +1,2 @@
+platform: any
+no-lock-unwrap-in-a-callback|python3 scripts/break-one.py crates/platform/src/audio.rs "let mut buf = lock_or_recover(&write);" "let mut buf = write.lock().unwrap();"|python3 scripts/check-callbacks.py
