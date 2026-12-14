@@ -22,7 +22,15 @@ import rust_scan
 
 ROOT = Path(__file__).resolve().parent.parent
 CALL = re.compile(r"\bbuild_(?:input|output)_stream\s*\(")
-UNWRAP = re.compile(r"\.\s*lock\s*\(\s*\)\s*\.\s*(unwrap|expect)\s*\(")
+# `lock()` on a `Mutex`, `read()` and `write()` on an `RwLock`: a poisoned one panics
+# the same way, so all three count.
+UNWRAP = re.compile(
+    r"\.\s*(?:lock|read|write)\s*\(\s*\)\s*\.\s*(?:unwrap|expect)\s*\("
+)
+# A callback written as `let on_data = |..| {..};` and passed by name is not inside the
+# builder's argument list, so the name is looked up and its initialiser scanned too.
+BINDING = re.compile(r"\blet\s+(?:mut\s+)?([a-z_][a-z0-9_]*)\s*=")
+IDENT = re.compile(r"\b([a-z_][a-z0-9_]*)\b")
 
 
 def sources():
@@ -43,17 +51,32 @@ def main() -> int:
         text = path.read_text(encoding="utf-8")
         for match in rust_scan.find_calls(CALL, text):
             end = rust_scan.balanced_end(text, match.end() - 1)
-            body = text[match.end() : end]
             checked += 1
-            hit = UNWRAP.search(body)
-            if not hit:
-                continue
-            offset = match.end() + hit.start()
-            line = text[:offset].count("\n") + 1
-            problems.append(
-                f"{path.relative_to(ROOT)}:{line}: a lock is unwrapped inside an audio "
-                f"callback; use lock_or_recover"
-            )
+            # The argument list, then the initialiser of every name passed in it.
+            spans = [(match.end(), end)]
+            arguments = text[match.end() : end]
+            for name in set(IDENT.findall(arguments)):
+                for binding in BINDING.finditer(text):
+                    if binding.group(1) != name or binding.start() > match.start():
+                        continue
+                    start = binding.end()
+                    stop = text.find(";", start)
+                    if stop <= start:
+                        continue
+                    # Only a closure: `let handle = ch.lock().unwrap()` is not a callback,
+                    # and scanning it reported the test that poisons a lock on purpose.
+                    if not text[start:stop].lstrip().startswith(("|", "move |")):
+                        continue
+                    spans.append((start, stop))
+            for start, stop in spans:
+                body = text[start:stop]
+                for hit in rust_scan.find_calls(UNWRAP, body):
+                    offset = start + hit.start()
+                    line = text[:offset].count("\n") + 1
+                    problems.append(
+                        f"{path.relative_to(ROOT)}:{line}: a lock is unwrapped inside an "
+                        f"audio callback; use lock_or_recover"
+                    )
     for problem in problems:
         print(problem)
     if problems:

@@ -43,7 +43,16 @@ def string_end(text: str, at: int) -> int:
 
 
 def comment_end(text: str, at: int) -> int:
-    """Index just past the `//` comment that starts at `at`."""
+    """Index just past the comment that starts at `at`, line or block.
+
+    A block comment can hold anything, including a `.lock().unwrap()` that a guard would
+    otherwise report as code. Nesting is not honoured: a `/*` inside a block comment ends
+    it, which is wrong in Rust but never happens in this tree and costs a false positive
+    rather than a missed one.
+    """
+    if text.startswith("/*", at):
+        end = text.find("*/", at + 2)
+        return len(text) if end < 0 else end + 2
     end = text.find("\n", at)
     return len(text) if end < 0 else end
 
@@ -57,7 +66,7 @@ def balanced_end(text: str, at: int) -> int:
         if char == '"' or (char == "r" and text[i + 1 : i + 2] in ('"', "#")):
             i = string_end(text, i)
             continue
-        if text.startswith("//", i):
+        if text.startswith("//", i) or text.startswith("/*", i):
             i = comment_end(text, i)
             continue
         if char == "(":
@@ -116,7 +125,7 @@ def find_calls(pattern, text):
         if char == '"' or (char == "r" and text[i + 1 : i + 2] in ('"', "#")):
             i = string_end(text, i)
             continue
-        if text.startswith("//", i):
+        if text.startswith("//", i) or text.startswith("/*", i):
             i = comment_end(text, i)
             continue
         match = pattern.match(text, i)
