@@ -112,6 +112,26 @@ case "$store" in
     ;;
 esac
 
+# Linux has no system keychain. A lookup failure in this separate profile
+# must reach both commands, and must not be mistaken for an offline model list.
+if [ "$(uname -s)" = Linux ]; then
+    profile="$scratch/unreadable"
+    "$bin" --data-dir "$profile" model use original --base-url https://example.invalid/v1 >/dev/null || exit 1
+    cp "$profile/config/config.toml" "$scratch/before" || exit 1
+    ln -s secrets.enc "$profile/data/secrets.enc" || exit 1
+    change="$("$bin" --data-dir "$profile" model use replacement 2>&1)"
+    change_rc=$?
+    if [ "$change_rc" -eq 0 ] || ! cmp -s "$profile/config/config.toml" "$scratch/before"; then
+        echo "keystore: an unreadable store allowed a model change"
+        status=1
+    fi
+    report="$("$bin" --data-dir "$profile" doctor 2>&1)" || exit 1
+    if [[ "$change" != *"encrypted file"* || "$report" != *"encrypted file"* ]]; then
+        echo "keystore: model use or doctor lost the file diagnostic"
+        status=1
+    fi
+fi
+
 if [ "$status" -ne 0 ]; then
     echo "keystore: the key did not survive a restart"
     exit 1

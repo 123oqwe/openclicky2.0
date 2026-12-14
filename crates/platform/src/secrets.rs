@@ -861,6 +861,35 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_missing_entry_does_not_replace_the_fallback_file() {
+        let (dir, store) = disk_store();
+        let path = dir.path().join("secrets.enc");
+        let before = std::fs::read(&path).unwrap();
+        store.delete("absent").unwrap();
+        assert!(std::fs::read(path).unwrap() == before);
+    }
+
+    #[test]
+    fn deleting_after_a_failed_read_keeps_the_original_file() {
+        let (dir, store) = disk_store();
+        let path = dir.path().join("secrets.enc");
+        std::fs::write(&path, b"unknown format").unwrap();
+        let result = store.delete("absent");
+        assert_eq!(std::fs::read(path).unwrap(), b"unknown format");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn saving_after_a_failed_read_keeps_the_original_file() {
+        let (dir, store) = disk_store();
+        let path = dir.path().join("secrets.enc");
+        std::fs::write(&path, b"unknown format").unwrap();
+        let result = store.set("entry", &"value".into());
+        assert_eq!(std::fs::read(path).unwrap(), b"unknown format");
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn a_damaged_file_says_why_it_reads_as_empty() {
         let (dir, store) = disk_store();
         store.set("k", &"value".into()).unwrap();
