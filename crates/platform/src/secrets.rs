@@ -108,7 +108,7 @@ fn scope_for(data_dir: &Path) -> String {
 }
 
 pub struct PlatformSecrets {
-    /// The first keychain read or write failure in the backend's own words.
+    /// The first keychain failure this store recorded, in the backend's own words.
     /// A failed legacy lookup can leave the scoped account usable.
     degraded_reason: Mutex<Option<String>>,
     fallback_path: PathBuf,
@@ -121,9 +121,7 @@ pub struct PlatformSecrets {
     /// keychain that refuses a write leaves it. Empty means nothing can persist, so
     /// writes stay in memory.
     arms: Mutex<Vec<SecretArm>>,
-    /// Why the encrypted file could not be read, when it exists but is not a file
-    /// this build understands. Separate from `degraded_reason`: a damaged file says
-    /// nothing about the keychain, so it must not switch the keychain off.
+    /// A file problem can affect just one entry. It never disables the keychain.
     file_problem: Mutex<Option<String>>,
     memory: Mutex<HashMap<String, Vec<u8>>>,
 }
@@ -166,17 +164,20 @@ impl PlatformSecrets {
         // The file's existence is the opt-in. Nothing creates it except an
         // explicit request, and remembering the decision in a second place would
         // let the two disagree.
-        let file = if fallback_path.exists() {
-            FileArm::Present
-        } else {
-            FileArm::Off
+        let (file, file_problem) = match fallback_path.try_exists() {
+            Ok(true) => (FileArm::Present, None),
+            Ok(false) => (FileArm::Off, None),
+            Err(_) => (
+                FileArm::Off,
+                Some("could not check for the encrypted file".into()),
+            ),
         };
         Self {
             arms: Mutex::new(store_arms(keychain, file)),
             fallback_path,
             scope: scope_for(data_dir),
             degraded_reason: Mutex::new(None),
-            file_problem: Mutex::new(None),
+            file_problem: Mutex::new(file_problem),
             memory: Mutex::new(HashMap::new()),
         }
     }
@@ -266,9 +267,8 @@ impl PlatformSecrets {
         }
     }
 
-    /// Why the encrypted file reads as empty, if it does. `None` when there is no
-    /// file or it decodes. A caller showing this turns "no key saved" into "there
-    /// was a file and it could not be opened".
+    /// The first problem locating or reading the encrypted file. A missing file
+    /// is normal. Invalid base64 in one entry leaves the others readable.
     pub fn file_problem(&self) -> Option<String> {
         self.file_problem.lock().ok().and_then(|r| r.clone())
     }
@@ -314,10 +314,17 @@ impl PlatformSecrets {
 
     fn decode_entries(&self, plain: &[u8]) -> Vec<(String, Vec<u8>)> {
         let Ok(json) = serde_json::from_slice::<Vec<(String, String)>>(plain) else {
+            self.note_file_problem("the file's entry list could not be decoded");
             return Vec::new();
         };
         json.into_iter()
-            .filter_map(|(k, v)| base64_decode(&v).map(|b| (k, b)))
+            .filter_map(|(key, value)| match base64_decode(&value) {
+                Some(bytes) => Some((key, bytes)),
+                None => {
+                    self.note_file_problem("a file entry contains invalid base64");
+                    None
+                }
+            })
             .collect()
     }
 
@@ -617,7 +624,9 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
             out.push((chunk[2] << 6) | chunk[3]);
         }
     }
-    Some(out)
+    // Match the writer's encoding so a stray '=' or trailing symbol cannot
+    // disappear during decoding and leave a partial credential.
+    (base64_encode(&out) == s).then_some(out)
 }
 
 #[cfg(test)]
@@ -839,6 +848,15 @@ mod tests {
         let entries = store.decode_entries(br#"[["bad","!"],["ok","AQ=="]]"#);
         assert_eq!(entries.len(), 1);
         assert!(entries[0].0 == "ok" && entries[0].1 == [1]);
+        assert!(store.file_problem().is_some());
+    }
+
+    #[test]
+    fn noncanonical_base64_does_not_yield_partial_entries() {
+        let (_dir, store) = memory_only();
+        let plain = br#"[["a","AAAAA"],["b","A=Q="],["c","AQ"],["d","AR=="]]"#;
+        let entries = store.decode_entries(plain);
+        assert!(entries.is_empty());
         assert!(store.file_problem().is_some());
     }
 

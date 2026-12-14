@@ -499,11 +499,13 @@ fn main() -> anyhow::Result<()> {
                     let config = model_candidate(&app.config, &name, base_url, || {
                         let provider = app.provider();
                         // A failed keychain or file read can also yield NoApiKey.
-                        if provider.is_err()
-                            && (app.secrets.degraded_reason().is_some()
-                                || app.secrets.file_problem().is_some())
-                        {
-                            return Err(anyhow!("could not read the key store"));
+                        if provider.is_err() {
+                            if let Some(why) = app.secrets.file_problem() {
+                                return Err(anyhow!("Cannot read saved credentials ({why})."));
+                            }
+                            if app.secrets.degraded_reason().is_some() {
+                                return Err(anyhow!("The system keychain could not be read"));
+                            }
                         }
                         provider
                     })?;
@@ -977,16 +979,15 @@ fn model_candidate(
     if config.provider.base_url.trim_end_matches('/')
         != current.provider.base_url.trim_end_matches('/')
     {
-        let reason = match provider {
-            Ok(_) => "the current provider has a saved key",
+        return match provider {
+            Ok(_) => Err(anyhow!(
+                "The current provider has a saved key. Set the new address and key together in Settings."
+            )),
             Err(e) if matches!(e.downcast_ref(), Some(openclicky_core::Error::NoApiKey)) => {
-                return Ok(config);
+                Ok(config)
             }
-            Err(_) => "could not check for a saved key",
+            Err(e) => Err(e.context("Could not check for a saved key. Fix the key store before changing the address.")),
         };
-        return Err(anyhow!(
-            "{reason}. Set the new address and key together in Settings."
-        ));
     }
 
     // Catch typos when the current provider answers. Offline changes still work.
@@ -1386,7 +1387,8 @@ mod tests {
             Some("https://new.example/v1".into()),
             || Err(openclicky_core::Error::Store("unavailable".into()).into()),
         );
-        assert!(result.is_err());
+        let error = result.unwrap_err();
+        assert!(format!("{error:#}").contains("unavailable"));
     }
 
     #[test]
