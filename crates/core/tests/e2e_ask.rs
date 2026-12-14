@@ -267,7 +267,7 @@ fn typed_question_captures_once_and_can_point() {
     assert_eq!(images.len(), 2);
     for (index, image) in images.iter().enumerate() {
         assert_eq!(image.screen_index, index);
-        assert_eq!(image.jpeg.as_slice(), PNG);
+        assert_eq!(image.jpeg, screen_marker(index));
     }
     assert!(
         !h.overlay.shown.lock().unwrap().is_empty(),

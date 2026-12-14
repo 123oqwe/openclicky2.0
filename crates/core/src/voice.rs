@@ -726,7 +726,7 @@ impl VoiceEngine {
         Ok(())
     }
 
-    /// Text question path (double-tap Control). No audio, no capture.
+    /// Typed questions skip audio and include screens only with recording permission.
     pub fn ask_typed(&self, text: &str) -> Result<AskOutcome> {
         if text.trim().is_empty() {
             return Err(Error::BadRequest(Reason::new(

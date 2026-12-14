@@ -1370,9 +1370,8 @@ mod tests {
 
     #[test]
     fn voice_and_dictation_still_report_a_missing_transcription_endpoint() {
-        let root = std::env::temp_dir().join(format!("openclicky-stt-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        let mut app = load(Some(root.clone())).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = load(Some(root.path().to_owned())).unwrap();
         app.config.provider.kind = openclicky_core::config::ProviderKind::Anthropic;
         app.config.provider.stt_base_url.clear();
         for name in ["voice", "dictate"] {
@@ -1383,8 +1382,6 @@ mod tests {
                 .expect("audio commands must check speech support before recording");
             assert!(err.to_string().contains("stt_base_url"), "{name}: {err}");
         }
-        drop(app);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

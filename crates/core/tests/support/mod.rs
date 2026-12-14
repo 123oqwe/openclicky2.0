@@ -61,7 +61,10 @@ impl FakeScreen {
     }
 }
 
-pub const PNG: &[u8] = &[0x89, b'P', b'N', b'G'];
+// Distinct markers let tests detect a swapped or repeated screen without a codec.
+pub fn screen_marker(index: usize) -> Vec<u8> {
+    format!("screen-{index}").into_bytes()
+}
 
 impl ScreenSource for FakeScreen {
     fn displays(&self) -> Result<Vec<DisplayInfo>> {
@@ -82,7 +85,7 @@ impl ScreenSource for FakeScreen {
                 display: d.clone(),
                 width_px: d.width_px(),
                 height_px: d.height_px(),
-                png: PNG.to_vec(),
+                png: screen_marker(d.index),
             })
             .collect())
     }
