@@ -134,6 +134,11 @@ enum Command {
     Deny {
         id: String,
     },
+    /// Answer the question a task asked, so it can go on.
+    Answer {
+        id: String,
+        text: String,
+    },
     Selftest {
         #[arg(long)]
         out: Option<PathBuf>,
@@ -330,6 +335,12 @@ fn main() -> anyhow::Result<()> {
         Command::Task { goal, dry_run } => task(&app, &goal, dry_run),
         Command::Approve { id } => verdict(&app, &id, true),
         Command::Deny { id } => verdict(&app, &id, false),
+        Command::Answer { id, text } => {
+            let runner = runner_for(&app, app.paths.workspace_dir())?;
+            runner.answer_question(&id, &text)?;
+            println!("answered: {id}");
+            Ok(())
+        }
         Command::Memory => {
             let memory = Memory::load(&app.paths.memory_dir())?;
             let profile = memory.profile_text();

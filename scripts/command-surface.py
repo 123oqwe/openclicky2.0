@@ -33,7 +33,7 @@ CAPABILITIES = [
     ("ask a question", ["ask_text"], ["ask", "voice"]),
     ("run a task", ["create_task"], ["task"]),
     ("approve or deny a waiting call", ["approve_task", "deny_task"], ["approve", "deny"]),
-    ("answer a question the task asked", ["answer_question"], []),
+    ("answer a question the task asked", ["answer_question"], ["answer"]),
     ("watch a task", ["tasks", "task_detail"], []),
     ("see what was spent", ["usage"], ["usage"]),
     ("change the provider, model or key", ["save_provider", "list_models"], ["set-key", "model"]),
