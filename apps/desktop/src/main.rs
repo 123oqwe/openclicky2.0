@@ -1617,6 +1617,7 @@ mod config_issue_tests {
 
     /// Records the url each call went to, so a test can tell whether the wrapper
     /// rebuilt its provider or kept the one it made first.
+    #[derive(Default)]
     struct RecordingHttp {
         urls: std::sync::Mutex<Vec<String>>,
     }
@@ -1629,7 +1630,10 @@ mod config_issue_tests {
             _t: std::time::Duration,
         ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
             self.urls.lock().unwrap().push(url.to_string());
-            Ok(reply())
+            Ok(HttpResponse {
+                body: br#"{"data":[{"id":"test-model"}]}"#.to_vec(),
+                ..reply()
+            })
         }
         fn post_json(
             &self,
@@ -1697,6 +1701,50 @@ mod config_issue_tests {
         fn delete(&self, _k: &str) -> openclicky_core::Result<()> {
             Ok(())
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_save_preserves_the_previous_key_and_a_retry_preserves_a_damaged_file() {
+        use openclicky_core::error::Error;
+        use openclicky_platform::open_secrets;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        std::fs::create_dir(&config).unwrap();
+        let store = open_secrets(dir.path());
+        store.allow_file_store().unwrap();
+        let id = std::process::id();
+        let previous = SecretString::new(format!("previous-{id}"));
+        let replacement = SecretString::new(format!("replacement-{id}"));
+        store.set(providers::KEY_NAME, &previous).unwrap();
+        let save = |secrets: &dyn Secrets| {
+            providers::save_provider(
+                &mut Config::default(),
+                &config,
+                Arc::new(RecordingHttp::default()),
+                secrets,
+                Some(&replacement),
+                "test-model",
+            )
+        };
+        assert!(matches!(save(store.as_ref()), Err(Error::Io(_))));
+        assert!(config.with_extension("toml.tmp").is_file());
+        drop(store);
+
+        let reopened = open_secrets(dir.path());
+        assert!(reopened.get(providers::KEY_NAME).unwrap() == Some(previous));
+        std::fs::remove_dir(&config).unwrap();
+        let file = dir.path().join("secrets.enc");
+        let damaged = b"damaged file";
+        std::fs::write(&file, damaged).unwrap();
+        let retry = save(reopened.as_ref());
+        assert!(
+            std::fs::read(file).unwrap().as_slice() == damaged,
+            "retry overwrote an unreadable file"
+        );
+        assert!(matches!(retry, Err(Error::Store(_))));
+        assert!(!config.exists());
     }
 
     #[test]
