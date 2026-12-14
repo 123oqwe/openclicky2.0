@@ -38,12 +38,13 @@ needs the CLI libraries and, separately, WebKitGTK for the window.
    OpenAI-compatible endpoint on v2.2.0, use the fresh setup below to set the
    address before entering a key. Confirm the destination before fetching
    models. Choose an image-capable chat model and save. Linux users who want
-   persistence can opt into local file storage. The decryption key lives in
-   the same data directory.
-2. **Try text first.** Bring a harmless test window to the foreground. Allow
-   screen recording when asked. A typed question can send the screen to your
-   provider and incur charges. Ask “Which button should I click?” in the
-   window or run `openclicky ask --text "Which button should I click?"`.
+   persistence can opt into local file storage. The material needed to recover
+   the key is stored beside it.
+2. **Try text first.** Hide sensitive content on **every display**. With
+   screen recording permission, both typed and spoken questions can send an
+   image of each display to the provider and incur charges. Ask “Which button
+   should I click?” in the window or run
+   `openclicky ask --text "Which button should I click?"`.
 3. **Try voice.** Allow microphone access. Hold `Ctrl+Alt+Space`, speak and
    release. `Ctrl+Alt+O` recalls the window. The API must also accept audio
    transcription with the configured key. Listing a model alone does not
@@ -51,9 +52,11 @@ needs the CLI libraries and, separately, WebKitGTK for the window.
 
 ### Fresh setup for a custom endpoint
 
-Quit the desktop app first. Use this sequence only with no existing key or
-configuration. Replace both placeholders with the model ID and the trusted
-API base URL, including its version path. Use HTTPS for remote providers.
+Use this sequence only with no existing key or configuration. Quit the app
+from its tray menu first. Closing the window only hides it. To skip launch
+on the initial install, end the Unix command with `| NO_LAUNCH=1 sh`.
+Replace both placeholders with the model ID and the trusted API base URL,
+including its version path. Use HTTPS for remote providers.
 
 ```sh
 openclicky model use "<vision-model-id>" --base-url "https://example.com/v1"
@@ -87,7 +90,7 @@ for the API routes and speech settings.
 - **Linux**：`bash scripts/linux-deps.sh build`。系统依赖只有这一份清单，CI 也调它。
 - **Windows**：MSVC 生成工具（Visual Studio Build Tools 的 "Desktop development with C++"）。WebView2 在 Windows 11 自带。
 - **系统权限**（只影响提问与操作，不影响编译）：
-  - 屏幕录制：提问要用，必须给。
+  - 看屏和语音提问需要屏幕录制权限。未授权时，文字提问仍可只发文本。
   - 辅助功能：听写与工具要注入按键，必须给。
 
 ### Build and run
@@ -132,7 +135,7 @@ displays: 1
 | 内容 | macOS | Linux | Windows |
 |---|---|---|---|
 | 配置 | `~/Library/Application Support/openclicky/` | `~/.config/openclicky/` | `%APPDATA%\openclicky\` |
-| 数据 | `~/Library/Application Support/openclicky/` | `~/.local/share/openclicky/` | `%LOCALAPPDATA%\openclicky\` |
+| 数据 | `~/Library/Application Support/openclicky/` | `~/.local/share/openclicky/` | 以 `openclicky doctor` 输出的 `data` 路径为准 |
 
 **怎么删干净**
 
@@ -161,10 +164,10 @@ out of scope: 磁盘上已释放区块的残留
 - macOS 安装包尚未公证。下载前请确认来源。
 - 没有自动更新，也没有更新包验签。
 - 任务卡住时没有实时看门狗：启动时会把心跳过期的 `running` 任务停掉，但应用运行期间卡死的那一条要等下次启动才被回收。
-- 以下临时故障可重试 `RateLimited`/`Outage`/`Timeout`/`Network`，两次退避（0.5s、2s），且遵守 `Retry-After` 最多等 30s。4xx 与鉴权失败不重试——重试一个写错的 key 只会多花你的额度。
-- 多屏只覆盖鼠标所在那一块屏幕（鼠标在哪块屏，就截哪块屏；其余屏不参与）。
+- 部分请求会在限流、服务不可用、超时或网络故障时重试。鉴权失败时请先检查地址和密钥。
+- 授予屏幕录制权限后，打字或语音提问都可能向模型发送所有显示器的画面。提问前请在每一块屏幕上隐藏敏感内容。
 - Wayland 下不注入按键，需要切 X11。
-- 截图只存在内存里，30 秒就丢，不落盘。
+- 提问截图在内存中处理。服务商的数据保留规则由服务商决定。`selftest --out` 会把截图写到指定路径。
 - 记忆只记你明说的：`openclicky remember "说话短一点"`，`openclicky memory` 查看，`openclicky forget 关键词` 删除。它不会自己从对话里学。
 
 ## License
