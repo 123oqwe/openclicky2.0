@@ -189,3 +189,17 @@ test('a failed task shows its code without breaking refresh', async () => {
   assert.match($('tasks').textContent, /E_AUTH Stopped/);
   assert.equal($('answer').textContent, '');
 });
+
+test('a completed card drops an earlier permission error on refresh', async () => {
+  const task = { id: 'r', name: 'Export', state: 'paused', error_code: 'permission' };
+  const { $, refresh } = await openWindow({
+    ui_strings: () => ({ not_finished: 'Stopped' }),
+    tasks: () => [task],
+  });
+  assert.match($('tasks').textContent, /permission Stopped/);
+  task.state = 'completed';
+  task.result = 'Exported';
+  await refresh();
+  assert.match($('tasks').textContent, /Exported/);
+  assert.doesNotMatch($('tasks').textContent, /permission|Stopped/);
+});

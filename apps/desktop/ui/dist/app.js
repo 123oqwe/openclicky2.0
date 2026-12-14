@@ -200,7 +200,8 @@ const T = window.__TAURI__;
       p.broken.textContent = task.checkpoint_error || '';
       p.broken.hidden = !task.checkpoint_error;
 
-      const code = task.error_code || '';
+      // A successful retry can retain the earlier permission error in storage.
+      const code = task.state === 'completed' ? '' : task.error_code || '';
       p.code.textContent = '';
       p.code.hidden = !code;
       if (code) {
