@@ -287,6 +287,9 @@ fn command_transcriber(
     }
 }
 
+const API_KEY_HINT: &str =
+    "Check the provider address, then add your API key in Settings or run `openclicky set-key`.";
+
 impl App {
     fn provider(&self) -> anyhow::Result<Arc<dyn ChatProvider>> {
         Ok(providers::build(
@@ -302,9 +305,7 @@ impl App {
         // the sentence naming `stt_base_url`.
         providers::transcriber(&self.config, self.secrets.as_ref(), self.http.clone()).map_err(
             |e| match e {
-                openclicky_core::Error::NoApiKey => {
-                    anyhow!("no api key; run: openclicky set-key")
-                }
+                openclicky_core::Error::NoApiKey => anyhow!(e).context(API_KEY_HINT),
                 other => anyhow!("{}", other.user_message()),
             },
         )
@@ -316,7 +317,10 @@ impl App {
     ) -> anyhow::Result<(Arc<Deps>, Arc<VoiceEngine>, Arc<Memory>)> {
         let memory = Arc::new(Memory::load(&self.paths.memory_dir())?);
         let stt = command_transcriber(command, || self.stt())?;
-        let chat = self.provider()?;
+        let chat = self.provider().map_err(|e| match e.downcast_ref() {
+            Some(openclicky_core::Error::NoApiKey) => e.context(API_KEY_HINT),
+            _ => e,
+        })?;
         let events = Arc::new(|e: AppEvent| match e {
             AppEvent::Notice { code, message } => eprintln!("[{code}] {message}"),
             AppEvent::TaskUpdated { state, message, .. } => eprintln!("[{state:?}] {message}"),
