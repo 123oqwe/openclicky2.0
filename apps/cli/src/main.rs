@@ -261,6 +261,35 @@ fn load(data_dir: Option<PathBuf>) -> anyhow::Result<App> {
     })
 }
 
+// Deps also serves the audio paths, but a typed question has no audio to transcribe.
+struct TypedOnly;
+
+impl Transcriber for TypedOnly {
+    fn transcribe(
+        &self,
+        _clip: &AudioClip,
+        _prompt: Option<&str>,
+    ) -> openclicky_core::Result<Transcript> {
+        Err(openclicky_core::Error::State(
+            "typed questions have no audio".into(),
+        ))
+    }
+}
+
+fn command_transcriber(
+    command: &Command,
+    build: impl FnOnce() -> anyhow::Result<Arc<dyn Transcriber>>,
+) -> anyhow::Result<Arc<dyn Transcriber>> {
+    if matches!(command, Command::Ask { .. }) {
+        Ok(Arc::new(TypedOnly))
+    } else {
+        build()
+    }
+}
+
+const API_KEY_HINT: &str =
+    "Check the provider address, then add your API key in Settings or run `openclicky set-key`.";
+
 impl App {
     fn provider(&self) -> anyhow::Result<Arc<dyn ChatProvider>> {
         Ok(providers::build(
@@ -276,18 +305,22 @@ impl App {
         // the sentence naming `stt_base_url`.
         providers::transcriber(&self.config, self.secrets.as_ref(), self.http.clone()).map_err(
             |e| match e {
-                openclicky_core::Error::NoApiKey => {
-                    anyhow!("no api key; run: openclicky set-key")
-                }
+                openclicky_core::Error::NoApiKey => anyhow!(e).context(API_KEY_HINT),
                 other => anyhow!("{}", other.user_message()),
             },
         )
     }
 
-    fn deps(&self) -> anyhow::Result<(Arc<Deps>, Arc<VoiceEngine>, Arc<Memory>)> {
+    fn deps(
+        &self,
+        command: &Command,
+    ) -> anyhow::Result<(Arc<Deps>, Arc<VoiceEngine>, Arc<Memory>)> {
         let memory = Arc::new(Memory::load(&self.paths.memory_dir())?);
-        let stt = self.stt()?;
-        let chat = self.provider()?;
+        let stt = command_transcriber(command, || self.stt())?;
+        let chat = self.provider().map_err(|e| match e.downcast_ref() {
+            Some(openclicky_core::Error::NoApiKey) => e.context(API_KEY_HINT),
+            _ => e,
+        })?;
         let events = Arc::new(|e: AppEvent| match e {
             AppEvent::Notice { code, message } => eprintln!("[{code}] {message}"),
             AppEvent::TaskUpdated { state, message, .. } => eprintln!("[{state:?}] {message}"),
@@ -318,9 +351,9 @@ fn main() -> anyhow::Result<()> {
     let app = load(cli.data_dir.clone())?;
     match cli.command {
         Command::Doctor { online } => doctor(&app, online),
-        Command::Ask { text } => {
-            let (_deps, engine, _mem) = app.deps()?;
-            let outcome = engine.ask_typed(&text)?;
+        Command::Ask { ref text } => {
+            let (_deps, engine, _mem) = app.deps(&cli.command)?;
+            let outcome = engine.ask_typed(text)?;
             println!("{}", outcome.answer_text);
             println!(
                 "---\nmodel: {}   units: {:.1}",
@@ -329,7 +362,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Voice { seconds } => {
-            let (_deps, engine, _mem) = app.deps()?;
+            let (_deps, engine, _mem) = app.deps(&cli.command)?;
             println!("recording {seconds}s ...");
             engine.on_hotkey_down()?;
             std::thread::sleep(std::time::Duration::from_secs(seconds));
@@ -402,7 +435,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Dictate { seconds } => {
-            let (deps, _engine, _mem) = app.deps()?;
+            let (deps, _engine, _mem) = app.deps(&cli.command)?;
             let dict = DictationEngine::new(deps);
             dict.start()?;
             std::thread::sleep(std::time::Duration::from_secs(seconds));
@@ -889,32 +922,12 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The agent, wired the same way for `task` and for the daemon that fires routines.
-/// Two constructions of this would drift, and the second one would drift silently
-/// because nothing runs it in the same breath.
-/// A 16x16 PNG: enough to be an image, small enough to cost nothing.
-/// A 32 by 32 solid blue PNG, embedded rather than generated: the probe needs an
-/// image a provider will actually decode, and 99 bytes costs nothing to carry.
-const PROBE_PNG: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x20, 0x08, 0x02, 0x00, 0x00, 0x00, 0xFC, 0x18, 0xED,
-    0xA3, 0x00, 0x00, 0x00, 0x2A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0xED, 0xCD, 0x41, 0x09, 0x00,
-    0x00, 0x08, 0x04, 0xB0, 0x8B, 0x6D, 0x30, 0x83, 0x19, 0xC1, 0x14, 0x3E, 0x84, 0xC1, 0xFE, 0x4B,
-    0xF5, 0x9C, 0x8A, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x81, 0x40, 0x20, 0xF8, 0x12, 0x2C, 0x2B,
-    0x78, 0x70, 0x79, 0xE5, 0x7D, 0xBD, 0xC3, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
-    0x42, 0x60, 0x82,
-];
-
 /// The colour the probe image is filled with, and the words that count as naming it.
 /// Not a proof — a model that ignores the image and guesses "blue" would pass — but
 /// an answer that does not land near it is the signal worth acting on, and a bare
 /// "did it reply at all" check has no signal in it.
 const PROBE_COLOUR_WORDS: &[&str] = &["blue", "藍", "蓝", "青"];
 
-/// Ask the configured model to look at one image and name its colour.
-///
-/// Listing models says nothing about whether the chosen one can see: a user whose key
-/// only does text finds out by pressing the hotkey and watching nothing happen.
 /// Whether the name a person typed means the model the provider listed.
 ///
 /// Gemini's compatible endpoint lists `models/gemini-3.5-flash-lite` and refuses
@@ -938,7 +951,8 @@ fn screen_hit(ds: &[openclicky_core::ports::DisplayInfo], x: f64, y: f64) -> Opt
         .map(|d| d.index)
 }
 
-fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str) -> String {
+/// Test image input with a generated colour patch. No display pixels enter the request.
+fn vision_request(model: &str) -> openclicky_core::Result<ChatRequest> {
     use openclicky_core::ports::ImageInput;
     let mut req = ChatRequest::simple(
         model,
@@ -947,9 +961,13 @@ fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str
     );
     req.images.push(ImageInput {
         screen_index: 0,
-        jpeg: PROBE_PNG.to_vec(),
+        jpeg: openclicky_platform::capture::vision_probe_jpeg()?,
     });
-    match provider.complete(&req) {
+    Ok(req)
+}
+
+fn vision_probe(provider: &dyn ChatProvider, model: &str) -> String {
+    match vision_request(model).and_then(|req| provider.complete(&req)) {
         Ok(r) => {
             let answer = r.text.trim();
             if answer.is_empty() {
@@ -1343,6 +1361,40 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_typed_command_never_builds_the_transcriber() {
+        let cli = Cli::try_parse_from(["openclicky", "ask", "--text", "which button?"]).unwrap();
+        let result = command_transcriber(&cli.command, || panic!("unexpected transcription setup"));
+        assert!(
+            result.is_ok(),
+            "a chat-only configuration must be enough to ask"
+        );
+    }
+
+    #[test]
+    fn voice_and_dictation_still_report_a_missing_transcription_endpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = load(Some(root.path().to_owned())).unwrap();
+        app.config.provider.kind = openclicky_core::config::ProviderKind::Anthropic;
+        app.config.provider.stt_base_url.clear();
+        for name in ["voice", "dictate"] {
+            let cli = Cli::try_parse_from(["openclicky", name]).unwrap();
+            let err = app
+                .deps(&cli.command)
+                .err()
+                .expect("audio commands must check speech support before recording");
+            assert!(err.to_string().contains("stt_base_url"), "{name}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_online_probe_supplies_the_jpeg_advertised_by_both_providers() {
+        let request = vision_request("chosen").unwrap();
+        assert_eq!(request.model, "chosen");
+        assert_eq!(request.images.len(), 1);
+        assert_eq!(request.images[0].jpeg[..3], [0xff, 0xd8, 0xff]);
+    }
 
     #[test]
     fn the_version_line_names_the_build() {

@@ -63,7 +63,7 @@
 | TC-E2E-ASK-002 | TTS 失败回退剪贴板 | TC-E2E-ASK-002 | **已实现** | `crates/core/tests/e2e_ask.rs::silent_tts_falls_back_to_text_and_clipboard` | — |
 | TC-E2E-ASK-003 | 缺模型报 E_MODEL | TC-E2E-ASK-003 | **已实现** | `crates/core/tests/e2e_ask.rs::missing_model_is_a_clear_error` | — |
 | TC-E2E-ASK-004 | 消息与用量同事务落库 | TC-E2E-ASK-004 | **已实现** | `crates/core/tests/e2e_ask.rs::messages_and_usage_are_persisted_together` | — |
-| TC-E2E-ASK-005 | 打字提问不采集/不录音 | TC-E2E-ASK-005 | **已实现** | `crates/core/tests/e2e_ask.rs::typed_question_captures_once_and_can_point` | — |
+| TC-E2E-ASK-005 | 打字不录音，授权可附图 | TC-E2E-ASK-005 | **已实现** | `crates/core/tests/e2e_ask.rs::typed_question_captures_once_and_can_point` | — |
 | TC-E2E-ASK-006 | 199ms 短按拒绝（不采集不计费） | TC-E2E-ASK-006 | **已实现** | `crates/core/tests/e2e_ask.rs::short_press_is_rejected_and_not_charged` | — |
 | TC-E2E-ASK-008 | 语音句柄在播报中途可被别的线程叫停 | TC-E2E-ASK-008 | **已实现** | `crates/core/tests/e2e_ask.rs::a_speech_handle_can_be_cancelled_before_it_finishes` | Box 换成 Arc 之后，按键才够得着 |
 | TC-E2E-ASK-007 | 被打断的一轮也要落一行并说明是取消（三秒内免费，超过计费） | TC-E2E-ASK-007 | **已实现** | `crates/core/src/usage.rs::a_cancelled_turn_writes_a_row_that_says_so` | 停止流已有用例；这条管账本 |
@@ -248,6 +248,8 @@
 | `FakeSpeech` | TTS | 立即"播完"或可取消 | 真实音频 |
 | `FakeInjector` | 注入 | 记录文本与目标 | 真实应用行为 |
 | `TestClock` | 时间 | 手动推进 | 时区夏令时 |
+
+CLI 的 `ask` 无需转写服务，见 `apps/cli/src/main.rs::a_typed_command_never_builds_the_transcriber`。`doctor --online` 使用合成的蓝色方块。`crates/platform/src/capture.rs::the_probe_decodes_as_a_blue_jpeg` 验证图片能以 JPEG 解码。两项测试均在离线环境运行，不能证明真实密钥有效、服务商支持图像输入或操作系统已授予录屏权限。
 
 ### 10 测试数据、版本与隔离
 
