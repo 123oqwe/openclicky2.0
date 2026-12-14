@@ -261,7 +261,14 @@ fn typed_question_captures_once_and_can_point() {
     let outcome = engine.ask_typed("这个东西在哪").unwrap();
     assert_eq!(outcome.answer_text, "在左边。");
     // A typed question still goes through the gate, once (SRC-PRD C4).
+    assert_eq!(*h.audio.starts.lock().unwrap(), 0);
     assert_eq!(h.screen.capture_count(), 1);
+    let images = h.chat.last_request().unwrap().images;
+    assert_eq!(images.len(), 2);
+    for (index, image) in images.iter().enumerate() {
+        assert_eq!(image.screen_index, index);
+        assert_eq!(image.jpeg, screen_marker(index));
+    }
     assert!(
         !h.overlay.shown.lock().unwrap().is_empty(),
         "a typed answer with a POINT tag must draw"
@@ -443,6 +450,12 @@ fn a_spoken_answer_nobody_reads_never_buys_the_deep_tier() {
         outcome.model, "fast-model-marker",
         "an unread answer must leave at the cheap tier however it is worded"
     );
+    let openclicky_core::agent::runner::TaskInput::Spoken(images) = outcome.task_input else {
+        panic!("the handoff needs the frame from the hotkey");
+    };
+    assert_eq!(h.screen.capture_count(), 1);
+    assert!(!images.is_empty());
+    assert_eq!(images, h.chat.last_request().unwrap().images);
 }
 
 #[test]
@@ -463,6 +476,10 @@ fn a_spoken_question_keeps_the_tier_its_words_earned() {
     let engine = VoiceEngine::new(h.deps.clone());
     engine.on_hotkey_down().unwrap();
     let spoken = engine.on_hotkey_up().unwrap();
+    assert!(matches!(
+        spoken.task_input,
+        openclicky_core::agent::runner::TaskInput::NoScreen
+    ));
     assert_eq!(
         spoken.model, "deep-model-marker",
         "a spoken question is shown, so the word that earned the deep tier still counts"

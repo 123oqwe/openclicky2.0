@@ -3,7 +3,7 @@
 
 mod support;
 
-use openclicky_core::agent::runner::AgentDeps;
+use openclicky_core::agent::runner::{AgentDeps, TaskInput};
 use openclicky_core::agent::{TaskRunner, TaskState};
 use openclicky_core::ports::{ChatResponse, FinishReason, Spend, ToolCall};
 use openclicky_core::store::Store;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use support::*;
 
 struct Ctx {
-    runner: TaskRunner,
+    runner: Arc<TaskRunner>,
     /// The buffer the prompt reads, so a case can assert what a saved line became.
     memory: Arc<openclicky_core::memory::Memory>,
     _dir: tempfile::TempDir,
@@ -22,6 +22,8 @@ struct Ctx {
     probe: Arc<FakeProbe>,
     clock: Arc<FakeClock>,
     chat: Arc<ScriptedChat>,
+    screen: Arc<FakeScreen>,
+    gate: Arc<openclicky_core::privacy::CaptureGate>,
 }
 
 fn script(responses: Vec<ChatResponse>) -> Ctx {
@@ -48,6 +50,15 @@ fn script_with_memory(responses: Vec<ChatResponse>, prefs: &[&str]) -> Ctx {
 }
 
 fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatResponse>) -> Ctx {
+    script_configured(store, dir, responses, |_| {})
+}
+
+fn script_configured(
+    store: Arc<Store>,
+    dir: tempfile::TempDir,
+    responses: Vec<ChatResponse>,
+    configure: impl FnOnce(&mut AgentDeps),
+) -> Ctx {
     let chat = ScriptedChat::new(responses);
     let chat_handle = chat.clone();
     // Deterministic time: the approval windows are minutes wide, so tests move
@@ -67,7 +78,9 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let probe = FakeProbe::allowing();
-    let deps = Arc::new(AgentDeps {
+    let screen = FakeScreen::new();
+    let gate = Arc::new(openclicky_core::privacy::CaptureGate::default());
+    let mut deps = AgentDeps {
         store: store.clone(),
         chat,
         tools: Arc::new(Registry::default_set()),
@@ -77,8 +90,8 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
         http: ScriptedHttp::new(vec![]),
         commands: FakeCommands::new(),
         permissions: probe.clone(),
-        screen: FakeScreen::new(),
-        capture_gate: Arc::new(openclicky_core::privacy::CaptureGate::default()),
+        screen: screen.clone(),
+        capture_gate: gate.clone(),
         workspace,
         // The test workspace is not the app's config; the protected-path tests pass
         // their own list to prove the guard, these do not need one.
@@ -89,9 +102,12 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
         allow_domains: Vec::new(),
         shell_enabled: false,
         events: None,
-    });
+    };
+    configure(&mut deps);
     Ctx {
-        runner: TaskRunner::new(deps),
+        runner: Arc::new(TaskRunner::new(Arc::new(deps))),
+        screen,
+        gate,
         memory: memory.clone(),
         _dir: dir,
         store,
@@ -606,6 +622,364 @@ fn approval_lets_the_action_run_once() {
     );
 }
 
+fn handoff_at_step(step: i64, reply: ChatResponse) -> Ctx {
+    script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![reply],
+        |deps| {
+            let store = deps.store.clone();
+            deps.events = Some(Arc::new(move |event| {
+                if let openclicky_core::AppEvent::TaskUpdated {
+                    id,
+                    state: TaskState::Running,
+                    ..
+                } = event
+                {
+                    let mut row = store.task(&id).unwrap().unwrap();
+                    if row.steps_done == step {
+                        row.epoch += 1;
+                        store.upsert_task(&row).unwrap();
+                    }
+                }
+            }));
+        },
+    )
+}
+
+#[test]
+fn a_runner_that_loses_the_first_turn_neither_looks_nor_asks() {
+    let c = handoff_at_step(0, ScriptedChat::text("obsolete"));
+    let task = c.runner.create("first turn").unwrap();
+    let next = c
+        .runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (0, 0));
+    assert!(c.chat.requests.lock().unwrap().is_empty());
+    assert!(c.store.steps(&task.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_handoff_between_tools_stops_the_rest_of_the_turn() {
+    let mut reply = tool_call("fs_list", json!({"path":"."}));
+    reply.tool_calls.push(ToolCall {
+        id: "c2".into(),
+        name: "fs_write".into(),
+        arguments: json!({"path":"late.txt","content":"obsolete"}),
+    });
+    let c = handoff_at_step(1, reply);
+    let task = c.runner.create("one turn").unwrap();
+    let next = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert_eq!(c.store.steps(&task.id).unwrap().len(), 1);
+    assert!(!c.runner.tool_ctx(&task).workspace.join("late.txt").exists());
+}
+
+fn on_task_change(
+    responses: Vec<ChatResponse>,
+    react: impl Fn(&TaskRunner, &str, TaskState) + Send + Sync + 'static,
+) -> Ctx {
+    use std::sync::{OnceLock, Weak};
+    let active = Arc::new(OnceLock::<Weak<TaskRunner>>::new());
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        responses,
+        |deps| {
+            let active = active.clone();
+            deps.events = Some(Arc::new(move |event| {
+                if let openclicky_core::AppEvent::TaskUpdated { state, id, .. } = event {
+                    let runner = active.get().unwrap().upgrade().unwrap();
+                    react(&runner, &id, state);
+                }
+            }));
+        },
+    );
+    assert!(active.set(Arc::downgrade(&c.runner)).is_ok());
+    c
+}
+
+#[test]
+fn an_immediate_answer_can_continue_the_waiting_run_once() {
+    let c = on_task_change(
+        vec![
+            tool_call("ask_user", json!({"question":"which file?"})),
+            ScriptedChat::text("answer received"),
+        ],
+        |runner, id, state| {
+            if state == TaskState::WaitingUser {
+                runner.answer_question(id, "one.txt").unwrap();
+                runner.run(id, &Default::default()).unwrap();
+            }
+        },
+    );
+    let task = c.runner.create("ask once").unwrap();
+    let done = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    assert_eq!(done.result.as_deref(), Some("answer received"));
+    assert_eq!(c.chat.requests.lock().unwrap().len(), 2);
+}
+
+fn stop_during_run(before_stop: impl Fn(&TaskRunner, &str) + Send + Sync + 'static) {
+    let c = on_task_change(vec![], move |runner, id, state| {
+        if state == TaskState::Running {
+            let command = runner.tool_ctx(&runner.get(id).unwrap()).cancel;
+            before_stop(runner, id);
+            runner.cancel(id).unwrap();
+            assert!(command.is_cancelled(), "the command missed the stop");
+        }
+    });
+    let task = c.runner.create("stop the live command").unwrap();
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    let result = c.runner.run(&task.id, &token).unwrap();
+    assert_eq!(result.state, TaskState::Canceled);
+    assert!(token.is_cancelled());
+    assert!(c.chat.last_request().is_none());
+}
+
+#[test]
+fn cancel_after_resume_still_stops_the_command_in_flight() {
+    stop_during_run(|runner, id| {
+        runner.resume(id).unwrap();
+    });
+}
+
+#[test]
+fn a_duplicate_run_cannot_displace_the_live_command() {
+    stop_during_run(|runner, id| {
+        runner.run(id, &Default::default()).unwrap();
+    });
+}
+
+#[test]
+fn a_handoff_during_the_permission_check_prevents_the_first_write() {
+    use openclicky_core::ports::{MicrophoneAccess, PermissionProbe};
+
+    struct Handoff(Arc<Store>);
+    impl PermissionProbe for Handoff {
+        fn screen_recording(&self) -> bool {
+            false
+        }
+        fn microphone(&self) -> MicrophoneAccess {
+            MicrophoneAccess::Denied
+        }
+        fn accessibility(&self) -> bool {
+            let mut task = self.0.list_tasks(Some("running")).unwrap().remove(0);
+            task.epoch += 1;
+            self.0.upsert_task(&task).unwrap();
+            true
+        }
+    }
+
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![tool_call(
+            "fs_write",
+            json!({"path":"late.txt","content":"obsolete"}),
+        )],
+        |deps| deps.permissions = Arc::new(Handoff(deps.store.clone())),
+    );
+    let task = c.runner.create("first write").unwrap();
+    let file = c.runner.tool_ctx(&task).workspace.join("late.txt");
+    let next = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert!(!file.exists(), "the previous owner wrote the file");
+    assert!(c.store.steps(&task.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_late_cancel_cannot_replace_a_finished_answer_at_the_same_epoch() {
+    use openclicky_core::ports::Clock;
+    use openclicky_core::store::TaskRow;
+    use std::sync::Mutex;
+
+    // Commit another worker's answer between reading the task and writing its cancellation.
+    struct FinishOnTick {
+        clock: Arc<dyn Clock>,
+        store: Arc<Store>,
+        answer: Arc<Mutex<Option<TaskRow>>>,
+    }
+    impl Clock for FinishOnTick {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            if let Some(row) = self.answer.lock().unwrap().take() {
+                self.store.upsert_task(&row).unwrap();
+            }
+            self.clock.now()
+        }
+
+        fn monotonic_ms(&self) -> u64 {
+            self.clock.monotonic_ms()
+        }
+    }
+
+    let answer = Arc::new(Mutex::new(None));
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![],
+        |deps| {
+            deps.clock = Arc::new(FinishOnTick {
+                clock: deps.clock.clone(),
+                store: deps.store.clone(),
+                answer: answer.clone(),
+            });
+        },
+    );
+    let task = c.runner.create("keep the answer").unwrap();
+    let mut row = c.store.task(&task.id).unwrap().unwrap();
+    row.state = "running".into();
+    c.store.upsert_task(&row).unwrap();
+    row.state = "completed_unverified".into();
+    row.steps_done = 1;
+    row.result = Some("answer".into());
+    *answer.lock().unwrap() = Some(row.clone());
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    token.cancel();
+    let result = c.runner.run(&task.id, &token).unwrap();
+    assert_eq!(result.state, TaskState::CompletedUnverified);
+    assert_eq!(c.store.task(&task.id).unwrap().unwrap(), row);
+}
+
+#[test]
+fn an_old_run_returns_when_approval_work_changes_hands() {
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    let old = token.clone();
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![tool_call("fs_delete", json!({"path":"temporary.txt"}))],
+        |deps| {
+            let store = deps.store.clone();
+            deps.events = Some(Arc::new(move |event| {
+                let openclicky_core::AppEvent::TaskUpdated {
+                    id,
+                    state: TaskState::Running,
+                    ..
+                } = event
+                else {
+                    return;
+                };
+                let mut row = store.task(&id).unwrap().unwrap();
+                if row.steps_done == 1 {
+                    // A successor owns the row by the time the old tool turn returns.
+                    row.epoch += 1;
+                    store.upsert_task(&row).unwrap();
+                    old.cancel();
+                }
+            }));
+        },
+    );
+    let task = c.runner.create("remove temporary file").unwrap();
+    std::fs::write(
+        c.runner.tool_ctx(&task).workspace.join("temporary.txt"),
+        "temporary",
+    )
+    .unwrap();
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    c.runner.approve(&task.id).unwrap();
+    let next = c.runner.run(&task.id, &token).unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert_eq!(c.chat.requests.lock().unwrap().len(), 1);
+    assert_eq!(c.gate.opens(), 0);
+}
+
+#[test]
+fn an_old_queue_entry_cannot_authorize_a_new_capture() {
+    let c = script(vec![ScriptedChat::text("ok")]);
+    let task = c.runner.create("not a fresh gesture").unwrap();
+    let resumed = c.runner.resume(&task.id).unwrap();
+    assert_eq!(resumed.state, TaskState::Queued);
+    c.runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (0, 0));
+    assert!(c.chat.last_request().unwrap().images.is_empty());
+}
+
+#[test]
+fn a_routine_runs_without_opening_the_screen_gate() {
+    use openclicky_core::routines;
+    let c = script(vec![ScriptedChat::text("ok")]);
+    let now = c.clock.now_utc().with_timezone(&chrono::Local);
+    let mut row = routines::draft("every 30 minutes", "summarise", None, now).unwrap();
+    row.next_run_at = Some(c.clock.now_utc());
+    c.store.upsert_routine(&row).unwrap();
+    let fired = routines::tick(&c.store, now, true, true, true, &|goal| {
+        c.runner.create(goal).map(|t| t.id)
+    })
+    .unwrap();
+    assert_eq!(fired.len(), 1);
+    let done = c.runner.run(&fired[0].1, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    let sent = c.chat.last_request().unwrap();
+    assert_eq!(
+        (c.gate.opens(), c.screen.capture_count(), sent.images.len()),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn an_exhausted_budget_returns_after_one_pause() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let pauses = Arc::new(AtomicUsize::new(0));
+    let count = pauses.clone();
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    let stop = token.clone();
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![],
+        |deps| {
+            deps.usage = Arc::new(UsageMeter::new(
+                deps.store.clone(),
+                deps.clock.clone(),
+                Default::default(),
+                0.0,
+                1.0,
+            ));
+            deps.events = Some(Arc::new(move |event| {
+                if let openclicky_core::AppEvent::TaskUpdated {
+                    state: TaskState::Paused,
+                    ..
+                } = event
+                {
+                    // Bound the failing case too. A second pause would otherwise loop forever.
+                    if count.fetch_add(1, Ordering::SeqCst) > 0 {
+                        stop.cancel();
+                    }
+                }
+            }));
+        },
+    );
+    let task = c.runner.create("wait for budget").unwrap();
+    let done = c
+        .runner
+        .run_with_input(&task.id, &token, TaskInput::Manual)
+        .unwrap();
+    assert_eq!(pauses.load(Ordering::SeqCst), 1);
+    assert_eq!(done.state, TaskState::Paused);
+    assert_eq!(c.gate.opens(), 0);
+    assert!(c.chat.last_request().is_none());
+}
+
 #[test]
 fn a_task_looks_at_the_screen_once() {
     // A job handed over gets the picture the person had in front of them. Later steps
@@ -616,8 +990,11 @@ fn a_task_looks_at_the_screen_once() {
         tool_call("finish", json!({"result":"done"})),
     ]);
     let task = c.runner.create("看看这个窗口").unwrap();
-    c.runner.step(&task.id).unwrap();
-    c.runner.step(&task.id).unwrap();
+    c.runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!(c.gate.opens(), 1);
+    assert_eq!(c.screen.capture_count(), 1);
     let sent = c.chat.requests.lock().unwrap();
     assert_eq!(sent.len(), 2, "two steps, two requests");
     assert!(
@@ -628,6 +1005,53 @@ fn a_task_looks_at_the_screen_once() {
         sent[1].images.is_empty(),
         "the second step works from facts, not from a fresh picture"
     );
+}
+
+#[test]
+fn a_spoken_task_consumes_the_original_frame_once() {
+    let c = script(vec![
+        tool_call("fs_list", json!({"path":"."})),
+        ScriptedChat::text("done"),
+    ]);
+    let task = c.runner.create("from speech").unwrap();
+    let frame = vec![openclicky_core::ports::ImageInput {
+        screen_index: 7,
+        jpeg: vec![1, 2, 3],
+    }];
+    let input = TaskInput::Spoken(frame.clone());
+    assert!(!format!("{input:?}").contains("jpeg"));
+    c.runner
+        .run_with_input(&task.id, &Default::default(), input)
+        .unwrap();
+    let sent = c.chat.requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].images, frame);
+    assert!(sent[1].images.is_empty());
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (0, 0));
+}
+
+#[test]
+fn a_resume_cannot_recapture_a_failed_first_turn() {
+    let c = script(vec![]);
+    let task = c.runner.create("try once").unwrap();
+    let run = || {
+        c.runner
+            .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+            .unwrap()
+    };
+    assert_eq!(run().state, TaskState::Failed);
+    c.runner.resume(&task.id).unwrap();
+    c.chat
+        .responses
+        .lock()
+        .unwrap()
+        .push(ScriptedChat::text("ok"));
+    assert_eq!(run().state, TaskState::CompletedUnverified);
+    let sent = c.chat.requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(!sent[0].images.is_empty());
+    assert!(sent[1].images.is_empty());
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (1, 1));
 }
 
 #[test]
@@ -685,6 +1109,9 @@ fn cancellation_is_terminal_and_keeps_the_checkpoint() {
     let t = c.runner.get(&task.id).unwrap();
     assert_eq!(t.state, TaskState::Canceled);
     assert_eq!(t.checkpoint.step, 1);
+    assert_eq!(t.epoch, task.epoch + 1);
+    c.runner.cancel(&task.id).unwrap();
+    assert_eq!(c.runner.get(&task.id).unwrap().epoch, t.epoch);
 }
 
 #[test]

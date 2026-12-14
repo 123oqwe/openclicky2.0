@@ -108,9 +108,8 @@ fn scope_for(data_dir: &Path) -> String {
 }
 
 pub struct PlatformSecrets {
-    /// The backend's own words for why the system keychain stopped being used.
-    /// Recorded so a refusal can be told apart from a locked keychain or a
-    /// missing backend instead of collapsing into "will not persist".
+    /// The first keychain failure this store recorded, in the backend's own words.
+    /// A failed legacy lookup can leave the scoped account usable.
     degraded_reason: Mutex<Option<String>>,
     fallback_path: PathBuf,
     /// Keychain account names are global; a test pointed at a temporary directory
@@ -122,9 +121,7 @@ pub struct PlatformSecrets {
     /// keychain that refuses a write leaves it. Empty means nothing can persist, so
     /// writes stay in memory.
     arms: Mutex<Vec<SecretArm>>,
-    /// Why the encrypted file could not be read, when it exists but is not a file
-    /// this build understands. Separate from `degraded_reason`: a damaged file says
-    /// nothing about the keychain, so it must not switch the keychain off.
+    /// A file problem can affect just one entry. It never disables the keychain.
     file_problem: Mutex<Option<String>>,
     memory: Mutex<HashMap<String, Vec<u8>>>,
 }
@@ -144,8 +141,14 @@ impl PlatformSecrets {
     /// Migration that deleted the original would turn one bug in `scope_for` into
     /// a lost key — and to the person who has to re-paste it, a lost key and a
     /// stolen one look the same.
-    fn adopt_unscoped(&self, key: &str) -> Option<String> {
-        let legacy = keychain::get(key).ok().flatten()?;
+    fn adopt_unscoped(&self, key: &str, read: Result<Option<String>>) -> Option<String> {
+        let legacy = match read {
+            Ok(value) => value?,
+            Err(e) => {
+                self.note_keychain_problem(e.to_string());
+                return None;
+            }
+        };
         let _ = keychain::set(&self.kc_key(key), &legacy);
         Some(legacy)
     }
@@ -161,17 +164,20 @@ impl PlatformSecrets {
         // The file's existence is the opt-in. Nothing creates it except an
         // explicit request, and remembering the decision in a second place would
         // let the two disagree.
-        let file = if fallback_path.exists() {
-            FileArm::Present
-        } else {
-            FileArm::Off
+        let (file, file_problem) = match fallback_path.try_exists() {
+            Ok(true) => (FileArm::Present, None),
+            Ok(false) => (FileArm::Off, None),
+            Err(_) => (
+                FileArm::Off,
+                Some("could not check for the encrypted file".into()),
+            ),
         };
         Self {
             arms: Mutex::new(store_arms(keychain, file)),
             fallback_path,
             scope: scope_for(data_dir),
             degraded_reason: Mutex::new(None),
-            file_problem: Mutex::new(None),
+            file_problem: Mutex::new(file_problem),
             memory: Mutex::new(HashMap::new()),
         }
     }
@@ -183,6 +189,10 @@ impl PlatformSecrets {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|arm| *arm != SecretArm::Keychain);
+        self.note_keychain_problem(why);
+    }
+
+    fn note_keychain_problem(&self, why: String) {
         if let Ok(mut slot) = self.degraded_reason.lock() {
             slot.get_or_insert(why);
         }
@@ -220,7 +230,7 @@ impl PlatformSecrets {
         // Write even when nothing is pending: the file's existence is what
         // remembers the opt-in, so opting in before typing a key must still
         // leave a marker behind.
-        let mut items = self.read_store();
+        let mut items = self.read_for_update()?;
         for (key, value) in &pending {
             items.retain(|(k, _)| k != key);
             items.push((key.clone(), value.clone()));
@@ -257,16 +267,21 @@ impl PlatformSecrets {
         }
     }
 
-    /// Why the encrypted file reads as empty, if it does. `None` when there is no
-    /// file or it decodes. A caller showing this turns "no key saved" into "there
-    /// was a file and it could not be opened".
+    /// The first problem locating or reading the encrypted file. A missing file
+    /// is normal. Invalid base64 in one entry leaves the others readable.
     pub fn file_problem(&self) -> Option<String> {
         self.file_problem.lock().ok().and_then(|r| r.clone())
     }
 
     fn read_store(&self) -> Vec<(String, Vec<u8>)> {
-        let Ok(raw) = std::fs::read(&self.fallback_path) else {
-            return Vec::new();
+        let raw = match std::fs::read(&self.fallback_path) {
+            Ok(raw) => raw,
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    self.note_file_problem("the file could not be read");
+                }
+                return Vec::new();
+            }
         };
         // Anything that is not this format (a file from an older release, a
         // truncated write, someone else's file) reads as empty.
@@ -294,12 +309,35 @@ impl PlatformSecrets {
             );
             return Vec::new();
         };
-        let Ok(json) = serde_json::from_slice::<Vec<(String, String)>>(&plain) else {
+        self.decode_entries(&plain)
+    }
+
+    fn decode_entries(&self, plain: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let Ok(json) = serde_json::from_slice::<Vec<(String, String)>>(plain) else {
+            self.note_file_problem("the file's entry list could not be decoded");
             return Vec::new();
         };
         json.into_iter()
-            .filter_map(|(k, v)| base64_decode(&v).map(|b| (k, b)))
+            .filter_map(|(key, value)| match base64_decode(&value) {
+                Some(bytes) => Some((key, bytes)),
+                None => {
+                    self.note_file_problem("a file entry contains invalid base64");
+                    None
+                }
+            })
             .collect()
+    }
+
+    // Reads can salvage individual entries. Rewriting that partial list would
+    // permanently discard everything the reader could not decode.
+    fn read_for_update(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let items = self.read_store();
+        if let Some(why) = self.file_problem() {
+            return Err(Error::Store(format!(
+                "Cannot update the encrypted file ({why}). Back it up before repair and restart the app."
+            )));
+        }
+        Ok(items)
     }
 
     fn write_store(&self, items: &[(String, Vec<u8>)]) -> Result<()> {
@@ -335,7 +373,7 @@ impl PlatformSecrets {
     }
 
     fn file_set(&self, key: &str, value: &str) -> Result<()> {
-        let mut items = self.read_store();
+        let mut items = self.read_for_update()?;
         items.retain(|(k, _)| k != key);
         items.push((key.to_string(), value.as_bytes().to_vec()));
         self.write_store(&items)
@@ -350,8 +388,12 @@ impl PlatformSecrets {
     }
 
     fn file_delete(&self, key: &str) -> Result<()> {
-        let mut items = self.read_store();
+        let mut items = self.read_for_update()?;
+        let before = items.len();
         items.retain(|(k, _)| k != key);
+        if items.len() == before {
+            return Ok(());
+        }
         self.write_store(&items)
     }
 }
@@ -430,7 +472,7 @@ impl Secrets for PlatformSecrets {
                     // A key saved before the names were scoped lives under the
                     // bare name. Copied, not moved: if anything about the scoped
                     // name turns out wrong, the original is still there.
-                    Ok(None) => self.adopt_unscoped(key),
+                    Ok(None) => self.adopt_unscoped(key, keychain::get(key)),
                     Ok(found) => found,
                     // A store that cannot be read is not a store that answered "no
                     // key". Keeping the arm would report a key as saved that the
@@ -598,7 +640,9 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
             out.push((chunk[2] << 6) | chunk[3]);
         }
     }
-    Some(out)
+    // Match the writer's encoding so a stray '=' or trailing symbol cannot
+    // disappear during decoding and leave a partial credential.
+    (base64_encode(&out) == s).then_some(out)
 }
 
 #[cfg(test)]
@@ -609,6 +653,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = PlatformSecrets::open(dir.path(), Keychain::Absent);
         (dir, store)
+    }
+
+    #[test]
+    fn a_failed_legacy_read_reports_a_problem_and_keeps_the_scoped_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PlatformSecrets::open(dir.path(), Keychain::System);
+        let key = "legacy-test";
+
+        assert_eq!(store.adopt_unscoped(key, Ok(None)), None);
+        assert_eq!(store.degraded_reason(), None);
+
+        let denied = Error::Internal("legacy read denied".into());
+        assert_eq!(store.adopt_unscoped(key, Err(denied)), None);
+        assert_eq!(store.arms(), [SecretArm::Keychain]);
+        assert!(
+            store.degraded_reason().is_some(),
+            "a failed legacy lookup must not look like first use"
+        );
     }
 
     #[test]
@@ -763,6 +825,84 @@ mod tests {
         let salt_b = &raw_b[FILE_MAGIC.len()..FILE_MAGIC.len() + SALT_LEN];
         assert_ne!(salt_a, salt_b, "each install needs its own random salt");
         assert_ne!(raw_a, raw_b, "same plaintext must not produce same file");
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_read_is_distinct_from_a_fresh_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = PlatformSecrets::open(dir.path(), Keychain::Absent);
+        assert!(fresh.get("k").unwrap().is_none());
+        assert!(fresh.file_problem().is_none());
+
+        std::fs::create_dir(dir.path().join("secrets.enc")).unwrap();
+        let unreadable = PlatformSecrets::open(dir.path(), Keychain::Absent);
+        assert!(unreadable.get("k").unwrap().is_none());
+        assert!(unreadable.file_problem().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_store_lookup_reports_a_problem_without_opting_in() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("secrets.enc", dir.path().join("secrets.enc")).unwrap();
+        let store = PlatformSecrets::open(dir.path(), Keychain::Absent);
+        assert!(store.get("k").unwrap().is_none());
+        assert!(!store.arms().contains(&SecretArm::File));
+        assert!(store.file_problem().is_some());
+    }
+
+    #[test]
+    fn malformed_store_json_reports_a_problem() {
+        let (_dir, store) = memory_only();
+        assert!(store.decode_entries(b"[").is_empty());
+        assert!(store.file_problem().is_some());
+    }
+
+    #[test]
+    fn invalid_base64_reports_a_problem_and_keeps_readable_entries() {
+        let (_dir, store) = memory_only();
+        let entries = store.decode_entries(br#"[["bad","!"],["ok","AQ=="]]"#);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].0 == "ok" && entries[0].1 == [1]);
+        assert!(store.file_problem().is_some());
+    }
+
+    #[test]
+    fn noncanonical_base64_does_not_yield_partial_entries() {
+        let (_dir, store) = memory_only();
+        let plain = br#"[["a","AAAAA"],["b","A=Q="],["c","AQ"],["d","AR=="]]"#;
+        let entries = store.decode_entries(plain);
+        assert!(entries.is_empty());
+        assert!(store.file_problem().is_some());
+    }
+
+    #[test]
+    fn deleting_a_missing_entry_does_not_replace_the_fallback_file() {
+        let (dir, store) = disk_store();
+        let path = dir.path().join("secrets.enc");
+        let before = std::fs::read(&path).unwrap();
+        store.delete("absent").unwrap();
+        assert!(std::fs::read(path).unwrap() == before);
+    }
+
+    #[test]
+    fn deleting_after_a_failed_read_keeps_the_original_file() {
+        let (dir, store) = disk_store();
+        let path = dir.path().join("secrets.enc");
+        std::fs::write(&path, b"unknown format").unwrap();
+        let result = store.delete("absent");
+        assert_eq!(std::fs::read(path).unwrap(), b"unknown format");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn saving_after_a_failed_read_keeps_the_original_file() {
+        let (dir, store) = disk_store();
+        let path = dir.path().join("secrets.enc");
+        std::fs::write(&path, b"unknown format").unwrap();
+        let result = store.set("entry", &"value".into());
+        assert_eq!(std::fs::read(path).unwrap(), b"unknown format");
+        assert!(result.is_err());
     }
 
     #[test]

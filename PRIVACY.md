@@ -12,27 +12,30 @@ endpoint you configured yourself.
 
 **The screen.** `crates/core/src/privacy.rs` defines a gate that every capture must pass
 through. `ScreenSource::capture_all` takes a `CaptureGuard` and there is no other way to
-call it, so a capture cannot happen unless something opened the gate first. There are five
-reasons a gate may open, and each one follows a thing you did:
+call it. The gate records which action opened it.
 
 | Reason | Trigger |
 |---|---|
 | `hotkey` | you held the talk key and asked a question |
 | `typed` | you sent a question from the input box |
 | `calibration` | you ran the self-test, from the CLI or from settings |
+| `task` | you explicitly started a task from the window or CLI |
 
 The enum also declares `onboarding` and `retry`. Nothing calls either one, so neither
 captures anything today. If that changes, this table changes with it.
 
-Nothing captures on a timer, on a schedule, or in the background. There is no such code
-path.
+A manually started task can use the screen once for its first model request.
+A spoken handoff reuses the screen from the talk key. The voice model and the
+task model can both receive that frame. The task checkpoint contains no image.
+Scheduled jobs, retries, approvals and later steps do not take a new screenshot.
 
 Without screen recording permission the two paths behave differently. The talk key returns
 an error and the question is never sent. A typed question is still answered, just without a
 screenshot and without a pointer (`crates/core/src/voice.rs`).
 
-**The microphone.** Only while you hold the dictation key, and only long enough to
-transcribe. The audio is converted to a WAV in memory and posted once.
+**The microphone.** Holding the talk or dictation key records audio. The CLI
+also supports timed voice and dictation commands. Audio is converted to WAV in
+memory and sent to your configured transcription provider.
 
 **Your clipboard.** It is touched in two cases. When speech is unavailable, the answer is
 copied so you can paste it yourself. When an application refuses synthetic keystrokes,

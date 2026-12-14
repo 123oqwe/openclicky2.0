@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use openclicky_core::agent::runner::{AgentDeps, CancelToken};
+use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput};
 use openclicky_core::agent::{Checkpoint, TaskRunner};
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
@@ -17,7 +17,6 @@ use openclicky_core::memory::Memory;
 use openclicky_core::ports::*;
 use openclicky_core::privacy::CaptureReason;
 use openclicky_core::providers;
-use openclicky_core::router;
 use openclicky_core::store::{Store, TaskRow};
 use openclicky_core::tools::{Registry, Risk};
 use openclicky_core::usage::UsageMeter;
@@ -50,7 +49,19 @@ struct ReloadableChat {
 impl ChatProvider for ReloadableChat {
     fn complete(&self, req: &ChatRequest) -> openclicky_core::Result<ChatResponse> {
         let cfg = self.config.read().unwrap().clone();
-        providers::build(&cfg, self.http.clone(), self.secrets.clone())?.complete(req)
+        // Non-streaming calls belong to the task runner. It may have started before
+        // onboarding. Resolve the endpoint and deep model from this same snapshot.
+        let model = cfg.effective_model(openclicky_core::router::Tier::Deep);
+        if model.trim().is_empty() {
+            return Err(openclicky_core::error::Error::NoModel);
+        }
+        let chat = providers::build(&cfg, self.http.clone(), self.secrets.clone())?;
+        if model == req.model {
+            return chat.complete(req);
+        }
+        let mut current = req.clone();
+        current.model = model;
+        chat.complete(&current)
     }
     fn complete_stream(
         &self,
@@ -127,6 +138,9 @@ pub(crate) struct AppState {
     /// longer parses has to be able to say so, and that failure has no config to
     /// derive it from.
     issues: Arc<RwLock<Vec<String>>>,
+    /// What the last `refresh_issues` contributed, so a later refresh can drop exactly
+    /// those lines and keep the notices the app raised itself.
+    config_issues: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(serde::Serialize)]
@@ -257,7 +271,7 @@ fn ui_strings() -> std::collections::BTreeMap<&'static str, &'static str> {
         .collect()
 }
 
-pub(crate) fn spawn_run(state: &AppState, id: String) {
+pub(crate) fn spawn_run(state: &AppState, id: String, input: TaskInput) {
     let token = Arc::new(CancelToken::new());
     state
         .cancels
@@ -267,8 +281,14 @@ pub(crate) fn spawn_run(state: &AppState, id: String) {
     let runner = state.runner.clone();
     let cancels = state.cancels.clone();
     std::thread::spawn(move || {
-        let _ = runner.run(&id, &token);
-        cancels.lock().unwrap().remove(&id);
+        let _ = runner.run_with_input(&id, &token, input);
+        let mut active = cancels.lock().unwrap();
+        if active
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, &token))
+        {
+            active.remove(&id);
+        }
     });
 }
 
@@ -322,7 +342,8 @@ fn build_state(
     let config = loaded.unwrap_or_default();
     // Reported, not enforced: a config with a missing model still starts, and the
     // banner is how the user finds out why nothing works.
-    issues.extend(config_issues(&paths.config_file(), &config));
+    let from_config = config_issues(&paths.config_file(), &config);
+    issues.extend(from_config.iter().cloned());
     // A Wayland session cannot inject or draw a pointer, and the key press that does
     // nothing is otherwise indistinguishable from a bug in the app.
     let session = openclicky_platform::session::classify(
@@ -459,6 +480,7 @@ fn build_state(
         talk_shortcut: Arc::from(Mutex::new(None)),
         rebind: Arc::from(Mutex::new(Rebinder::default())),
         issues,
+        config_issues: Arc::from(Mutex::from(from_config)),
     })
 }
 
@@ -598,9 +620,27 @@ fn app_state(state: TauriState<'_, AppState>) -> serde_json::Value {
 #[tauri::command]
 fn reload_config(state: TauriState<'_, AppState>) {
     let mut next = state.config.read().unwrap().clone();
-    let issues = reload_from_disk(&state.paths.config_file(), &mut next);
+    // `reload_from_disk` is the parse failure's door; a file that parsed goes through
+    // `refresh_issues` so the notices the app raised itself are not erased by a reload.
+    let parse_issues = reload_from_disk(&state.paths.config_file(), &mut next);
     *state.config.write().unwrap() = next;
-    *state.issues.write().unwrap() = issues;
+    if parse_issues.is_empty() {
+        let config = state.config.read().unwrap();
+        let mut issues = state.issues.write().unwrap();
+        let mut previous = state.config_issues.lock().unwrap();
+        refresh_issues(
+            &mut issues,
+            &mut previous,
+            &state.paths.config_file(),
+            &config,
+        );
+    } else {
+        let mut issues = state.issues.write().unwrap();
+        let mut previous = state.config_issues.lock().unwrap();
+        issues.retain(|line| !previous.contains(line));
+        issues.extend(parse_issues.iter().cloned());
+        *previous = parse_issues;
+    }
     // The file is the source of truth for shortcuts whichever way it changed: an edit
     // picked up by a reload has to reach the keyboard just like a save does.
     reregister_dictation(&state, "");
@@ -657,6 +697,19 @@ fn save_provider(
     )
     .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))?;
     *state.config.write().unwrap() = cfg;
+    // The banner was computed from the config this save just replaced. `config.read()`
+    // first, the order `app_state` takes them in.
+    {
+        let config = state.config.read().unwrap();
+        let mut issues = state.issues.write().unwrap();
+        let mut previous = state.config_issues.lock().unwrap();
+        refresh_issues(
+            &mut issues,
+            &mut previous,
+            &state.paths.config_file(),
+            &config,
+        );
+    }
     reregister_dictation(&state, &model);
     reregister_talk(&state);
     Ok(())
@@ -1089,10 +1142,10 @@ fn install_talk_shortcut(
                         // 「说一句就办」: an imperative becomes a task and the
                         // answer bubble stays empty, because a sentence like
                         // that has no answer to show.
-                        Ok(o) if router::looks_like_task(&o.transcript) => {
+                        Ok(o) if matches!(o.task_input, TaskInput::Spoken(_)) => {
                             let state = handle.state::<AppState>();
                             match state.runner.create(&o.transcript) {
-                                Ok(task) => spawn_run(&state, task.id.clone()),
+                                Ok(task) => spawn_run(&state, task.id, o.task_input),
                                 Err(e) => {
                                     let _ = handle.emit("error", e.user_message());
                                 }
@@ -1505,7 +1558,7 @@ fn main() {
                             // same run; the outcome is counted when the task reaches a
                             // terminal state, because `create` only queues.
                             let _ = openclicky_core::routines::mark_ran(&state.store, &routine, now);
-                            spawn_run(&state, task.id.clone());
+                            spawn_run(&state, task.id.clone(), TaskInput::NoScreen);
                             watch_routine_run(state.store.clone(), task.id, routine);
                         }
                         Err(e) if e.code() == "E_QUEUE" => {
@@ -1603,6 +1656,66 @@ fn main() {
 }
 
 #[cfg(test)]
+#[cfg(test)]
+mod banner_refresh_tests {
+    use super::*;
+
+    /// A save replaces the config the banner was computed from, so the banner has to be
+    /// recomputed. It was not: `save_provider` wrote the config and left `state.issues`
+    /// alone, so the window kept saying "no model is chosen yet" for a model that was
+    /// chosen until it was reloaded.
+    #[test]
+    fn a_save_clears_the_banner_about_the_config_it_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        Config::default().save(&path).unwrap();
+        let mut issues = config_issues(&path, &config);
+        // What the last refresh contributed: the banner the window is showing right now.
+        let mut previous = issues.clone();
+        assert!(
+            issues.iter().any(|i| i.contains("provider.chat_model")),
+            "a saved config with no model is what the banner starts with: {issues:?}"
+        );
+
+        config.provider.chat_model = "gpt-5".into();
+        refresh_issues(&mut issues, &mut previous, &path, &config);
+        assert!(
+            issues.is_empty(),
+            "the banner still describes the old config: {issues:?}"
+        );
+    }
+
+    /// The banner is not only the config. A save used to replace the whole list, and the
+    /// Wayland notice, an `E_INJECT_*` line and an overlay-origin warning are not things a
+    /// provider save fixes: they vanished from the banner until whatever raised them ran
+    /// again, and the accessibility repair button went with the injection line.
+    #[test]
+    fn a_save_keeps_the_notices_the_config_did_not_raise() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        Config::default().save(&path).unwrap();
+
+        let mut previous = config_issues(&path, &config);
+        let mut issues = previous.clone();
+        let overlay = "叠加层：目标在另一块屏幕上，这块屏上没有画".to_string();
+        issues.push(overlay.clone());
+
+        config.provider.chat_model = "gpt-5".into();
+        refresh_issues(&mut issues, &mut previous, &path, &config);
+        assert!(
+            issues.iter().any(|i| i == &overlay),
+            "a notice the config did not raise has to survive the save: {issues:?}"
+        );
+        assert!(
+            !issues.iter().any(|i| i.contains("provider.chat_model")),
+            "the config line it replaced is gone: {issues:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod config_issue_tests {
     use super::*;
     use std::path::PathBuf;
@@ -1620,6 +1733,7 @@ mod config_issue_tests {
     #[derive(Default)]
     struct RecordingHttp {
         urls: std::sync::Mutex<Vec<String>>,
+        models: std::sync::Mutex<Vec<serde_json::Value>>,
     }
 
     impl openclicky_core::ports::HttpTransport for RecordingHttp {
@@ -1639,9 +1753,10 @@ mod config_issue_tests {
             &self,
             url: &str,
             _h: &[(String, String)],
-            _b: &serde_json::Value,
+            body: &serde_json::Value,
             _t: std::time::Duration,
         ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
+            self.models.lock().unwrap().push(body["model"].clone());
             self.urls.lock().unwrap().push(url.to_string());
             Ok(reply())
         }
@@ -1754,6 +1869,7 @@ mod config_issue_tests {
         // address and this test is the only thing that says so.
         let http = std::sync::Arc::new(RecordingHttp {
             urls: std::sync::Mutex::new(Vec::new()),
+            models: std::sync::Mutex::new(Vec::new()),
         });
         let mut first = usable();
         first.provider.base_url = "http://one.test".into();
@@ -1764,9 +1880,14 @@ mod config_issue_tests {
             config: config.clone(),
         };
 
-        let req = openclicky_core::ports::ChatRequest::simple("m", "s", "u");
+        // A task runner built before onboarding still has the empty startup model.
+        let req = openclicky_core::ports::ChatRequest::simple("", "s", "u");
         chat.complete(&req).unwrap();
-        config.write().unwrap().provider.base_url = "http://two.test".into();
+        {
+            let mut cfg = config.write().unwrap();
+            cfg.provider.base_url = "http://two.test".into();
+            cfg.provider.deep_model = "chosen-deep".into();
+        }
         chat.complete(&req).unwrap();
 
         let urls = http.urls.lock().unwrap().clone();
@@ -1785,6 +1906,19 @@ mod config_issue_tests {
             "the second call must use the saved address, got: {}",
             urls[1]
         );
+        assert_eq!(
+            *http.models.lock().unwrap(),
+            vec![
+                serde_json::json!("gpt-4o-mini"),
+                serde_json::json!("chosen-deep"),
+            ]
+        );
+        *config.write().unwrap() = Config::default();
+        assert!(matches!(
+            chat.complete(&req),
+            Err(openclicky_core::error::Error::NoModel)
+        ));
+        assert_eq!(http.urls.lock().unwrap().len(), 2);
     }
 
     fn scratch(name: &str) -> PathBuf {

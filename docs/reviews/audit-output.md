@@ -111,7 +111,7 @@
 | 06 判定依据 | PARTIAL | 禁止 |
 | 07 用例规格 | PARTIAL | 编号与名称, 前置条件, 证据要求 |
 | 08 执行与清理 | PASS | — |
-| 09 环境与替身 | PARTIAL | 不能证明 |
+| 09 环境与替身 | PASS | — |
 | 10 数据与隔离 | PASS | — |
 | 11 一致性与恢复 | PASS | — |
 | 12 安全与权限 | PARTIAL | 越权 |
@@ -128,4 +128,4 @@
 | 23 AI-3 task/trial 口径 | FAIL | task, trial, n/N |
 | 24 AI-4 评分器验证 | PASS | — |
 
-**合计：84/103 PASS；PARTIAL 15；FAIL 4**
+**合计：85/103 PASS；PARTIAL 14；FAIL 4**

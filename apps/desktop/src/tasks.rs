@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use openclicky_core::agent::runner;
+use openclicky_core::agent::runner::{self, TaskInput};
 use tauri::State as TauriState;
 
 use crate::{spawn_run, task_view, AppState};
@@ -34,14 +34,14 @@ pub(crate) fn create_task(state: TauriState<'_, AppState>, goal: String) -> Resu
         return Err("正在删除本机数据，等它结束再交办".into());
     }
     let task = state.runner.create(&goal).map_err(|e| e.user_message())?;
-    spawn_run(&state, task.id.clone());
+    spawn_run(&state, task.id.clone(), TaskInput::Manual);
     Ok(task.id)
 }
 
 #[tauri::command]
 pub(crate) fn approve_task(state: TauriState<'_, AppState>, id: String) -> Result<(), String> {
     state.runner.approve(&id).map_err(|e| e.user_message())?;
-    spawn_run(&state, id);
+    spawn_run(&state, id, TaskInput::NoScreen);
     Ok(())
 }
 
@@ -60,7 +60,7 @@ pub(crate) fn answer_question(
         .runner
         .answer_question(&id, &answer)
         .map_err(|e| e.user_message())?;
-    spawn_run(&state, id);
+    spawn_run(&state, id, TaskInput::NoScreen);
     Ok(())
 }
 
