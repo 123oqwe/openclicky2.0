@@ -32,6 +32,7 @@ use openclicky_platform::paths::Paths;
 use openclicky_platform::permissions as platform_permissions;
 use openclicky_platform::singleton::Singleton;
 use openclicky_platform::speech::SystemSpeech;
+mod memory;
 mod routines;
 mod tasks;
 mod view;
@@ -774,34 +775,6 @@ fn permission_snapshot() -> serde_json::Value {
     })
 }
 
-#[tauri::command]
-fn memory_report(state: TauriState<'_, AppState>) -> serde_json::Value {
-    memory_view(state.memory.as_ref())
-}
-
-#[tauri::command]
-fn remember(state: TauriState<'_, AppState>, text: String) -> Result<serde_json::Value, String> {
-    if state.wiping.load(Ordering::SeqCst) {
-        return Err("正在删除本机数据，等它结束再记".into());
-    }
-    let line = remember_guard(&text)?;
-    state
-        .memory
-        .add_preference(&line)
-        .map_err(|e| e.user_message())?;
-    Ok(memory_view(state.memory.as_ref()))
-}
-
-#[tauri::command]
-fn forget(state: TauriState<'_, AppState>, needle: String) -> Result<serde_json::Value, String> {
-    if state.wiping.load(Ordering::SeqCst) {
-        return Err("正在删除本机数据，等它结束再改".into());
-    }
-    let needle = remember_guard(&needle)?;
-    state.memory.forget(&needle).map_err(|e| e.user_message())?;
-    Ok(memory_view(state.memory.as_ref()))
-}
-
 /// The four checks, from the app. Same rule as the CLI's `doctor`, same lines
 /// (#56): a permission that needs a restart, a missing key and a refused request
 /// all look like "the app does nothing" from the outside.
@@ -1391,9 +1364,9 @@ fn main() {
             tasks::answer_question,
             permissions,
             health,
-            memory_report,
-            remember,
-            forget,
+            memory::memory_report,
+            memory::remember,
+            memory::forget,
             request_permission,
             allow_file_store,
             wipe_all_data,
