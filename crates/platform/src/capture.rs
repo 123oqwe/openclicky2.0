@@ -84,7 +84,7 @@ impl ScreenSource for XcapScreen {
             let (w, h) = (image.width(), image.height());
             let dynimg = image::DynamicImage::ImageRgba8(image);
             let scaled = downscale(&dynimg, 1280);
-            let png = encode_jpeg(&scaled)?;
+            let jpeg = encode_jpeg(&scaled)?;
 
             let origin_x = m.x().unwrap_or(0) as f64;
             let origin_y = m.y().unwrap_or(0) as f64;
@@ -106,7 +106,7 @@ impl ScreenSource for XcapScreen {
                 },
                 width_px: w,
                 height_px: h,
-                png,
+                png: jpeg,
             });
         }
         if shots.is_empty() {

@@ -61,7 +61,7 @@ impl FakeScreen {
     }
 }
 
-const PNG: &[u8] = &[0x89, b'P', b'N', b'G'];
+pub const PNG: &[u8] = &[0x89, b'P', b'N', b'G'];
 
 impl ScreenSource for FakeScreen {
     fn displays(&self) -> Result<Vec<DisplayInfo>> {
@@ -92,6 +92,7 @@ impl ScreenSource for FakeScreen {
 
 #[derive(Default)]
 pub struct FakeAudio {
+    pub starts: Mutex<u32>,
     recording: Mutex<bool>,
     pcm: Mutex<Vec<i16>>,
     /// What the fixture was asked to produce, so `truncated` can reflect the ceiling.
@@ -102,6 +103,7 @@ impl FakeAudio {
     pub fn new(ms: usize) -> Arc<Self> {
         let samples = 16_000 / 1000 * ms;
         Arc::new(Self {
+            starts: Mutex::new(0),
             recording: Mutex::new(false),
             pcm: Mutex::new(vec![120i16; samples]),
             ms,
@@ -111,6 +113,7 @@ impl FakeAudio {
 
 impl AudioSource for FakeAudio {
     fn start(&self) -> Result<()> {
+        *self.starts.lock().unwrap() += 1;
         *self.recording.lock().unwrap() = true;
         Ok(())
     }

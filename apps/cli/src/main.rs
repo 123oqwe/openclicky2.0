@@ -1361,7 +1361,7 @@ mod tests {
     #[test]
     fn a_typed_command_never_builds_the_transcriber() {
         let cli = Cli::try_parse_from(["openclicky", "ask", "--text", "which button?"]).unwrap();
-        let result = command_transcriber(&cli.command, || Err(anyhow!("stt_base_url required")));
+        let result = command_transcriber(&cli.command, || panic!("unexpected transcription setup"));
         assert!(
             result.is_ok(),
             "a chat-only configuration must be enough to ask"
@@ -1370,13 +1370,21 @@ mod tests {
 
     #[test]
     fn voice_and_dictation_still_report_a_missing_transcription_endpoint() {
+        let root = std::env::temp_dir().join(format!("openclicky-stt-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut app = load(Some(root.clone())).unwrap();
+        app.config.provider.kind = openclicky_core::config::ProviderKind::Anthropic;
+        app.config.provider.stt_base_url.clear();
         for name in ["voice", "dictate"] {
             let cli = Cli::try_parse_from(["openclicky", name]).unwrap();
-            let err = command_transcriber(&cli.command, || Err(anyhow!("stt_base_url required")))
+            let err = app
+                .deps(&cli.command)
                 .err()
                 .expect("audio commands must check speech support before recording");
-            assert!(err.to_string().contains("stt_base_url"));
+            assert!(err.to_string().contains("stt_base_url"), "{name}: {err}");
         }
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
