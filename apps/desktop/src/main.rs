@@ -33,6 +33,7 @@ use openclicky_platform::permissions as platform_permissions;
 use openclicky_platform::singleton::Singleton;
 use openclicky_platform::speech::SystemSpeech;
 mod memory;
+mod permissions;
 mod routines;
 mod tasks;
 mod view;
@@ -765,7 +766,7 @@ async fn dictate(
     Ok(serde_json::json!({ "text": text }))
 }
 
-fn permission_snapshot() -> serde_json::Value {
+pub(crate) fn permission_snapshot() -> serde_json::Value {
     let probe = platform_permissions::probe();
     serde_json::json!({
         "screen_recording": probe.screen_recording,
@@ -829,28 +830,6 @@ async fn health(state: TauriState<'_, AppState>) -> Result<serde_json::Value, St
         listing,
     });
     Ok(health_view(&report))
-}
-
-#[tauri::command]
-fn permissions() -> serde_json::Value {
-    permission_snapshot()
-}
-
-/// Asking can block for a few hundred milliseconds while an input stream opens,
-/// and a synchronous command runs on the window thread, so this one is async.
-/// What it returns is an outcome, not a state: a system prompt is answered
-/// later, and a probe taken while it is still on screen reports the old answer.
-#[tauri::command]
-async fn request_permission(kind: String) -> Result<serde_json::Value, String> {
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        platform_permissions::request(&kind, &CpalAudio::new())
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "outcome": outcome.as_str(),
-        "permissions": permission_snapshot(),
-    }))
 }
 
 #[tauri::command]
@@ -1362,12 +1341,12 @@ fn main() {
             routines::set_routine_enabled,
             routines::delete_routine,
             tasks::answer_question,
-            permissions,
+            permissions::permissions,
             health,
             memory::memory_report,
             memory::remember,
             memory::forget,
-            request_permission,
+            permissions::request_permission,
             allow_file_store,
             wipe_all_data,
             tasks::create_task,
