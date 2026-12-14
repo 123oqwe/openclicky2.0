@@ -778,14 +778,12 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
                 "           the encrypted file{mode} — the file key comes from a salt stored beside it"
             );
             println!("           this keeps the key off the command line, not off the disk");
-            // A file that is there but unreadable is not "no key saved". Saying so is
-            // the difference between a user re-entering a key and a user wondering
-            // where it went.
-            if let Some(why) = app.secrets.file_problem() {
-                println!("           this file reads as empty: {why}");
-                println!("           move it aside and save the key again to start clean");
-            }
         }
+    }
+    // A lookup can fail before the file arm is enabled. Other entries may still work.
+    if let Some(why) = app.secrets.file_problem() {
+        println!("           credential file problem ({why})");
+        println!("           back up the file before repairing it, then restart the app");
     }
     let perms = permissions::probe();
     println!(
@@ -975,34 +973,34 @@ fn model_candidate(
         return Err(anyhow!("the model was not saved"));
     }
 
-    let provider = current_provider();
+    let provider = match current_provider() {
+        Ok(provider) => provider,
+        Err(e) if matches!(e.downcast_ref(), Some(openclicky_core::Error::NoApiKey)) => {
+            return Ok(config);
+        }
+        Err(e) => {
+            return Err(e.context("Check the key store before changing the model or address."))
+        }
+    };
     if config.provider.base_url.trim_end_matches('/')
         != current.provider.base_url.trim_end_matches('/')
     {
-        return match provider {
-            Ok(_) => Err(anyhow!(
-                "The current provider has a saved key. Set the new address and key together in Settings."
-            )),
-            Err(e) if matches!(e.downcast_ref(), Some(openclicky_core::Error::NoApiKey)) => {
-                Ok(config)
-            }
-            Err(e) => Err(e.context("Could not check for a saved key. Fix the key store before changing the address.")),
-        };
+        return Err(anyhow!(
+            "The current provider has a saved key. Set the new address and key together in Settings."
+        ));
     }
 
     // Catch typos when the current provider answers. Offline changes still work.
-    if let Ok(p) = provider {
-        if let Ok(models) = p.list_models() {
-            if !models.iter().any(|m| same_model(m, name)) {
-                eprintln!("refused: {name} is not in the provider's list");
-                for m in models.iter().take(8) {
-                    eprintln!("  {m}");
-                }
-                if models.len() > 8 {
-                    eprintln!("  … {} more", models.len() - 8);
-                }
-                return Err(anyhow!("the model was not saved"));
+    if let Ok(models) = provider.list_models() {
+        if !models.iter().any(|m| same_model(m, name)) {
+            eprintln!("refused: {name} is not in the provider's list");
+            for m in models.iter().take(8) {
+                eprintln!("  {m}");
             }
+            if models.len() > 8 {
+                eprintln!("  … {} more", models.len() - 8);
+            }
+            return Err(anyhow!("the model was not saved"));
         }
     }
     Ok(config)
@@ -1381,14 +1379,13 @@ mod tests {
 
     #[test]
     fn an_unreadable_store_cannot_confirm_a_fresh_setup() {
-        let result = model_candidate(
-            &Config::default(),
-            "custom",
-            Some("https://new.example/v1".into()),
-            || Err(openclicky_core::Error::Store("unavailable".into()).into()),
-        );
-        let error = result.unwrap_err();
-        assert!(format!("{error:#}").contains("unavailable"));
+        for address in [None, Some("https://new.example/v1".into())] {
+            let result = model_candidate(&Config::default(), "custom", address, || {
+                Err(openclicky_core::Error::Store("unavailable".into()).into())
+            });
+            let error = result.unwrap_err();
+            assert!(format!("{error:#}").contains("unavailable"));
+        }
     }
 
     #[test]

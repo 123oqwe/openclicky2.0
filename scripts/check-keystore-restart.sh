@@ -112,6 +112,12 @@ case "$store" in
     ;;
 esac
 
+if [ "$status" -ne 0 ]; then
+    echo "keystore: the key did not survive a restart"
+    exit 1
+fi
+echo "keystore: the key survived a restart"
+
 # Linux has no system keychain. A lookup failure in this separate profile
 # must reach both commands, and must not be mistaken for an offline model list.
 if [ "$(uname -s)" = Linux ]; then
@@ -130,11 +136,7 @@ if [ "$(uname -s)" = Linux ]; then
         echo "keystore: model use or doctor lost the file diagnostic"
         status=1
     fi
+    [ "$status" -eq 0 ] || exit 1
+    echo "keystore: an unreadable store left the model unchanged and both commands reported why"
 fi
-
-if [ "$status" -ne 0 ]; then
-    echo "keystore: the key did not survive a restart"
-    exit 1
-fi
-echo "keystore: the key survived a restart"
 exit 0

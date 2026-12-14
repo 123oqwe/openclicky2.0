@@ -230,7 +230,7 @@ impl PlatformSecrets {
         // Write even when nothing is pending: the file's existence is what
         // remembers the opt-in, so opting in before typing a key must still
         // leave a marker behind.
-        let mut items = self.read_store();
+        let mut items = self.read_for_update()?;
         for (key, value) in &pending {
             items.retain(|(k, _)| k != key);
             items.push((key.clone(), value.clone()));
@@ -328,6 +328,18 @@ impl PlatformSecrets {
             .collect()
     }
 
+    // Reads can salvage individual entries. Rewriting that partial list would
+    // permanently discard everything the reader could not decode.
+    fn read_for_update(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let items = self.read_store();
+        if let Some(why) = self.file_problem() {
+            return Err(Error::Store(format!(
+                "Cannot update the encrypted file ({why}). Back it up before repair and restart the app."
+            )));
+        }
+        Ok(items)
+    }
+
     fn write_store(&self, items: &[(String, Vec<u8>)]) -> Result<()> {
         let json: Vec<(String, String)> = items
             .iter()
@@ -361,7 +373,7 @@ impl PlatformSecrets {
     }
 
     fn file_set(&self, key: &str, value: &str) -> Result<()> {
-        let mut items = self.read_store();
+        let mut items = self.read_for_update()?;
         items.retain(|(k, _)| k != key);
         items.push((key.to_string(), value.as_bytes().to_vec()));
         self.write_store(&items)
@@ -376,8 +388,12 @@ impl PlatformSecrets {
     }
 
     fn file_delete(&self, key: &str) -> Result<()> {
-        let mut items = self.read_store();
+        let mut items = self.read_for_update()?;
+        let before = items.len();
         items.retain(|(k, _)| k != key);
+        if items.len() == before {
+            return Ok(());
+        }
         self.write_store(&items)
     }
 }
