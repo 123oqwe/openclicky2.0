@@ -14,7 +14,7 @@ use std::sync::Arc;
 use support::*;
 
 struct Ctx {
-    runner: TaskRunner,
+    runner: Arc<TaskRunner>,
     /// The buffer the prompt reads, so a case can assert what a saved line became.
     memory: Arc<openclicky_core::memory::Memory>,
     _dir: tempfile::TempDir,
@@ -105,7 +105,7 @@ fn script_configured(
     };
     configure(&mut deps);
     Ctx {
-        runner: TaskRunner::new(Arc::new(deps)),
+        runner: Arc::new(TaskRunner::new(Arc::new(deps))),
         screen,
         gate,
         memory: memory.clone(),
@@ -683,36 +683,63 @@ fn a_handoff_between_tools_stops_the_rest_of_the_turn() {
     assert!(!c.runner.tool_ctx(&task).workspace.join("late.txt").exists());
 }
 
-fn stop_during_run(before_stop: impl Fn(&TaskRunner, &str) + Send + Sync + 'static) {
+fn on_task_change(
+    responses: Vec<ChatResponse>,
+    react: impl Fn(&TaskRunner, &str, TaskState) + Send + Sync + 'static,
+) -> Ctx {
     use std::sync::{OnceLock, Weak};
     let active = Arc::new(OnceLock::<Weak<TaskRunner>>::new());
     let c = script_configured(
         Arc::new(Store::open_memory().unwrap()),
         tempfile::tempdir().unwrap(),
-        vec![],
+        responses,
         |deps| {
             let active = active.clone();
             deps.events = Some(Arc::new(move |event| {
-                if let openclicky_core::AppEvent::TaskUpdated {
-                    state: TaskState::Running,
-                    id,
-                    ..
-                } = event
-                {
+                if let openclicky_core::AppEvent::TaskUpdated { state, id, .. } = event {
                     let runner = active.get().unwrap().upgrade().unwrap();
-                    let command = runner.tool_ctx(&runner.get(&id).unwrap()).cancel;
-                    before_stop(&runner, &id);
-                    runner.cancel(&id).unwrap();
-                    assert!(command.is_cancelled(), "the command missed the stop");
+                    react(&runner, &id, state);
                 }
             }));
         },
     );
-    let runner = Arc::new(c.runner);
-    assert!(active.set(Arc::downgrade(&runner)).is_ok());
-    let task = runner.create("stop the live command").unwrap();
+    assert!(active.set(Arc::downgrade(&c.runner)).is_ok());
+    c
+}
+
+#[test]
+fn an_immediate_answer_can_continue_the_waiting_run_once() {
+    let c = on_task_change(
+        vec![
+            tool_call("ask_user", json!({"question":"which file?"})),
+            ScriptedChat::text("answer received"),
+        ],
+        |runner, id, state| {
+            if state == TaskState::WaitingUser {
+                runner.answer_question(id, "one.txt").unwrap();
+                runner.run(id, &Default::default()).unwrap();
+            }
+        },
+    );
+    let task = c.runner.create("ask once").unwrap();
+    let done = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    assert_eq!(done.result.as_deref(), Some("answer received"));
+    assert_eq!(c.chat.requests.lock().unwrap().len(), 2);
+}
+
+fn stop_during_run(before_stop: impl Fn(&TaskRunner, &str) + Send + Sync + 'static) {
+    let c = on_task_change(vec![], move |runner, id, state| {
+        if state == TaskState::Running {
+            let command = runner.tool_ctx(&runner.get(id).unwrap()).cancel;
+            before_stop(runner, id);
+            runner.cancel(id).unwrap();
+            assert!(command.is_cancelled(), "the command missed the stop");
+        }
+    });
+    let task = c.runner.create("stop the live command").unwrap();
     let token = Arc::new(openclicky_core::agent::CancelToken::default());
-    let result = runner.run(&task.id, &token).unwrap();
+    let result = c.runner.run(&task.id, &token).unwrap();
     assert_eq!(result.state, TaskState::Canceled);
     assert!(token.is_cancelled());
     assert!(c.chat.last_request().is_none());
