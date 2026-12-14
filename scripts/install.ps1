@@ -7,7 +7,7 @@
 # openclicky.exe, which is what the README and CHANGELOG assume.
 #
 # Override the destination with PREFIX, pin a version with VERSION, and skip the
-# launch at the end with NO_LAUNCH=1.
+# launch at the end with $env:NO_LAUNCH = '1'.
 $ErrorActionPreference = 'Stop'
 
 $Repo = '123oqwe/openclicky2.0'
@@ -126,9 +126,9 @@ if ($userPath -notlike "*$Prefix*") {
 Write-Host ""
 Write-Host "next:"
 if ($installedShell) {
+    Write-Host "  & `"$target`" app     # open the window"
     Write-Host "  In the window, check the provider address before pasting your key."
     Write-Host "  Choose a chat model that accepts images, then save."
-    Write-Host "  & `"$target`" app     # reopen the window"
 } else {
     Write-Host "  CLI only. Set the provider address and model before entering any key."
 }

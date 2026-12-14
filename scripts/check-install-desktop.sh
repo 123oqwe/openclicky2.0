@@ -79,7 +79,11 @@ EOF
     echo 'VIOLATION: a failed upgrade must preserve the previous app without launching it'
     exit 1
   fi
-  echo 'ok: the old app survives a failed replacement'
+  NO_LAUNCH=1 sh -s <scripts/install.sh >"$root/replaced"
+  test ! -e "$expected/previous-build"
+  test -x "$expected/Contents/MacOS/openclicky-desktop"
+  test ! -f "$MARKER"
+  echo 'ok: failed replacement restores the old app and a retry installs the new one'
 else
   printf '#!/bin/sh\necho "libfixture.so => not found"\n' >"$root/shims/ldd"
   chmod +x "$root/shims/ldd"

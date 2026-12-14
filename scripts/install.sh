@@ -206,18 +206,30 @@ install_desktop() {
 
     if [ "$os" = "macos" ]; then
         mkdir -p "$apps_dir"
-        # ditto, not unzip: unzip can drop resource forks and symlink layout, and
-        # a partially restored bundle is worse than no bundle.
-        if ! ditto -x -k "$tmp/${name}" "$tmp/unpacked"; then
-            say "  could not expand ${name}; the CLI still works"
+        # Stage beside the target so both moves stay on the same filesystem.
+        local stage
+        stage="$(mktemp -d "$apps_dir/.openclicky.XXXXXXXX")"
+        if ! ditto -x -k "$tmp/${name}" "$stage/new" ||
+            [ ! -x "$stage/new/OpenClicky.app/Contents/MacOS/openclicky-desktop" ]; then
+            rm -rf "$stage"
+            say "  could not unpack a working app from ${name}; the CLI still works"
             return 0
         fi
-        if [ ! -x "$tmp/unpacked/OpenClicky.app/Contents/MacOS/openclicky-desktop" ]; then
-            say "  ${name} did not contain OpenClicky.app; the CLI still works"
-            return 0
+        if [ -e "$mac_app" ] || [ -L "$mac_app" ]; then
+            if ! mv "$mac_app" "$stage/previous"; then
+                rm -rf "$stage"
+                die "could not move the existing app aside. The CLI still works."
+            fi
         fi
-        rm -rf "$mac_app"
-        mv "$tmp/unpacked/OpenClicky.app" "$mac_app"
+        if ! mv "$stage/new/OpenClicky.app" "$mac_app"; then
+            if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then
+                mv "$stage/previous" "$mac_app" ||
+                    die "restore the previous app from $stage/previous to $mac_app"
+            fi
+            rm -rf "$stage"
+            die "could not install the new app. The CLI still works."
+        fi
+        rm -rf "$stage"
         # The bundle is ad-hoc signed, and anything downloaded carries the quarantine
         # flag: the first launch then says "damaged and can't be opened" and the only
         # way past it is a System Settings trip the user has to discover. Clearing the
@@ -317,16 +329,18 @@ esac
 
 say ""
 say "next:"
-if [ "$desktop_installed" = 1 ]; then
+if [ "$desktop_installed" != 1 ]; then
+    say "  CLI only. Set the provider address and model before entering any key."
+elif [ "$desktop_launchable" != 1 ]; then
+    say "  Run doctor to identify missing libraries. Install them before opening the window."
+else
+    if [ "$os" = "macos" ]; then
+        say "  open \"$mac_app\"     # open the window"
+    else
+        say "  \"$PREFIX/openclicky\" app     # open the window"
+    fi
     say "  In the window, check the provider address before pasting your key."
     say "  Choose a chat model that accepts images, then save."
-    if [ "$os" = "macos" ]; then
-        say "  open \"$mac_app\"     # reopen the window"
-    else
-        say "  \"$PREFIX/openclicky\" app     # reopen the window"
-    fi
-else
-    say "  CLI only. Set the provider address and model before entering any key."
 fi
 say "  \"$PREFIX/openclicky\" doctor  # check configuration and permissions"
 

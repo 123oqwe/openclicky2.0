@@ -23,8 +23,7 @@ irm https://raw.githubusercontent.com/123oqwe/openclicky2.0/main/scripts/install
 The installer reads the latest GitHub release, even when the script comes from
 `main`. Set `VERSION` to a release tag to pin both downloads. The CLI goes in
 `~/.local/bin` by default. Use the full path printed by the installer if
-`openclicky` is not on your PATH. `PREFIX` changes the CLI destination and
-`NO_LAUNCH=1` skips opening the window.
+`openclicky` is not on your PATH. `PREFIX` changes the CLI destination.
 
 The v2.2.0 downloads target Apple Silicon, x64 Windows and x86_64 Linux.
 The installer checks SHA-256 against the release manifest. The manifest is
@@ -53,8 +52,11 @@ needs the CLI libraries and, separately, WebKitGTK for the window.
 ### Fresh setup for a custom endpoint
 
 Use this sequence only with no existing key or configuration. Quit the app
-from its tray menu first. Closing the window only hides it. To skip launch
-on the initial install, end the Unix command with `| NO_LAUNCH=1 sh`.
+from its tray menu first. Closing the window only hides it. To skip the
+initial launch on macOS or Linux, end the install command with
+`| NO_LAUNCH=1 sh`. In Windows PowerShell, set `$env:NO_LAUNCH = '1'`
+before the install command and run `Remove-Item Env:NO_LAUNCH` afterwards.
+
 Replace both placeholders with the model ID and the trusted API base URL,
 including its version path. Use HTTPS for remote providers.
 
@@ -64,8 +66,11 @@ openclicky doctor
 ```
 
 Check the saved address in the config file printed by `doctor`. Reopen with
-`openclicky app` and enter the key in the masked field. Stop if the address
-changes. For CLI-only setup, `openclicky set-key` reads standard input until
+`openclicky app`. On macOS with a custom `APPS_DIR`, use the `open` command
+printed by the installer instead. Confirm the address in the window before
+entering the key in the masked field. Stop if the address changes.
+
+For CLI-only setup, `openclicky set-key` reads standard input until
 EOF. Use `--remember-file` only if you accept file storage. Terminal input can
 echo. Keep keys out of shell commands and logs. Relaunch the app after CLI
 changes.
