@@ -684,6 +684,42 @@ fn a_handoff_between_tools_stops_the_rest_of_the_turn() {
 }
 
 #[test]
+fn cancel_after_resume_still_stops_the_command_in_flight() {
+    use std::sync::{OnceLock, Weak};
+    let active = Arc::new(OnceLock::<Weak<TaskRunner>>::new());
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![],
+        |deps| {
+            let active = active.clone();
+            deps.events = Some(Arc::new(move |event| {
+                if let openclicky_core::AppEvent::TaskUpdated {
+                    state: TaskState::Running,
+                    id,
+                    ..
+                } = event
+                {
+                    let runner = active.get().unwrap().upgrade().unwrap();
+                    let command = runner.tool_ctx(&runner.get(&id).unwrap()).cancel;
+                    runner.resume(&id).unwrap();
+                    runner.cancel(&id).unwrap();
+                    assert!(command.is_cancelled(), "the command missed the stop");
+                }
+            }));
+        },
+    );
+    let runner = Arc::new(c.runner);
+    assert!(active.set(Arc::downgrade(&runner)).is_ok());
+    let task = runner.create("stop the live command").unwrap();
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    let result = runner.run(&task.id, &token).unwrap();
+    assert_eq!(result.state, TaskState::Canceled);
+    assert!(token.is_cancelled());
+    assert!(c.chat.last_request().is_none());
+}
+
+#[test]
 fn a_late_cancel_cannot_replace_a_finished_answer_at_the_same_epoch() {
     use openclicky_core::ports::Clock;
     use openclicky_core::store::TaskRow;
