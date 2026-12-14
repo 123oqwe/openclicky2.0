@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use openclicky_core::agent::runner::{AgentDeps, CancelToken};
+use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput};
 use openclicky_core::agent::{Checkpoint, TaskRunner};
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
@@ -17,7 +17,6 @@ use openclicky_core::memory::Memory;
 use openclicky_core::ports::*;
 use openclicky_core::privacy::CaptureReason;
 use openclicky_core::providers;
-use openclicky_core::router;
 use openclicky_core::store::{Store, TaskRow};
 use openclicky_core::tools::{Registry, Risk};
 use openclicky_core::usage::UsageMeter;
@@ -250,7 +249,7 @@ fn ui_strings() -> std::collections::BTreeMap<&'static str, &'static str> {
         .collect()
 }
 
-pub(crate) fn spawn_run(state: &AppState, id: String) {
+pub(crate) fn spawn_run(state: &AppState, id: String, input: TaskInput) {
     let token = Arc::new(CancelToken::new());
     state
         .cancels
@@ -260,8 +259,14 @@ pub(crate) fn spawn_run(state: &AppState, id: String) {
     let runner = state.runner.clone();
     let cancels = state.cancels.clone();
     std::thread::spawn(move || {
-        let _ = runner.run(&id, &token);
-        cancels.lock().unwrap().remove(&id);
+        let _ = runner.run_with_input(&id, &token, input);
+        let mut active = cancels.lock().unwrap();
+        if active
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, &token))
+        {
+            active.remove(&id);
+        }
     });
 }
 
@@ -1078,10 +1083,10 @@ fn install_talk_shortcut(
                         // 「说一句就办」: an imperative becomes a task and the
                         // answer bubble stays empty, because a sentence like
                         // that has no answer to show.
-                        Ok(o) if router::looks_like_task(&o.transcript) => {
+                        Ok(o) if matches!(o.task_input, TaskInput::Spoken(_)) => {
                             let state = handle.state::<AppState>();
                             match state.runner.create(&o.transcript) {
-                                Ok(task) => spawn_run(&state, task.id.clone()),
+                                Ok(task) => spawn_run(&state, task.id, o.task_input),
                                 Err(e) => {
                                     let _ = handle.emit("error", e.user_message());
                                 }
@@ -1494,7 +1499,7 @@ fn main() {
                             // same run; the outcome is counted when the task reaches a
                             // terminal state, because `create` only queues.
                             let _ = openclicky_core::routines::mark_ran(&state.store, &routine, now);
-                            spawn_run(&state, task.id.clone());
+                            spawn_run(&state, task.id.clone(), TaskInput::NoScreen);
                             watch_routine_run(state.store.clone(), task.id, routine);
                         }
                         Err(e) if e.code() == "E_QUEUE" => {

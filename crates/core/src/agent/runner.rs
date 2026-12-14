@@ -18,6 +18,25 @@ use crate::tools::policy::{Approval, Approvals, Policy, Risk};
 use crate::tools::{Registry, ToolCtx, ToolOutcome};
 use crate::usage::{MeterInput, UsageKind, UsageMeter, UsageOutcome};
 
+/// Screen context belongs to one invocation and is never part of a checkpoint.
+#[derive(Clone)]
+pub enum TaskInput {
+    NoScreen,
+    Manual,
+    Spoken(Vec<crate::ports::ImageInput>),
+}
+
+// AskOutcome is debuggable. Keep the pixels out of its debug representation.
+impl std::fmt::Debug for TaskInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoScreen => "NoScreen",
+            Self::Manual => "Manual",
+            Self::Spoken(_) => "Spoken",
+        })
+    }
+}
+
 pub struct AgentDeps {
     pub store: Arc<Store>,
     pub chat: Arc<dyn ChatProvider>,
@@ -290,7 +309,7 @@ impl TaskRunner {
     /// any more. The check happens here, before the work, rather than at the point where a
     /// failure is recorded, which is what left a stale error able to fail a live attempt.
     pub fn step_if_owned(&self, task_id: &str, expected_epoch: Option<i64>) -> Result<StepOutcome> {
-        let mut task = self.get(task_id)?;
+        let task = self.get(task_id)?;
         if let Some(epoch) = expected_epoch {
             if task.epoch != epoch {
                 return Ok(StepOutcome {
@@ -301,6 +320,10 @@ impl TaskRunner {
             }
         }
 
+        self.step_current(task, &mut TaskInput::NoScreen)
+    }
+
+    fn step_current(&self, mut task: Task, input: &mut TaskInput) -> Result<StepOutcome> {
         if task.state == TaskState::Queued {
             self.persist(&mut task, TaskState::Running, None, None)?;
             // The task-level charge happens once, at start (SDD §4.8).
@@ -368,7 +391,7 @@ impl TaskRunner {
             });
         }
 
-        let request = self.build_request(&task)?;
+        let request = self.build_request(&task, input)?;
         let response = self.deps.chat.complete(&request)?;
 
         // Charge one agent turn; long-running continuation is waived.
@@ -943,15 +966,15 @@ impl TaskRunner {
         };
         guard.close();
         shots
-            .iter()
+            .into_iter()
             .map(|s| crate::ports::ImageInput {
                 screen_index: s.display.index,
-                jpeg: s.png.clone(),
+                jpeg: s.png,
             })
             .collect()
     }
 
-    fn build_request(&self, task: &Task) -> Result<ChatRequest> {
+    fn build_request(&self, task: &Task, input: &mut TaskInput) -> Result<ChatRequest> {
         let system = self.agent_system();
         let facts = crate::agent::facts_block(&task.checkpoint);
         let pending = task
@@ -978,7 +1001,11 @@ impl TaskRunner {
                 role: Role::User,
                 content: user,
             }],
-            images: self.first_look(task),
+            images: match input {
+                TaskInput::NoScreen => Vec::new(),
+                TaskInput::Manual => self.first_look(task),
+                TaskInput::Spoken(images) => std::mem::take(images),
+            },
             tools: self.deps.tools.specs(),
             max_tokens: 1500,
             temperature: 0.2,
@@ -1199,12 +1226,23 @@ impl TaskRunner {
         park_queued_older_than(self, now, Some(now - QUEUE_TIMEOUT))
     }
 
-    /// Run until terminal, cancelled, or waiting for the user.
+    /// Scheduled work and continuations have no new user gesture.
     pub fn run(&self, task_id: &str, cancel: &Arc<CancelToken>) -> Result<Task> {
-        // Captured once, before the first step. Re-reading it each iteration let a stale
-        // runner adopt an epoch that `resume` had just bumped, and carry on running an
-        // attempt that was no longer its own.
-        let owned = self.get(task_id)?.epoch;
+        self.run_with_input(task_id, cancel, TaskInput::NoScreen)
+    }
+
+    /// Only a task just handed to this runner can carry a screen into its first turn.
+    pub fn run_with_input(
+        &self,
+        task_id: &str,
+        cancel: &Arc<CancelToken>,
+        mut input: TaskInput,
+    ) -> Result<Task> {
+        let mut task = self.get(task_id)?;
+        let owned = task.epoch;
+        if task.state != TaskState::Queued || owned != 1 || task.owner != self.instance {
+            input = TaskInput::NoScreen;
+        }
         // Registered so the tools this run drives can be stopped by `cancel`. A new run
         // replaces the entry, which is what makes a stale flag harmless: a cancelled
         // attempt cannot poison the next one.
@@ -1212,17 +1250,19 @@ impl TaskRunner {
             .lock()
             .unwrap()
             .insert(task_id.to_string(), cancel.clone());
-        let shared = cancel.clone();
         loop {
-            if shared.is_cancelled() {
-                self.cancel(task_id)?;
+            if cancel.is_cancelled() {
+                // Do not look up a newer runner's token or adopt its epoch.
+                if !task.state.is_terminal() {
+                    self.persist(&mut task, TaskState::Canceled, Some("已取消".into()), None)?;
+                }
                 return self.get(task_id);
             }
             // A step that returns an error used to leave the task in whatever state it
             // was in, so the window kept showing it as running with no reason and no end.
             // The failure is recorded here, where the state lives, not left to a caller
             // that only sees a `Result` it has nowhere to put.
-            let outcome = match self.step_if_owned(task_id, Some(owned)) {
+            let outcome = match self.step_current(task, &mut input) {
                 Ok(outcome) => outcome,
                 Err(e) => {
                     let mut task = self.get(task_id)?;
@@ -1243,13 +1283,14 @@ impl TaskRunner {
                     return self.get(task_id);
                 }
             };
-            if outcome.state.is_terminal()
-                || matches!(
-                    outcome.state,
-                    TaskState::WaitingUser | TaskState::WaitingApproval
-                )
+            // A pause waits for an explicit restart. Also stop if a new run claimed
+            // the row, even if it happens to be Running too.
+            task = self.get(task_id)?;
+            if outcome.state != TaskState::Running
+                || task.state != TaskState::Running
+                || task.epoch != owned
             {
-                return self.get(task_id);
+                return Ok(task);
             }
         }
     }

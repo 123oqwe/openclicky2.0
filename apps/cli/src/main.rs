@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context};
 use clap::{Parser, Subcommand};
 
-use openclicky_core::agent::runner::{AgentDeps, CancelToken};
+use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput};
 use openclicky_core::agent::TaskRunner;
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
@@ -1060,7 +1060,7 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     let cancel = std::sync::Arc::new(CancelToken::new());
-    let done = runner.run(&t.id, &cancel)?;
+    let done = runner.run_with_input(&t.id, &cancel, TaskInput::Manual)?;
     println!("state: {:?}", done.state);
     if let Some(r) = done.result {
         println!("result: {r}");

@@ -3,7 +3,7 @@
 
 mod support;
 
-use openclicky_core::agent::runner::AgentDeps;
+use openclicky_core::agent::runner::{AgentDeps, TaskInput};
 use openclicky_core::agent::{TaskRunner, TaskState};
 use openclicky_core::ports::{ChatResponse, FinishReason, Spend, ToolCall};
 use openclicky_core::store::Store;
@@ -678,7 +678,10 @@ fn an_exhausted_budget_returns_after_one_pause() {
         },
     );
     let task = c.runner.create("wait for budget").unwrap();
-    let done = c.runner.run(&task.id, &token).unwrap();
+    let done = c
+        .runner
+        .run_with_input(&task.id, &token, TaskInput::Manual)
+        .unwrap();
     assert_eq!(pauses.load(Ordering::SeqCst), 1);
     assert_eq!(done.state, TaskState::Paused);
     assert_eq!(c.gate.opens(), 0);
@@ -695,8 +698,11 @@ fn a_task_looks_at_the_screen_once() {
         tool_call("finish", json!({"result":"done"})),
     ]);
     let task = c.runner.create("看看这个窗口").unwrap();
-    c.runner.step(&task.id).unwrap();
-    c.runner.step(&task.id).unwrap();
+    c.runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!(c.gate.opens(), 1);
+    assert_eq!(c.screen.capture_count(), 1);
     let sent = c.chat.requests.lock().unwrap();
     assert_eq!(sent.len(), 2, "two steps, two requests");
     assert!(
@@ -707,6 +713,53 @@ fn a_task_looks_at_the_screen_once() {
         sent[1].images.is_empty(),
         "the second step works from facts, not from a fresh picture"
     );
+}
+
+#[test]
+fn a_spoken_task_consumes_the_original_frame_once() {
+    let c = script(vec![
+        tool_call("fs_list", json!({"path":"."})),
+        ScriptedChat::text("done"),
+    ]);
+    let task = c.runner.create("from speech").unwrap();
+    let frame = vec![openclicky_core::ports::ImageInput {
+        screen_index: 7,
+        jpeg: vec![1, 2, 3],
+    }];
+    let input = TaskInput::Spoken(frame.clone());
+    assert!(!format!("{input:?}").contains("jpeg"));
+    c.runner
+        .run_with_input(&task.id, &Default::default(), input)
+        .unwrap();
+    let sent = c.chat.requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].images, frame);
+    assert!(sent[1].images.is_empty());
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (0, 0));
+}
+
+#[test]
+fn a_resume_cannot_recapture_a_failed_first_turn() {
+    let c = script(vec![]);
+    let task = c.runner.create("try once").unwrap();
+    let run = || {
+        c.runner
+            .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+            .unwrap()
+    };
+    assert_eq!(run().state, TaskState::Failed);
+    c.runner.resume(&task.id).unwrap();
+    c.chat
+        .responses
+        .lock()
+        .unwrap()
+        .push(ScriptedChat::text("ok"));
+    assert_eq!(run().state, TaskState::CompletedUnverified);
+    let sent = c.chat.requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(!sent[0].images.is_empty());
+    assert!(sent[1].images.is_empty());
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (1, 1));
 }
 
 #[test]
