@@ -138,6 +138,9 @@ pub(crate) struct AppState {
     /// longer parses has to be able to say so, and that failure has no config to
     /// derive it from.
     issues: Arc<RwLock<Vec<String>>>,
+    /// What the last `refresh_issues` contributed, so a later refresh can drop exactly
+    /// those lines and keep the notices the app raised itself.
+    config_issues: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(serde::Serialize)]
@@ -339,7 +342,8 @@ fn build_state(
     let config = loaded.unwrap_or_default();
     // Reported, not enforced: a config with a missing model still starts, and the
     // banner is how the user finds out why nothing works.
-    issues.extend(config_issues(&paths.config_file(), &config));
+    let from_config = config_issues(&paths.config_file(), &config);
+    issues.extend(from_config.iter().cloned());
     // A Wayland session cannot inject or draw a pointer, and the key press that does
     // nothing is otherwise indistinguishable from a bug in the app.
     let session = openclicky_platform::session::classify(
@@ -476,6 +480,7 @@ fn build_state(
         talk_shortcut: Arc::from(Mutex::new(None)),
         rebind: Arc::from(Mutex::new(Rebinder::default())),
         issues,
+        config_issues: Arc::from(Mutex::from(from_config)),
     })
 }
 
@@ -615,9 +620,27 @@ fn app_state(state: TauriState<'_, AppState>) -> serde_json::Value {
 #[tauri::command]
 fn reload_config(state: TauriState<'_, AppState>) {
     let mut next = state.config.read().unwrap().clone();
-    let issues = reload_from_disk(&state.paths.config_file(), &mut next);
+    // `reload_from_disk` is the parse failure's door; a file that parsed goes through
+    // `refresh_issues` so the notices the app raised itself are not erased by a reload.
+    let parse_issues = reload_from_disk(&state.paths.config_file(), &mut next);
     *state.config.write().unwrap() = next;
-    *state.issues.write().unwrap() = issues;
+    if parse_issues.is_empty() {
+        let config = state.config.read().unwrap();
+        let mut issues = state.issues.write().unwrap();
+        let mut previous = state.config_issues.lock().unwrap();
+        refresh_issues(
+            &mut issues,
+            &mut previous,
+            &state.paths.config_file(),
+            &config,
+        );
+    } else {
+        let mut issues = state.issues.write().unwrap();
+        let mut previous = state.config_issues.lock().unwrap();
+        issues.retain(|line| !previous.contains(line));
+        issues.extend(parse_issues.iter().cloned());
+        *previous = parse_issues;
+    }
     // The file is the source of truth for shortcuts whichever way it changed: an edit
     // picked up by a reload has to reach the keyboard just like a save does.
     reregister_dictation(&state, "");
@@ -674,6 +697,19 @@ fn save_provider(
     )
     .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))?;
     *state.config.write().unwrap() = cfg;
+    // The banner was computed from the config this save just replaced. `config.read()`
+    // first, the order `app_state` takes them in.
+    {
+        let config = state.config.read().unwrap();
+        let mut issues = state.issues.write().unwrap();
+        let mut previous = state.config_issues.lock().unwrap();
+        refresh_issues(
+            &mut issues,
+            &mut previous,
+            &state.paths.config_file(),
+            &config,
+        );
+    }
     reregister_dictation(&state, &model);
     reregister_talk(&state);
     Ok(())
@@ -1617,6 +1653,66 @@ fn main() {
             }
             let _ = (app, event);
         });
+}
+
+#[cfg(test)]
+#[cfg(test)]
+mod banner_refresh_tests {
+    use super::*;
+
+    /// A save replaces the config the banner was computed from, so the banner has to be
+    /// recomputed. It was not: `save_provider` wrote the config and left `state.issues`
+    /// alone, so the window kept saying "no model is chosen yet" for a model that was
+    /// chosen until it was reloaded.
+    #[test]
+    fn a_save_clears_the_banner_about_the_config_it_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        Config::default().save(&path).unwrap();
+        let mut issues = config_issues(&path, &config);
+        // What the last refresh contributed: the banner the window is showing right now.
+        let mut previous = issues.clone();
+        assert!(
+            issues.iter().any(|i| i.contains("provider.chat_model")),
+            "a saved config with no model is what the banner starts with: {issues:?}"
+        );
+
+        config.provider.chat_model = "gpt-5".into();
+        refresh_issues(&mut issues, &mut previous, &path, &config);
+        assert!(
+            issues.is_empty(),
+            "the banner still describes the old config: {issues:?}"
+        );
+    }
+
+    /// The banner is not only the config. A save used to replace the whole list, and the
+    /// Wayland notice, an `E_INJECT_*` line and an overlay-origin warning are not things a
+    /// provider save fixes: they vanished from the banner until whatever raised them ran
+    /// again, and the accessibility repair button went with the injection line.
+    #[test]
+    fn a_save_keeps_the_notices_the_config_did_not_raise() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        Config::default().save(&path).unwrap();
+
+        let mut previous = config_issues(&path, &config);
+        let mut issues = previous.clone();
+        let overlay = "叠加层：目标在另一块屏幕上，这块屏上没有画".to_string();
+        issues.push(overlay.clone());
+
+        config.provider.chat_model = "gpt-5".into();
+        refresh_issues(&mut issues, &mut previous, &path, &config);
+        assert!(
+            issues.iter().any(|i| i == &overlay),
+            "a notice the config did not raise has to survive the save: {issues:?}"
+        );
+        assert!(
+            !issues.iter().any(|i| i.contains("provider.chat_model")),
+            "the config line it replaced is gone: {issues:?}"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -34,6 +34,28 @@ pub(crate) fn config_issues(path: &Path, config: &Config) -> Vec<String> {
     }
 }
 
+/// Replace the config-derived part of the banner, and leave everything else.
+///
+/// The banner holds two kinds of line: what the config file is wrong about, and notices a
+/// running app raised (the Wayland input line, `E_INJECT_ACCESSIBILITY`, an overlay origin
+/// warning). A save fixes the first and says nothing about the second, so replacing the whole
+/// list made a provider save hide a standing notice until whatever raised it ran again — and
+/// the accessibility repair button went with the injection line.
+///
+/// `previous` is what the last call contributed, so the entries to drop are known exactly
+/// instead of guessed from their wording.
+pub(crate) fn refresh_issues(
+    issues: &mut Vec<String>,
+    previous: &mut Vec<String>,
+    path: &Path,
+    config: &Config,
+) {
+    issues.retain(|line| !previous.contains(line));
+    let next = config_issues(path, config);
+    issues.extend(next.iter().cloned());
+    *previous = next;
+}
+
 /// Read the config at start-up, and refuse to let a bad file kill the app.
 ///
 /// `build_state` used to do `Config::load(...)?`. One unparsable character returned
