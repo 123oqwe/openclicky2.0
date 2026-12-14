@@ -17,6 +17,18 @@ fail=0
 bad() { printf 'VIOLATION: %s\n' "$*"; fail=1; }
 
 case "$(uname -s)" in
+MINGW*|MSYS*|CYGWIN*)
+    exec pwsh -NoProfile -File scripts/check-windows-install.ps1
+    ;;
+Linux|Darwin)
+    bash scripts/check-install-desktop.sh || bad "desktop install smoke failed"
+    if [ "${RUNNER_OS:-}" = Linux ] && command -v pwsh >/dev/null; then
+        pwsh -NoProfile -File scripts/check-windows-install.ps1 || bad "Windows install smoke failed"
+    fi
+    ;;
+esac
+
+case "$(uname -s)" in
 Darwin) asset=openclicky-macos ;;
 Linux) asset=openclicky-linux ;;
 *)
