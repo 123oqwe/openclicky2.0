@@ -138,8 +138,8 @@ pub(crate) struct AppState {
     /// longer parses has to be able to say so, and that failure has no config to
     /// derive it from.
     issues: Arc<RwLock<Vec<String>>>,
-    /// What the last `refresh_issues` contributed, so a later refresh can drop exactly
-    /// those lines and keep the notices the app raised itself.
+    /// Parse and validation warnings from startup or the last refresh. The next
+    /// refresh replaces these lines and keeps notices the app raised itself.
     config_issues: Arc<Mutex<Vec<String>>>,
 }
 
@@ -333,17 +333,21 @@ impl PointerOverlay for WindowOverlay {
     }
 }
 
+fn startup_config_and_issues(path: &std::path::Path) -> (Config, Vec<String>, Vec<String>) {
+    let (loaded, mut from_config) = load_config_at_startup(path);
+    let config = loaded.unwrap_or_default();
+    // Reported, not enforced: a config with a missing model still starts, and the
+    // banner is how the user finds out why nothing works.
+    from_config.extend(config_issues(path, &config));
+    (config, from_config.clone(), from_config)
+}
+
 fn build_state(
     app: &tauri::AppHandle,
     paths: Paths,
 ) -> Result<AppState, Box<dyn std::error::Error>> {
     paths.ensure()?;
-    let (loaded, mut issues) = load_config_at_startup(&paths.config_file());
-    let config = loaded.unwrap_or_default();
-    // Reported, not enforced: a config with a missing model still starts, and the
-    // banner is how the user finds out why nothing works.
-    let from_config = config_issues(&paths.config_file(), &config);
-    issues.extend(from_config.iter().cloned());
+    let (config, mut issues, from_config) = startup_config_and_issues(&paths.config_file());
     // A Wayland session cannot inject or draw a pointer, and the key press that does
     // nothing is otherwise indistinguishable from a bug in the app.
     let session = openclicky_platform::session::classify(
@@ -1907,6 +1911,24 @@ mod config_issue_tests {
     }
 
     #[test]
+    fn repairing_the_config_clears_the_startup_warning_and_keeps_the_session_notice() {
+        use openclicky_platform::session::{notice, Session};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "provider = [oops\n").unwrap();
+        let (mut config, mut issues, mut previous) = startup_config_and_issues(&path);
+        assert!(issues.iter().any(|line| line.contains("配置读不了")));
+
+        let session = notice(Session::Wayland).unwrap();
+        issues.push(session.to_string());
+        usable().save(&path).unwrap();
+        assert!(reload_from_disk(&path, &mut config).is_empty());
+        refresh_issues(&mut issues, &mut previous, &path, &config);
+        assert_eq!(issues, [session]);
+    }
+
+    #[test]
     fn a_config_file_that_parses_is_used_and_reports_nothing_extra() {
         let path = scratch("config-good");
         let cfg = usable();
@@ -2375,21 +2397,20 @@ mod data_root_tests {
 mod memory_tests {
     use super::*;
 
-    /// What the settings card renders: two lists and whether the first one is over
-    /// its budget. The text is the same text the prompt gets, so a person can see
-    /// exactly what the model was told.
     #[test]
-    fn the_report_shows_the_text_the_prompt_gets() {
+    fn the_card_shows_the_stored_preferences_and_project_facts() {
         let dir = tempfile::tempdir().unwrap();
         let memory = openclicky_core::memory::Memory::load(&dir.path().join("memory")).unwrap();
         memory.add_preference("说话短一点").unwrap();
         memory.add_project_fact("播客第三期在剪").unwrap();
 
         let view = memory_view(&memory);
+        assert_eq!(view["preferences"], memory.profile_text().trim());
+        assert_eq!(view["projects"], memory.projects_text().trim());
         assert_eq!(
             view["preferences"].as_str().unwrap().trim(),
             "说话短一点",
-            "the card and the prompt must not be two different strings"
+            "the card must show the saved preference"
         );
         // Project facts carry the day they were learned, so the assertion is on the
         // fact rather than on the whole line.
@@ -2479,6 +2500,10 @@ mod dictate_tests {
     #[test]
     fn an_empty_transcript_says_so() {
         assert!(dictate_text("   ").is_err());
+    }
+
+    #[test]
+    fn a_nonempty_transcript_is_trimmed() {
         assert_eq!(
             dictate_text(" 把截图整理成清单 ").unwrap(),
             "把截图整理成清单"
