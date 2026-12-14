@@ -126,6 +126,8 @@ if ($userPath -notlike "*$Prefix*") {
 Write-Host ""
 Write-Host "next:"
 if ($installedShell) {
+    Write-Host "  For custom endpoints on v2.2.0, follow fresh setup before entering any key."
+    Write-Host "    https://github.com/${Repo}#fresh-setup-for-a-custom-endpoint"
     Write-Host "  & `"$target`" app     # open the window"
     Write-Host "  In the window, check the provider address before pasting your key."
     Write-Host "  Choose a chat model that accepts images, then save."

@@ -334,10 +334,13 @@ if [ "$desktop_installed" != 1 ]; then
 elif [ "$desktop_launchable" != 1 ]; then
     say "  Run doctor to identify missing libraries. Install them before opening the window."
 else
+    say "  For custom endpoints on v2.2.0, follow fresh setup before entering any key."
+    say "    https://github.com/${REPO}#fresh-setup-for-a-custom-endpoint"
     if [ "$os" = "macos" ]; then
         say "  open \"$mac_app\"     # open the window"
     else
         say "  \"$PREFIX/openclicky\" app     # open the window"
+        say "  If Save reports E_KEY_NOT_STORED, accept encrypted file storage to continue."
     fi
     say "  In the window, check the provider address before pasting your key."
     say "  Choose a chat model that accepts images, then save."
