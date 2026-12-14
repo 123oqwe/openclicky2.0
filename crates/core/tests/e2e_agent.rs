@@ -623,6 +623,68 @@ fn approval_lets_the_action_run_once() {
 }
 
 #[test]
+fn an_old_run_returns_when_approval_work_changes_hands() {
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    let old = token.clone();
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![tool_call("fs_delete", json!({"path":"temporary.txt"}))],
+        |deps| {
+            let store = deps.store.clone();
+            deps.events = Some(Arc::new(move |event| {
+                let openclicky_core::AppEvent::TaskUpdated {
+                    id,
+                    state: TaskState::Running,
+                    ..
+                } = event
+                else {
+                    return;
+                };
+                let mut row = store.task(&id).unwrap().unwrap();
+                if row.steps_done == 1 {
+                    // A successor owns the row by the time the old tool turn returns.
+                    row.epoch += 1;
+                    store.upsert_task(&row).unwrap();
+                    old.cancel();
+                }
+            }));
+        },
+    );
+    let task = c.runner.create("remove temporary file").unwrap();
+    std::fs::write(
+        c.runner.tool_ctx(&task).workspace.join("temporary.txt"),
+        "temporary",
+    )
+    .unwrap();
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    c.runner.approve(&task.id).unwrap();
+    let next = c.runner.run(&task.id, &token).unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert_eq!(c.chat.requests.lock().unwrap().len(), 1);
+    assert_eq!(c.gate.opens(), 0);
+}
+
+#[test]
+fn an_old_queue_entry_cannot_authorize_a_new_capture() {
+    let c = script(vec![ScriptedChat::text("ok")]);
+    let task = c.runner.create("not a fresh gesture").unwrap();
+    let resumed = c.runner.resume(&task.id).unwrap();
+    assert_eq!(resumed.state, TaskState::Queued);
+    c.runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (0, 0));
+    assert!(c.chat.last_request().unwrap().images.is_empty());
+}
+
+#[test]
 fn a_routine_runs_without_opening_the_screen_gate() {
     use openclicky_core::routines;
     let c = script(vec![ScriptedChat::text("ok")]);

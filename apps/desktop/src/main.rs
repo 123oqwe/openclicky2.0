@@ -49,7 +49,19 @@ struct ReloadableChat {
 impl ChatProvider for ReloadableChat {
     fn complete(&self, req: &ChatRequest) -> openclicky_core::Result<ChatResponse> {
         let cfg = self.config.read().unwrap().clone();
-        providers::build(&cfg, self.http.clone(), self.secrets.clone())?.complete(req)
+        // Non-streaming calls belong to the task runner. It may have started before
+        // onboarding. Resolve the endpoint and deep model from this same snapshot.
+        let model = cfg.effective_model(openclicky_core::router::Tier::Deep);
+        if model.trim().is_empty() {
+            return Err(openclicky_core::error::Error::NoModel);
+        }
+        let chat = providers::build(&cfg, self.http.clone(), self.secrets.clone())?;
+        if model == req.model {
+            return chat.complete(req);
+        }
+        let mut current = req.clone();
+        current.model = model;
+        chat.complete(&current)
     }
     fn complete_stream(
         &self,
