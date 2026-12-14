@@ -157,6 +157,26 @@ test('retry sends the same key and address and clears the key on success', async
   assert.equal($('key').value, '');
 });
 
+test('file storage needs a click before the app retries the save', async () => {
+  const { $, edit, calls } = await openWindow({
+    save_provider() {
+      if (!calls.some(([cmd]) => cmd === 'allow_file_store')) throw Error('E_KEY_NOT_STORED');
+    },
+  });
+  edit('key', 'fixture');
+  await $('fetch').onclick();
+  await $('save').onclick();
+  assert.equal(calls.some(([cmd]) => cmd === 'allow_file_store'), false);
+  assert.equal($('key').value, 'fixture');
+  await $('keyOffer').firstElementChild.onclick();
+  const actions = calls.filter(([cmd]) => cmd === 'allow_file_store' || cmd === 'save_provider');
+  assert.equal(actions.map(([cmd]) => cmd).join(','), 'save_provider,allow_file_store,save_provider');
+  assert.equal(actions[2][1].model, 'vision');
+  assert.equal(actions[2][1].key, 'fixture');
+  assert.equal(actions[2][1].baseUrl, 'https://saved.test/v1');
+  assert.equal($('key').value, '');
+});
+
 function descendants(node) {
   return [node, ...(node.children || []).flatMap(descendants)];
 }
