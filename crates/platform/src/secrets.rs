@@ -309,7 +309,11 @@ impl PlatformSecrets {
             );
             return Vec::new();
         };
-        let Ok(json) = serde_json::from_slice::<Vec<(String, String)>>(&plain) else {
+        self.decode_entries(&plain)
+    }
+
+    fn decode_entries(&self, plain: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let Ok(json) = serde_json::from_slice::<Vec<(String, String)>>(plain) else {
             return Vec::new();
         };
         json.into_iter()
@@ -809,6 +813,33 @@ mod tests {
         let unreadable = PlatformSecrets::open(dir.path(), Keychain::Absent);
         assert!(unreadable.get("k").unwrap().is_none());
         assert!(unreadable.file_problem().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_store_lookup_reports_a_problem_without_opting_in() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("secrets.enc", dir.path().join("secrets.enc")).unwrap();
+        let store = PlatformSecrets::open(dir.path(), Keychain::Absent);
+        assert!(store.get("k").unwrap().is_none());
+        assert!(!store.arms().contains(&SecretArm::File));
+        assert!(store.file_problem().is_some());
+    }
+
+    #[test]
+    fn malformed_store_json_reports_a_problem() {
+        let (_dir, store) = memory_only();
+        assert!(store.decode_entries(b"[").is_empty());
+        assert!(store.file_problem().is_some());
+    }
+
+    #[test]
+    fn invalid_base64_reports_a_problem_and_keeps_readable_entries() {
+        let (_dir, store) = memory_only();
+        let entries = store.decode_entries(br#"[["bad","!"],["ok","AQ=="]]"#);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].0 == "ok" && entries[0].1 == [1]);
+        assert!(store.file_problem().is_some());
     }
 
     #[test]
