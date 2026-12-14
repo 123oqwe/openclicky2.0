@@ -971,6 +971,22 @@ fn a_failed_first_config_rename_leaves_no_saved_credential() {
     assert!(store.get(KEY_NAME).unwrap().is_none());
 }
 
+fn assert_key_recovery_warning(err: &openclicky_core::Error) {
+    use openclicky_core::error::Lang;
+
+    let zh = err.user_message_in(Lang::Zh);
+    let en = err.user_message_in(Lang::En);
+    assert!(zh.contains("请在设置中核对服务商和密钥"));
+    assert!(!zh.contains("Could not confirm the previous key"));
+    assert!(!zh.contains("Check the provider and key"));
+    assert!(en.contains("Check the provider and key in Settings"));
+    assert!(!en.contains("请在设置中核对"));
+    for message in [zh, en] {
+        assert!(!message.contains("original"));
+        assert!(!message.contains("replacement"));
+    }
+}
+
 #[test]
 fn a_failed_save_with_an_uncertain_lookup_reports_that_recovery_needs_checking() {
     let store = SelfForgettingStore::durable();
@@ -982,9 +998,7 @@ fn a_failed_save_with_an_uncertain_lookup_reports_that_recovery_needs_checking()
         !*store.deleted.lock().unwrap(),
         "an older entry could be lost"
     );
-    let message = err.user_message();
-    assert!(message.contains("Check the provider and key"));
-    assert!(!message.contains("replacement"));
+    assert_key_recovery_warning(&err);
 }
 
 #[test]
@@ -1002,10 +1016,7 @@ fn a_failed_save_warns_when_only_the_fallback_restores_the_previous_key() {
     assert!(store.is_durable());
     assert!(store.degraded_reason().is_some());
     assert_eq!(store.get(KEY_NAME).unwrap(), Some(previous));
-    let message = err.user_message();
-    assert!(!message.contains("original"));
-    assert!(!message.contains("replacement"));
-    assert!(message.contains("Check the provider and key in Settings"));
+    assert_key_recovery_warning(&err);
 }
 
 #[test]
