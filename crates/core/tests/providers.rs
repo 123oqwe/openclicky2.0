@@ -848,6 +848,7 @@ fn the_model_list_is_asked_of_the_address_in_the_config() {
 /// loses it: the value lives in its memory map until the process ends.
 struct SelfForgettingStore {
     stored: Mutex<Vec<(String, String)>>,
+    deleted: Mutex<bool>,
     durable: bool,
     reason: Mutex<Option<String>>,
 }
@@ -856,6 +857,7 @@ impl SelfForgettingStore {
     fn durable() -> Self {
         Self {
             stored: Mutex::new(Vec::new()),
+            deleted: Mutex::new(false),
             durable: true,
             reason: Mutex::new(None),
         }
@@ -864,6 +866,7 @@ impl SelfForgettingStore {
     fn memory_only() -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             stored: Mutex::new(Vec::new()),
+            deleted: Mutex::new(false),
             durable: false,
             reason: Mutex::new(Some("written, then not found when read back".to_string())),
         })
@@ -892,6 +895,7 @@ impl Secrets for SelfForgettingStore {
         Ok(())
     }
     fn delete(&self, k: &str) -> openclicky_core::Result<()> {
+        *self.deleted.lock().unwrap() = true;
         self.stored.lock().unwrap().retain(|(name, _)| name != k);
         Ok(())
     }
@@ -957,6 +961,34 @@ fn a_failed_first_config_rename_leaves_no_saved_credential() {
 
     assert_eq!(err.code(), "E_IO");
     assert!(store.get(KEY_NAME).unwrap().is_none());
+}
+
+#[test]
+fn a_failed_save_with_an_uncertain_lookup_reports_that_recovery_needs_checking() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::create_dir(&path).unwrap();
+    let store = SelfForgettingStore::durable();
+    *store.reason.lock().unwrap() = Some("lookup failed".into());
+
+    let err = openclicky_core::providers::save_provider(
+        &mut Config::default(),
+        &path,
+        FakeHttp::json(200, r#"{"data":[{"id":"new"}]}"#),
+        &store,
+        Some(&SecretString::from("replacement")),
+        "new",
+    )
+    .unwrap_err();
+
+    assert_eq!(err.code(), "E_IO");
+    assert!(
+        !*store.deleted.lock().unwrap(),
+        "an older entry could be lost"
+    );
+    let message = err.user_message();
+    assert!(message.contains("Check the provider and key"));
+    assert!(!message.contains("replacement"));
 }
 
 #[test]
