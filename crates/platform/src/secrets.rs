@@ -265,8 +265,14 @@ impl PlatformSecrets {
     }
 
     fn read_store(&self) -> Vec<(String, Vec<u8>)> {
-        let Ok(raw) = std::fs::read(&self.fallback_path) else {
-            return Vec::new();
+        let raw = match std::fs::read(&self.fallback_path) {
+            Ok(raw) => raw,
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    self.note_file_problem("the file could not be read");
+                }
+                return Vec::new();
+            }
         };
         // Anything that is not this format (a file from an older release, a
         // truncated write, someone else's file) reads as empty.

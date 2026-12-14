@@ -73,8 +73,8 @@ enum ModelAction {
     /// Write this model into config.toml as the chat model.
     Use {
         name: String,
-        /// Point the provider here instead of the default. Any OpenAI-compatible
-        /// endpoint works: LiteLLM, OpenRouter, vLLM, LM Studio, or a local stub.
+        /// Set the provider address before storing your first key. To change
+        /// providers with a saved key, enter the address and key together in Settings.
         #[arg(long)]
         base_url: Option<String>,
     },
