@@ -129,6 +129,7 @@ impl Registry {
                 Box::new(FsDelete),
                 Box::new(Shell),
                 Box::new(memory::Remember),
+                Box::new(memory::RememberProject),
                 Box::new(AskUser),
                 Box::new(Finish),
             ],
