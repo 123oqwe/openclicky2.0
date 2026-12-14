@@ -496,40 +496,9 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 ModelAction::Use { name, base_url } => {
-                    let name = name.trim().to_string();
-                    // `validate` only knows the field is non-empty, so a typo would be
-                    // written down and surface as a failed request later. When the
-                    // provider answers, check the name against what it actually offers;
-                    // when it does not answer, save anyway rather than block a machine
-                    // that is offline or pointed at an endpoint that lists nothing.
-                    if let Ok(p) = app.provider() {
-                        if let Ok(models) = p.list_models() {
-                            if !models.iter().any(|m| same_model(m, &name)) {
-                                eprintln!("refused: {name} is not in the provider's list");
-                                for m in models.iter().take(8) {
-                                    eprintln!("  {m}");
-                                }
-                                if models.len() > 8 {
-                                    eprintln!("  … {} more", models.len() - 8);
-                                }
-                                return Err(anyhow!("the model was not saved"));
-                            }
-                        }
-                    }
-                    let mut config = app.config.clone();
-                    config.provider.chat_model = name.clone();
-                    if let Some(url) = base_url {
-                        config.provider.base_url = url;
-                    }
-                    let issues = config.issues();
-                    if !issues.is_empty() {
-                        for issue in &issues {
-                            eprintln!("refused: {}", issue.text());
-                        }
-                        return Err(anyhow!("the model was not saved"));
-                    }
+                    let config = model_candidate(&app.config, &name, base_url, || app.provider())?;
                     config.save(&app.paths.config_file())?;
-                    println!("chat model: {name}");
+                    println!("chat model: {}", config.provider.chat_model);
                 }
             }
             Ok(())
@@ -974,6 +943,47 @@ fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str
     }
 }
 
+fn model_candidate(
+    current: &Config,
+    name: &str,
+    base_url: Option<String>,
+    current_provider: impl FnOnce() -> anyhow::Result<Arc<dyn ChatProvider>>,
+) -> anyhow::Result<Config> {
+    let name = name.trim();
+    // `validate` only knows the field is non-empty, so a typo would be
+    // written down and surface as a failed request later. When the
+    // provider answers, check the name against what it actually offers;
+    // when it does not answer, save anyway rather than block a machine
+    // that is offline or pointed at an endpoint that lists nothing.
+    if let Ok(p) = current_provider() {
+        if let Ok(models) = p.list_models() {
+            if !models.iter().any(|m| same_model(m, name)) {
+                eprintln!("refused: {name} is not in the provider's list");
+                for m in models.iter().take(8) {
+                    eprintln!("  {m}");
+                }
+                if models.len() > 8 {
+                    eprintln!("  … {} more", models.len() - 8);
+                }
+                return Err(anyhow!("the model was not saved"));
+            }
+        }
+    }
+    let mut config = current.clone();
+    config.provider.chat_model = name.to_string();
+    if let Some(url) = base_url {
+        config.provider.base_url = url;
+    }
+    let issues = config.issues();
+    if !issues.is_empty() {
+        for issue in &issues {
+            eprintln!("refused: {}", issue.text());
+        }
+        return Err(anyhow!("the model was not saved"));
+    }
+    Ok(config)
+}
+
 /// The runner, with the workspace the agent may see.
 ///
 /// `task` is a command the person runs in a directory and asks a question about;
@@ -1318,6 +1328,87 @@ mod tests {
         let ds = vec![screen(0, 0.0, 0.0, 1440.0, 900.0)];
         assert_eq!(screen_hit(&ds, -1.0, 10.0), None);
         assert_eq!(screen_hit(&ds, 5000.0, 10.0), None);
+    }
+
+    #[test]
+    fn a_saved_provider_cannot_authorize_a_new_address_even_for_a_shared_model() {
+        let candidate = model_candidate(
+            &Config::default(),
+            "shared",
+            Some("https://new.example/v1".into()),
+            || Ok(Arc::new(Models(Ok(vec!["shared".into()])))),
+        );
+        assert!(
+            candidate.is_err(),
+            "the saved key would be reused at a new address"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_store_cannot_confirm_a_fresh_setup() {
+        let result = model_candidate(
+            &Config::default(),
+            "custom",
+            Some("https://new.example/v1".into()),
+            || Err(openclicky_core::Error::Store("unavailable".into()).into()),
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_new_address_can_be_set_before_the_first_key() {
+        let url = "https://new.example/v1";
+        let config = model_candidate(&Config::default(), " custom ", Some(url.into()), || {
+            Err(openclicky_core::Error::NoApiKey.into())
+        })
+        .unwrap();
+        assert_eq!(config.provider.base_url, url);
+        assert_eq!(config.provider.chat_model, "custom");
+    }
+
+    #[test]
+    fn a_trailing_slash_still_checks_the_model_for_typos() {
+        let current = Config::default();
+        let url = format!("{}/", current.provider.base_url);
+        let select = |name| {
+            model_candidate(&current, name, Some(url.clone()), || {
+                Ok(Arc::new(Models(Ok(vec!["available".into()]))))
+            })
+        };
+        assert!(select("available").is_ok());
+        assert!(select("typo").is_err());
+    }
+
+    #[test]
+    fn the_current_provider_allows_a_model_change_offline() {
+        let current = Config::default();
+        let config = model_candidate(&current, "custom", None, || {
+            Ok(Arc::new(Models(Err(openclicky_core::Error::Timeout))))
+        })
+        .unwrap();
+        assert_eq!(config.provider.base_url, current.provider.base_url);
+        assert_eq!(config.provider.chat_model, "custom");
+    }
+
+    struct Models(openclicky_core::Result<Vec<String>>);
+
+    impl ChatProvider for Models {
+        fn list_models(&self) -> openclicky_core::Result<Vec<String>> {
+            self.0.clone()
+        }
+
+        fn complete(&self, _: &ChatRequest) -> openclicky_core::Result<ChatResponse> {
+            unreachable!()
+        }
+
+        fn complete_stream(
+            &self,
+            _: &ChatRequest,
+            _: &mut dyn FnMut(&str),
+            _: &dyn Fn() -> bool,
+        ) -> openclicky_core::Result<ChatResponse> {
+            unreachable!()
+        }
     }
 
     #[test]
