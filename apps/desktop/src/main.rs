@@ -2397,11 +2397,8 @@ mod data_root_tests {
 mod memory_tests {
     use super::*;
 
-    /// What the settings card renders: two lists and whether the first one is over
-    /// its budget. The text is the same text the prompt gets, so a person can see
-    /// exactly what the model was told.
     #[test]
-    fn the_report_shows_the_text_the_prompt_gets() {
+    fn the_card_shows_the_stored_preferences_and_project_facts() {
         let dir = tempfile::tempdir().unwrap();
         let memory = openclicky_core::memory::Memory::load(&dir.path().join("memory")).unwrap();
         memory.add_preference("说话短一点").unwrap();
@@ -2413,7 +2410,7 @@ mod memory_tests {
         assert_eq!(
             view["preferences"].as_str().unwrap().trim(),
             "说话短一点",
-            "the card and the prompt must not be two different strings"
+            "the card must show the saved preference"
         );
         // Project facts carry the day they were learned, so the assertion is on the
         // fact rather than on the whole line.
@@ -2503,6 +2500,10 @@ mod dictate_tests {
     #[test]
     fn an_empty_transcript_says_so() {
         assert!(dictate_text("   ").is_err());
+    }
+
+    #[test]
+    fn a_nonempty_transcript_is_trimmed() {
         assert_eq!(
             dictate_text(" 把截图整理成清单 ").unwrap(),
             "把截图整理成清单"

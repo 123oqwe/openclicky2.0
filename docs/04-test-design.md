@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 122 条：已实现 110、部分 11、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 123 条：已实现 111、部分 11、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -105,7 +105,8 @@
 | TC-RTN-007 | 暂停的定时任务在卡片上说出原因 | TC-RTN-007 | **已实现** | `apps/desktop/ui/app.test.js::a paused routine says why it stopped` | paused 时显示 routine_paused 那句 |
 | TC-DICT-007 | 窗口听写只把文字交给调用方，不往焦点窗口打字；并发的第二次录音被拒 | TC-DICT-007 | **已实现** | `crates/core/tests/e2e_dictation.rs::a_caller_finish_returns_the_text_and_types_nothing` | FinishTarget::Caller + start 拒绝重叠；桌面只做守卫 |
 | TC-DICT-008 | 窗口只允许录制 1 到 30 秒的听写 | TC-DICT-008 | **已实现** | `apps/desktop/src/main.rs::the_seconds_are_bounded` | 同时断言上下界与越界值 |
-| TC-DICT-013 | 空转写返回错误，有内容时去除两端空白 | TC-DICT-013 | **已实现** | `apps/desktop/src/main.rs::an_empty_transcript_says_so` | 检查桌面命令的转写结果 |
+| TC-DICT-013 | 转写结果只有空白时返回错误 | TC-DICT-013 | **已实现** | `apps/desktop/src/main.rs::an_empty_transcript_says_so` | 输入三个空格，断言 dictate_text 返回错误 |
+| TC-DICT-015 | 非空转写去除两端空白 | TC-DICT-015 | **已实现** | `apps/desktop/src/main.rs::a_nonempty_transcript_is_trimmed` | 核对去除空白后的完整文本 |
 | TC-DICT-014 | 点击听写后把转写文本放入目标框 | TC-DICT-014 | **已实现** | `apps/desktop/ui/app.test.js::dictation lands in the goal box, not in the focused app` | 模拟 IPC 返回文本，未使用真实麦克风 |
 | TC-SUG-008 | 点建议 chip 只把目标填进输入框，不直接下发任务 | TC-SUG-008 | **已实现** | `apps/desktop/ui/app.test.js::a suggestion chip fills the goal box instead of dispatching` | create_task 调用次数为 0 |
 | TC-SUG-006 | 建议来自已完成任务：最新在前、同一目标只出现一次、空目标与未完成跳过 | TC-SUG-006 | **已实现** | `crates/core/src/suggest.rs::the_chips_are_newest_first_and_one_per_goal` | suggest::chips 接上真实来源；complete 与 completed_unverified 都算完成 |
@@ -149,7 +150,7 @@
 | TC-MEM-012 | 带控制字符或反斜杠的一行被拒，因为卡片会把它们转义 | TC-MEM-012 | **已实现** | `crates/core/src/tools/memory.rs::a_line_the_card_would_escape_is_refused` | 转义后的宽度不是原宽度，所以直接拒绝 |
 | TC-MEM-013 | 除 text 之外的参数被拒，诱饵字段不能把要存的那句挤出卡片 | TC-MEM-013 | **已实现** | `crates/core/src/tools/memory.rs::an_extra_argument_is_refused` | schema 之外的字段直接报错，不参与渲染 |
 | TC-MEM-005 | 在窗口记住和忘掉一行后，卡片显示更新的内容 | TC-MEM-005 | **已实现** | `apps/desktop/ui/app.test.js::the memory card refreshes after remembering and forgetting a line` | 核对发送的文本、删除条件与更新后的卡片，IPC 使用模拟数据 |
-| TC-MEM-014 | 卡片数据与提示词读取同一份偏好和项目文本 | TC-MEM-014 | **已实现** | `apps/desktop/src/main.rs::the_report_shows_the_text_the_prompt_gets` | 对照 profile_text 和 projects_text 去除首尾空白后的值 |
+| TC-MEM-014 | 卡片数据与已保存的偏好和项目文本一致 | TC-MEM-014 | **已实现** | `apps/desktop/src/main.rs::the_card_shows_the_stored_preferences_and_project_facts` | 对照 profile_text 和 projects_text 去除首尾空白后的值，未生成提示词 |
 | TC-HEALTH-001 | 自检固定四条（屏幕录制/辅助功能/麦克风/模型），缺哪条就说清怎么修，CLI 与桌面同一份规则 | TC-HEALTH-001 | **已实现** | `crates/core/src/health.rs::every_check_appears_once_in_a_fixed_order` | core::health::report 由两端共用；apps/desktop 的 health IPC 只负责取事实 |
 | TC-I18N-003 | 界面上每一句用户可见的中文都有 i18n key，英文窗口里不会漏出中文 | TC-I18N-003 | **已实现** | `crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ` | 7 处裸中文接上 key（含 overlay 那句）；scripts/check-ui-strings.py 守住新增 |
 | TC-CONFIG-001 | 配置问题带字段名，且两种语言都能读 | TC-CONFIG-001 | **已实现** | `crates/core/tests/config.rs::a_config_issue_names_its_field_in_both_languages` | validate() 换成 issues()：ConfigIssue{field, Reason}；横幅文案随语言 |
