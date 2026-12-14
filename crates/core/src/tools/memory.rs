@@ -87,6 +87,60 @@ impl Tool for Remember {
     }
 }
 
+/// `remember_project`: the same gate, for a fact about the work rather than the person.
+///
+/// Two tools rather than a `scope` argument, because the model chooses by name and a
+/// name it can read is a decision it makes once, not a string it has to get right.
+pub struct RememberProject;
+
+impl Tool for RememberProject {
+    fn name(&self) -> &'static str {
+        "remember_project"
+    }
+
+    fn risk(&self, _args: &Value) -> Risk {
+        Risk::Write
+    }
+
+    fn outside_workspace(&self, _args: &Value, _workspace: &std::path::Path) -> bool {
+        true
+    }
+
+    fn spec(&self) -> super::ToolSpec {
+        spec(
+            "remember_project",
+            "Save one durable line about the project being worked on: where its files live, what it is for, a decision already made. Not about the person. The person approves each line.",
+            json!({
+                "text": {
+                    "type": "string",
+                    "description": "One sentence about the project. No secrets."
+                }
+            }),
+            &["text"],
+        )
+    }
+
+    fn run(&self, ctx: &ToolCtx, args: &Value) -> Result<ToolOutcome> {
+        let text = args
+            .get("text")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| Error::BadRequest(Reason::new("缺少 text", "missing text")))?
+            .trim();
+        let line = check(text)?;
+        let memory = ctx.memory.as_ref().ok_or_else(|| {
+            Error::BadRequest(Reason::new(
+                "这个环境没有记忆存储",
+                "this context has no memory store",
+            ))
+        })?;
+        memory.add_project_fact(&line)?;
+        Ok(ToolOutcome::Ok {
+            summary: format!("remembered about the project: {line}"),
+            data: serde_json::json!({ "remembered": line, "scope": "project" }),
+        })
+    }
+}
+
 /// The line, or why it cannot be stored.
 ///
 /// Separate from the tool body so the three refusals are testable without a store,
@@ -145,6 +199,30 @@ mod tests {
         Remember.run(&ctx, &args).unwrap();
         Remember.run(&ctx, &args).unwrap();
         assert_eq!(memory.profile_text(), "说话短一点");
+    }
+
+    #[test]
+    fn a_project_fact_lands_in_the_projects_not_the_profile() {
+        // Two scopes, two files: a fact about the work must not read back as something
+        // the person said about themselves (#42).
+        let dir = tempfile::tempdir().unwrap();
+        let memory =
+            std::sync::Arc::new(crate::memory::Memory::load(&dir.path().join("memory")).unwrap());
+        let ctx = super::super::tests_support::ctx_with_memory(dir.path(), Some(memory.clone()));
+
+        RememberProject
+            .run(&ctx, &json!({ "text": "  音频在 ~/podcast  " }))
+            .unwrap();
+        assert!(
+            memory.projects_text().contains("音频在 ~/podcast"),
+            "the fact is in the project list: {}",
+            memory.projects_text()
+        );
+        assert!(
+            memory.profile_text().is_empty(),
+            "a project fact is not a preference: {}",
+            memory.profile_text()
+        );
     }
 
     #[test]
