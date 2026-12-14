@@ -323,6 +323,28 @@ const T = window.__TAURI__;
     // to disappear the moment the app was ready. That left the address with no
     // way in at all after the first run (#143).
     let settingsOpen = false;
+    let providerDirty = false;
+    let modelRequest = 0;
+    let providerKind, defaultAddress;
+
+    function showTarget() {
+      const base = $('baseUrl').value.trim() || defaultAddress;
+      $('targetNow').textContent = t('request_to', { kind: providerKind, base });
+    }
+
+    function invalidateModels() {
+      ++modelRequest;
+      $('models').textContent = '';
+      $('models').disabled = $('save').disabled = true;
+      $('fetchMsg').textContent = '';
+      $('keyOffer').textContent = '';
+    }
+
+    $('baseUrl').oninput = $('key').oninput = () => {
+      providerDirty = true;
+      invalidateModels();
+      showTarget();
+    };
 
     async function refresh() {
       try {
@@ -330,13 +352,13 @@ const T = window.__TAURI__;
         setState(s.state);
         $('meta').textContent = `${s.model || t('no_model')} · ${s.data_dir}`;
         $('configPath').textContent = s.config_path;
-        // Which endpoint answers is the thing #143 was missing: a stale address in
-        // the file kept answering while the model name changed, and nothing on
-        // screen said where the request went.
-        $('targetNow').textContent = t('request_to', { kind: s.kind, base: s.base_url });
-        // The poll below runs every two seconds; rewriting the field while someone
-        // is typing an address would eat it.
-        if (document.activeElement !== $('baseUrl')) $('baseUrl').value = s.base_url;
+        // Moving focus to the model picker does not end a settings edit.
+        if (!providerDirty) {
+          providerKind = s.kind;
+          defaultAddress = s.default_base_url;
+          $('baseUrl').value = s.base_url;
+          showTarget();
+        }
         renderIssues(s.issues);
         // Accessibility is the one problem the app cannot fix by reading a file:
         // the switch lives in System Settings, and asking to type without it is
@@ -616,12 +638,16 @@ const T = window.__TAURI__;
     };
 
     $('fetch').onclick = async () => {
+      providerDirty = true;
+      invalidateModels();
+      const request = modelRequest;
       $('fetchMsg').textContent = t('connecting');
       try {
         const models = await invoke('list_models', {
           key: $('key').value,
           baseUrl: $('baseUrl').value,
         });
+        if (request !== modelRequest) return;
         const sel = $('models');
         sel.textContent = '';
         for (const m of models) sel.add(new Option(m, m));
@@ -629,18 +655,27 @@ const T = window.__TAURI__;
         $('save').disabled = models.length === 0;
         $('fetchMsg').textContent = t('found_models', { n: models.length });
       } catch (e) {
-        $('fetchMsg').textContent = String(e);
+        if (request === modelRequest) $('fetchMsg').textContent = String(e);
       }
     };
 
     async function saveProvider() {
+      if ($('save').disabled) return;
       const model = $('models').value;
-      await invoke('save_provider', {
-        key: $('key').value,
-        model,
-        baseUrl: $('baseUrl').value,
-      });
+      const fields = ['key', 'baseUrl', 'fetch', 'models', 'save'];
+      for (const id of fields) $(id).disabled = true;
+      try {
+        await invoke('save_provider', {
+          key: $('key').value,
+          model,
+          baseUrl: $('baseUrl').value,
+        });
+      } finally {
+        for (const id of fields) $(id).disabled = false;
+      }
       $('key').value = '';
+      providerDirty = false;
+      invalidateModels();
       // The card disappearing is the only other signal, and it is easy to miss.
       $('fetchMsg').textContent = t('verified_model', { model });
       await refresh();
@@ -668,7 +703,7 @@ const T = window.__TAURI__;
         await saveProvider();
       } catch (e) {
         const text = String(e && e.message ? e.message : e);
-        showError(e);
+        $('fetchMsg').textContent = text;
         if (text.includes('E_KEY_NOT_STORED')) offerFileStore();
       }
     };
@@ -678,7 +713,10 @@ const T = window.__TAURI__;
     };
 
     $('reloadConfig').onclick = async () => {
-      try { await invoke('reload_config'); } catch (e) { showError(e); }
+      try { await invoke('reload_config'); } catch (e) { showError(e); return; }
+      $('key').value = '';
+      providerDirty = false;
+      invalidateModels();
       await refresh();
     };
 

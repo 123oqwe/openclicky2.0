@@ -472,6 +472,7 @@ fn app_state_view(
         "model": config.provider.chat_model,
         "kind": config.provider.kind.as_str(),
         "base_url": config.provider.base_url,
+        "default_base_url": config.provider.kind.default_base_url(),
         "issues": issues,
         "budget": { "daily": config.budget.daily_units, "monthly": config.budget.monthly_units },
         "config_path": paths.config_file().to_string_lossy(),
@@ -605,15 +606,18 @@ fn list_models(
     key: Option<String>,
     base_url: Option<String>,
 ) -> Result<Vec<String>, String> {
-    let mut cfg = state.config.read().unwrap().clone();
-    apply_provider_target(&mut cfg, base_url.as_deref());
+    let (cfg, candidate) = provider_draft(
+        state.config.read().unwrap().clone(),
+        base_url.as_deref(),
+        key.as_deref(),
+    )?;
     let target = providers::describe_target(&cfg);
     // Trying a key is not the same as keeping it. Storing it here meant a key the
     // keychain accepts on write but cannot read back left `has_key` true, the
     // onboarding card gone, and the save path that checks durability never
     // reached. `build_with_key` exercises the key without writing anything.
-    let provider = match key.filter(|k| !k.trim().is_empty()) {
-        Some(k) => providers::build_with_key(&cfg, state.http.clone(), &k.as_str().into()),
+    let provider = match candidate {
+        Some(k) => providers::build_with_key(&cfg, state.http.clone(), &k),
         None => providers::build(&cfg, state.http.clone(), state.secrets.clone()),
     };
     provider
@@ -628,11 +632,11 @@ fn save_provider(
     model: String,
     base_url: Option<String>,
 ) -> Result<(), String> {
-    let candidate = key
-        .filter(|k| !k.trim().is_empty())
-        .map(|k| k.as_str().into());
-    let mut cfg = state.config.read().unwrap().clone();
-    apply_provider_target(&mut cfg, base_url.as_deref());
+    let (mut cfg, candidate) = provider_draft(
+        state.config.read().unwrap().clone(),
+        base_url.as_deref(),
+        key.as_deref(),
+    )?;
     // After the address has been applied: a refusal has to name the endpoint that
     // refused, not the one that was in the file before.
     let target = providers::describe_target(&cfg);
@@ -2099,6 +2103,20 @@ mod provider_target_tests {
         cfg.provider.base_url = "http://127.0.0.1:8787/v1".into();
         cfg.provider.chat_model = "gpt-4o".into();
         cfg
+    }
+
+    #[test]
+    fn changing_the_destination_requires_an_explicit_key() {
+        let here = "http://127.0.0.1:8787/v1/";
+        let there = "https://gateway.example/v1";
+        for target in [there, ""] {
+            assert!(provider_draft(stale(), Some(target), Some("  ")).is_err());
+        }
+        let (_, key) = provider_draft(stale(), Some(here), None).unwrap();
+        assert!(key.is_none());
+        let (cfg, key) = provider_draft(stale(), Some(there), Some(" fixture ")).unwrap();
+        assert_eq!(cfg.provider.base_url, there);
+        assert_eq!(key.unwrap().expose(), "fixture");
     }
 
     #[test]
