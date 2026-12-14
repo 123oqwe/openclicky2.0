@@ -683,8 +683,7 @@ fn a_handoff_between_tools_stops_the_rest_of_the_turn() {
     assert!(!c.runner.tool_ctx(&task).workspace.join("late.txt").exists());
 }
 
-#[test]
-fn cancel_after_resume_still_stops_the_command_in_flight() {
+fn stop_during_run(before_stop: impl Fn(&TaskRunner, &str) + Send + Sync + 'static) {
     use std::sync::{OnceLock, Weak};
     let active = Arc::new(OnceLock::<Weak<TaskRunner>>::new());
     let c = script_configured(
@@ -702,7 +701,7 @@ fn cancel_after_resume_still_stops_the_command_in_flight() {
                 {
                     let runner = active.get().unwrap().upgrade().unwrap();
                     let command = runner.tool_ctx(&runner.get(&id).unwrap()).cancel;
-                    runner.resume(&id).unwrap();
+                    before_stop(&runner, &id);
                     runner.cancel(&id).unwrap();
                     assert!(command.is_cancelled(), "the command missed the stop");
                 }
@@ -717,6 +716,60 @@ fn cancel_after_resume_still_stops_the_command_in_flight() {
     assert_eq!(result.state, TaskState::Canceled);
     assert!(token.is_cancelled());
     assert!(c.chat.last_request().is_none());
+}
+
+#[test]
+fn cancel_after_resume_still_stops_the_command_in_flight() {
+    stop_during_run(|runner, id| {
+        runner.resume(id).unwrap();
+    });
+}
+
+#[test]
+fn a_duplicate_run_cannot_displace_the_live_command() {
+    stop_during_run(|runner, id| {
+        runner.run(id, &Default::default()).unwrap();
+    });
+}
+
+#[test]
+fn a_handoff_during_the_permission_check_prevents_the_first_write() {
+    use openclicky_core::ports::{MicrophoneAccess, PermissionProbe};
+
+    struct Handoff(Arc<Store>);
+    impl PermissionProbe for Handoff {
+        fn screen_recording(&self) -> bool {
+            false
+        }
+        fn microphone(&self) -> MicrophoneAccess {
+            MicrophoneAccess::Denied
+        }
+        fn accessibility(&self) -> bool {
+            let mut task = self.0.list_tasks(Some("running")).unwrap().remove(0);
+            task.epoch += 1;
+            self.0.upsert_task(&task).unwrap();
+            true
+        }
+    }
+
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![tool_call(
+            "fs_write",
+            json!({"path":"late.txt","content":"obsolete"}),
+        )],
+        |deps| deps.permissions = Arc::new(Handoff(deps.store.clone())),
+    );
+    let task = c.runner.create("first write").unwrap();
+    let file = c.runner.tool_ctx(&task).workspace.join("late.txt");
+    let next = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert!(!file.exists(), "the previous owner wrote the file");
+    assert!(c.store.steps(&task.id).unwrap().is_empty());
 }
 
 #[test]
