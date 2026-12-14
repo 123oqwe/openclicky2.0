@@ -1135,6 +1135,8 @@ impl Drop for WipingGuard {
     }
 }
 
+/// The recovery path when the system keychain refuses the write. Explicit,
+/// because it puts the key on disk.
 #[tauri::command]
 fn allow_file_store(state: TauriState<'_, AppState>) -> Result<(), String> {
     state

@@ -137,8 +137,6 @@ pub(crate) fn health_view(report: &[openclicky_core::health::HealthLine]) -> ser
     serde_json::json!({ "ok": report.iter().all(|l| l.ok()), "lines": lines })
 }
 
-/// The recovery path when the system keychain refuses the write. Explicit,
-/// because it puts the key on disk.
 /// The wipe asks twice, and the second answer is a different value on purpose.
 /// A checkbox the frontend remembers is a single decision; two calls are two.
 pub(crate) fn wipe_guard(confirmed: bool) -> Result<(), String> {
