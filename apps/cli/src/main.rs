@@ -261,6 +261,13 @@ fn load(data_dir: Option<PathBuf>) -> anyhow::Result<App> {
     })
 }
 
+fn command_transcriber(
+    _command: &Command,
+    build: impl FnOnce() -> anyhow::Result<Arc<dyn Transcriber>>,
+) -> anyhow::Result<Arc<dyn Transcriber>> {
+    build()
+}
+
 impl App {
     fn provider(&self) -> anyhow::Result<Arc<dyn ChatProvider>> {
         Ok(providers::build(
@@ -284,9 +291,12 @@ impl App {
         )
     }
 
-    fn deps(&self) -> anyhow::Result<(Arc<Deps>, Arc<VoiceEngine>, Arc<Memory>)> {
+    fn deps(
+        &self,
+        command: &Command,
+    ) -> anyhow::Result<(Arc<Deps>, Arc<VoiceEngine>, Arc<Memory>)> {
         let memory = Arc::new(Memory::load(&self.paths.memory_dir())?);
-        let stt = self.stt()?;
+        let stt = command_transcriber(command, || self.stt())?;
         let chat = self.provider()?;
         let events = Arc::new(|e: AppEvent| match e {
             AppEvent::Notice { code, message } => eprintln!("[{code}] {message}"),
@@ -318,9 +328,9 @@ fn main() -> anyhow::Result<()> {
     let app = load(cli.data_dir.clone())?;
     match cli.command {
         Command::Doctor { online } => doctor(&app, online),
-        Command::Ask { text } => {
-            let (_deps, engine, _mem) = app.deps()?;
-            let outcome = engine.ask_typed(&text)?;
+        Command::Ask { ref text } => {
+            let (_deps, engine, _mem) = app.deps(&cli.command)?;
+            let outcome = engine.ask_typed(text)?;
             println!("{}", outcome.answer_text);
             println!(
                 "---\nmodel: {}   units: {:.1}",
@@ -329,7 +339,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Voice { seconds } => {
-            let (_deps, engine, _mem) = app.deps()?;
+            let (_deps, engine, _mem) = app.deps(&cli.command)?;
             println!("recording {seconds}s ...");
             engine.on_hotkey_down()?;
             std::thread::sleep(std::time::Duration::from_secs(seconds));
@@ -402,7 +412,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Dictate { seconds } => {
-            let (deps, _engine, _mem) = app.deps()?;
+            let (deps, _engine, _mem) = app.deps(&cli.command)?;
             let dict = DictationEngine::new(deps);
             dict.start()?;
             std::thread::sleep(std::time::Duration::from_secs(seconds));
@@ -938,7 +948,7 @@ fn screen_hit(ds: &[openclicky_core::ports::DisplayInfo], x: f64, y: f64) -> Opt
         .map(|d| d.index)
 }
 
-fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str) -> String {
+fn vision_request(model: &str) -> openclicky_core::Result<ChatRequest> {
     use openclicky_core::ports::ImageInput;
     let mut req = ChatRequest::simple(
         model,
@@ -949,7 +959,11 @@ fn vision_probe(provider: &dyn openclicky_core::ports::ChatProvider, model: &str
         screen_index: 0,
         jpeg: PROBE_PNG.to_vec(),
     });
-    match provider.complete(&req) {
+    Ok(req)
+}
+
+fn vision_probe(provider: &dyn ChatProvider, model: &str) -> String {
+    match vision_request(model).and_then(|req| provider.complete(&req)) {
         Ok(r) => {
             let answer = r.text.trim();
             if answer.is_empty() {
@@ -1343,6 +1357,35 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_typed_command_never_builds_the_transcriber() {
+        let cli = Cli::try_parse_from(["openclicky", "ask", "--text", "which button?"]).unwrap();
+        let result = command_transcriber(&cli.command, || Err(anyhow!("stt_base_url required")));
+        assert!(
+            result.is_ok(),
+            "a chat-only configuration must be enough to ask"
+        );
+    }
+
+    #[test]
+    fn voice_and_dictation_still_report_a_missing_transcription_endpoint() {
+        for name in ["voice", "dictate"] {
+            let cli = Cli::try_parse_from(["openclicky", name]).unwrap();
+            let err = command_transcriber(&cli.command, || Err(anyhow!("stt_base_url required")))
+                .err()
+                .expect("audio commands must check speech support before recording");
+            assert!(err.to_string().contains("stt_base_url"));
+        }
+    }
+
+    #[test]
+    fn the_online_probe_supplies_the_jpeg_advertised_by_both_providers() {
+        let request = vision_request("chosen").unwrap();
+        assert_eq!(request.model, "chosen");
+        assert_eq!(request.images.len(), 1);
+        assert_eq!(request.images[0].jpeg[..3], [0xff, 0xd8, 0xff]);
+    }
 
     #[test]
     fn the_version_line_names_the_build() {
