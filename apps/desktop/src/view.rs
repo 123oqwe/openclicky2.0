@@ -34,6 +34,15 @@ pub(crate) fn config_issues(path: &Path, config: &Config) -> Vec<String> {
     }
 }
 
+/// Replace the banner with what the config says now.
+///
+/// `config_issues` had exactly two callers and both of them were reads of the file: start-up
+/// and an explicit reload. A successful save replaces the config without touching either, so
+/// the banner kept the problem it was computed from until the window was reloaded.
+pub(crate) fn refresh_issues(issues: &mut Vec<String>, path: &Path, config: &Config) {
+    *issues = config_issues(path, config);
+}
+
 /// Read the config at start-up, and refuse to let a bad file kill the app.
 ///
 /// `build_state` used to do `Config::load(...)?`. One unparsable character returned

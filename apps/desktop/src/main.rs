@@ -657,6 +657,12 @@ fn save_provider(
     )
     .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))?;
     *state.config.write().unwrap() = cfg;
+    // The banner was computed from the config this save just replaced.
+    {
+        let mut issues = state.issues.write().unwrap();
+        let config = state.config.read().unwrap();
+        refresh_issues(&mut issues, &state.paths.config_file(), &config);
+    }
     reregister_dictation(&state, &model);
     reregister_talk(&state);
     Ok(())
@@ -1600,6 +1606,36 @@ fn main() {
             }
             let _ = (app, event);
         });
+}
+
+#[cfg(test)]
+#[cfg(test)]
+mod banner_refresh_tests {
+    use super::*;
+
+    /// A save replaces the config the banner was computed from, so the banner has to be
+    /// recomputed. It was not: `save_provider` wrote the config and left `state.issues`
+    /// alone, so the window kept saying "no model is chosen yet" for a model that was
+    /// chosen until it was reloaded.
+    #[test]
+    fn a_save_clears_the_banner_about_the_config_it_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        Config::default().save(&path).unwrap();
+        let mut issues = config_issues(&path, &config);
+        assert!(
+            issues.iter().any(|i| i.contains("provider.chat_model")),
+            "a saved config with no model is what the banner starts with: {issues:?}"
+        );
+
+        config.provider.chat_model = "gpt-5".into();
+        refresh_issues(&mut issues, &path, &config);
+        assert!(
+            issues.is_empty(),
+            "the banner still describes the old config: {issues:?}"
+        );
+    }
 }
 
 #[cfg(test)]
