@@ -346,7 +346,7 @@ test('dictation lands in the goal box, not in the focused app', async () => {
   assert.equal($('goal').value, '把截图整理成清单');
 });
 
-test('the memory card shows what the prompt reads and remembers a new line', async () => {
+test('the memory card refreshes after remembering and forgetting a line', async () => {
   let view = { preferences: '说话短一点', projects: '', over_budget: false };
   const { $, calls } = await openWindow({
     memory_report: () => view,

@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 118 条：已实现 106、部分 11、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 122 条：已实现 110、部分 11、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -104,7 +104,9 @@
 | TC-RTN-006 | 定时任务可以在窗口里关掉和删除 | TC-RTN-006 | **已实现** | `apps/desktop/ui/app.test.js::a routine can be turned off and deleted from its row` | set_routine_enabled(id,false) 与 delete_routine(id) |
 | TC-RTN-007 | 暂停的定时任务在卡片上说出原因 | TC-RTN-007 | **已实现** | `apps/desktop/ui/app.test.js::a paused routine says why it stopped` | paused 时显示 routine_paused 那句 |
 | TC-DICT-007 | 窗口听写只把文字交给调用方，不往焦点窗口打字；并发的第二次录音被拒 | TC-DICT-007 | **已实现** | `crates/core/tests/e2e_dictation.rs::a_caller_finish_returns_the_text_and_types_nothing` | FinishTarget::Caller + start 拒绝重叠；桌面只做守卫 |
-| TC-DICT-008 | 听写按钮把转写放进目标框，秒数有界、空转写有话说 | TC-DICT-008 | **已实现** | `apps/desktop/ui/app.test.js::dictation lands in the goal box, not in the focused app` | 秒数与空文本守卫另有 the_seconds_are_bounded；真实录音仍需麦克风 |
+| TC-DICT-008 | 窗口只允许录制 1 到 30 秒的听写 | TC-DICT-008 | **已实现** | `apps/desktop/src/main.rs::the_seconds_are_bounded` | 同时断言上下界与越界值 |
+| TC-DICT-013 | 空转写返回错误，有内容时去除两端空白 | TC-DICT-013 | **已实现** | `apps/desktop/src/main.rs::an_empty_transcript_says_so` | 检查桌面命令的转写结果 |
+| TC-DICT-014 | 点击听写后把转写文本放入目标框 | TC-DICT-014 | **已实现** | `apps/desktop/ui/app.test.js::dictation lands in the goal box, not in the focused app` | 模拟 IPC 返回文本，未使用真实麦克风 |
 | TC-SUG-008 | 点建议 chip 只把目标填进输入框，不直接下发任务 | TC-SUG-008 | **已实现** | `apps/desktop/ui/app.test.js::a suggestion chip fills the goal box instead of dispatching` | create_task 调用次数为 0 |
 | TC-SUG-006 | 建议来自已完成任务：最新在前、同一目标只出现一次、空目标与未完成跳过 | TC-SUG-006 | **已实现** | `crates/core/src/suggest.rs::the_chips_are_newest_first_and_one_per_goal` | suggest::chips 接上真实来源；complete 与 completed_unverified 都算完成 |
 | TC-SUG-007 | 建议受预算约束：暂停时不出、恢复后出、上限与 limit 0 都遵守 | TC-SUG-007 | **已实现** | `crates/core/src/suggest.rs::a_paused_budget_offers_nothing` | 暂停/恢复、上限、limit 0 各有用例 |
@@ -146,10 +148,12 @@
 | TC-MEM-011 | 超过长度上限的一行被拒，并且句子说出上限是多少 | TC-MEM-011 | **已实现** | `crates/core/src/tools/memory.rs::a_line_over_the_limit_is_refused_and_the_limit_is_named` | MAX_LINE_CHARS 出现在英文句子里 |
 | TC-MEM-012 | 带控制字符或反斜杠的一行被拒，因为卡片会把它们转义 | TC-MEM-012 | **已实现** | `crates/core/src/tools/memory.rs::a_line_the_card_would_escape_is_refused` | 转义后的宽度不是原宽度，所以直接拒绝 |
 | TC-MEM-013 | 除 text 之外的参数被拒，诱饵字段不能把要存的那句挤出卡片 | TC-MEM-013 | **已实现** | `crates/core/src/tools/memory.rs::an_extra_argument_is_refused` | schema 之外的字段直接报错，不参与渲染 |
-| TC-MEM-005 | 桌面端可以记住和忘掉，显示的就是提示词读到的同一段文字 | TC-MEM-005 | **已实现** | `apps/desktop/ui/app.test.js::the memory card shows what the prompt reads and remembers a new line` | 读卡片、记住一条、忘掉一条；memory_view 另有 Rust 用例 |
+| TC-MEM-005 | 在窗口记住和忘掉一行后，卡片显示更新的内容 | TC-MEM-005 | **已实现** | `apps/desktop/ui/app.test.js::the memory card refreshes after remembering and forgetting a line` | 核对发送的文本、删除条件与更新后的卡片，IPC 使用模拟数据 |
+| TC-MEM-014 | 卡片数据与提示词读取同一份偏好和项目文本 | TC-MEM-014 | **已实现** | `apps/desktop/src/main.rs::the_report_shows_the_text_the_prompt_gets` | 对照 profile_text 和 projects_text 去除首尾空白后的值 |
 | TC-HEALTH-001 | 自检固定四条（屏幕录制/辅助功能/麦克风/模型），缺哪条就说清怎么修，CLI 与桌面同一份规则 | TC-HEALTH-001 | **已实现** | `crates/core/src/health.rs::every_check_appears_once_in_a_fixed_order` | core::health::report 由两端共用；apps/desktop 的 health IPC 只负责取事实 |
 | TC-I18N-003 | 界面上每一句用户可见的中文都有 i18n key，英文窗口里不会漏出中文 | TC-I18N-003 | **已实现** | `crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ` | 7 处裸中文接上 key（含 overlay 那句）；scripts/check-ui-strings.py 守住新增 |
 | TC-CONFIG-001 | 配置问题带字段名，且两种语言都能读 | TC-CONFIG-001 | **已实现** | `crates/core/tests/config.rs::a_config_issue_names_its_field_in_both_languages` | validate() 换成 issues()：ConfigIssue{field, Reason}；横幅文案随语言 |
+| TC-CONFIG-002 | 修复启动时解析失败的配置后，横幅只保留会话提示 | TC-CONFIG-002 | **已实现** | `apps/desktop/src/main.rs::repairing_the_config_clears_the_startup_warning_and_keeps_the_session_notice` | 临时配置文件与模拟 Wayland 会话，窗口像素待实测 |
 | TC-STATE-001 | 只有表里列出的转换合法，未列出的自环不再被静默接受 | TC-STATE-001 | **已实现** | `crates/core/src/agent/mod.rs::a_self_loop_is_only_legal_where_it_is_listed` | 删掉 (a,b) if a==b 兜底；Running→Running 是表里唯一自环 |
 | TC-ERROR-002 | 拒绝理由在两种语言里都完整，英文界面不出现中文 | TC-ERROR-002 | **已实现** | `crates/core/src/error.rs::the_reason_travels_in_both_languages` | 31 处中文载荷改成 Reason；scripts/check-error-reasons.py 守住新增 |
 | TC-AGENT-007 | 所有者是进程实例，重试次数真实计数且到顶会说明 | TC-AGENT-007 | **已实现** | `crates/core/tests/e2e_agent.rs::a_stale_resume_cannot_lift_a_row_twice` | 两个字段都不再是常量；resume_failed 是条件写 |

@@ -138,8 +138,8 @@ pub(crate) struct AppState {
     /// longer parses has to be able to say so, and that failure has no config to
     /// derive it from.
     issues: Arc<RwLock<Vec<String>>>,
-    /// What the last `refresh_issues` contributed, so a later refresh can drop exactly
-    /// those lines and keep the notices the app raised itself.
+    /// Parse and validation warnings from startup or the last refresh. The next
+    /// refresh replaces these lines and keeps notices the app raised itself.
     config_issues: Arc<Mutex<Vec<String>>>,
 }
 
@@ -334,13 +334,12 @@ impl PointerOverlay for WindowOverlay {
 }
 
 fn startup_config_and_issues(path: &std::path::Path) -> (Config, Vec<String>, Vec<String>) {
-    let (loaded, mut issues) = load_config_at_startup(path);
+    let (loaded, mut from_config) = load_config_at_startup(path);
     let config = loaded.unwrap_or_default();
     // Reported, not enforced: a config with a missing model still starts, and the
     // banner is how the user finds out why nothing works.
-    let from_config = config_issues(path, &config);
-    issues.extend(from_config.iter().cloned());
-    (config, issues, from_config)
+    from_config.extend(config_issues(path, &config));
+    (config, from_config.clone(), from_config)
 }
 
 fn build_state(
@@ -2409,6 +2408,8 @@ mod memory_tests {
         memory.add_project_fact("播客第三期在剪").unwrap();
 
         let view = memory_view(&memory);
+        assert_eq!(view["preferences"], memory.profile_text().trim());
+        assert_eq!(view["projects"], memory.projects_text().trim());
         assert_eq!(
             view["preferences"].as_str().unwrap().trim(),
             "说话短一点",
