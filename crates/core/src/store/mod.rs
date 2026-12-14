@@ -538,12 +538,17 @@ impl Store {
 
     pub fn record_step(&self, s: &StepRecord) -> Result<()> {
         let conn = self.write_guard()?;
-        conn.execute(
-            "INSERT INTO task_steps (task_id, step, kind, tool, request_json, result_json, ok, code, created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![s.task_id, s.step, s.kind, s.tool, s.request_json, s.result_json, s.ok as i64, s.code, s.created_at.to_rfc3339()],
-        )
-        .map_err(map_err)?;
+        exec_step(&conn, s)
+    }
+
+    /// A step and the charge for it, in one transaction: the step is what the person
+    /// paid for, and INV-D2 is about the gap between them (#38).
+    pub fn record_step_with_usage(&self, s: &StepRecord, usage: &UsageRow) -> Result<()> {
+        let mut conn = self.write_guard()?;
+        let tx = conn.transaction().map_err(map_err)?;
+        exec_step(&tx, s)?;
+        exec_usage(&tx, usage)?;
+        tx.commit().map_err(map_err)?;
         Ok(())
     }
 
@@ -1100,6 +1105,16 @@ fn row_to_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRow> {
 }
 
 /// Digest helper so audit rows never store raw arguments (ADR-0009).
+fn exec_step(conn: &rusqlite::Connection, s: &StepRecord) -> Result<()> {
+    conn.execute(
+        "INSERT INTO task_steps (task_id, step, kind, tool, request_json, result_json, ok, code, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![s.task_id, s.step, s.kind, s.tool, s.request_json, s.result_json, s.ok as i64, s.code, s.created_at.to_rfc3339()],
+    )
+    .map_err(map_err)?;
+    Ok(())
+}
+
 /// One `usage_events` insert, because there were two and a new column would have to be
 /// added in both (#38). `commit_turn` and `insert_usage` differ in their transaction,
 /// not in their row.
@@ -1417,6 +1432,62 @@ mod tests {
             meta_json: None,
             step,
         }
+    }
+
+    #[test]
+    fn a_step_and_its_charge_are_written_together() {
+        // #38: the step is what the person paid for. Written in separate transactions,
+        // a crash between them leaves one without the other, which INV-D2 is about.
+        let s = mem();
+        s.upsert_task(&task_row("t1")).unwrap();
+        let step = StepRecord {
+            task_id: "t1".into(),
+            step: 0,
+            kind: "tool".into(),
+            tool: Some("fs_list".into()),
+            request_json: None,
+            result_json: None,
+            ok: true,
+            code: None,
+            created_at: Utc::now(),
+        };
+        s.record_step_with_usage(&step, &usage_row(Some(0)))
+            .unwrap();
+        assert_eq!(s.steps("t1").unwrap().len(), 1);
+        assert_eq!(
+            s.usage_between(Utc::now() - chrono::Duration::days(1), Utc::now())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_charge_that_cannot_be_written_does_not_leave_a_step_behind() {
+        // One transaction: the same step twice means the second one fails whole, so a
+        // failed commit cannot leave a step record claiming work that was not charged.
+        let s = mem();
+        s.upsert_task(&task_row("t1")).unwrap();
+        let step = StepRecord {
+            task_id: "t1".into(),
+            step: 0,
+            kind: "tool".into(),
+            tool: None,
+            request_json: None,
+            result_json: None,
+            ok: true,
+            code: None,
+            created_at: Utc::now(),
+        };
+        s.record_step_with_usage(&step, &usage_row(Some(0)))
+            .unwrap();
+        let again = s.record_step_with_usage(&step, &usage_row(Some(0)));
+        assert!(again.is_err(), "the second write must not half-succeed");
+        assert_eq!(
+            s.steps("t1").unwrap().len(),
+            1,
+            "a refused charge must not add a step record either"
+        );
     }
 
     #[test]

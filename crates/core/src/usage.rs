@@ -189,6 +189,14 @@ impl UsageMeter {
 
     /// Compute and persist in one step (standalone actions such as agent steps).
     pub fn meter(&self, input: &MeterInput) -> Result<f64> {
+        let (units, row) = self.charge_row(input);
+        self.store.insert_usage(&row)?;
+        Ok(units)
+    }
+
+    /// The charge, without writing it. A caller with its own transaction takes the row
+    /// instead — a task step, whose record belongs beside the charge (#38).
+    pub fn charge_row(&self, input: &MeterInput) -> (f64, UsageRow) {
         let (units, waived) = self.quote(input);
         let row = UsageRow {
             kind: input.kind.as_str().to_string(),
@@ -204,8 +212,7 @@ impl UsageMeter {
             meta_json: token_meta(input.tokens),
             step: input.step.map(|s| s as i64),
         };
-        self.store.insert_usage(&row)?;
-        Ok(units)
+        (units, row)
     }
 
     /// Record a turn the user stopped. The waiver rules decide the units — an abandoned
