@@ -119,7 +119,7 @@ test('an edited form discards late model lists and invalidates earlier choices',
   assert.equal($('models').disabled, true);
 });
 
-test('a failed save keeps the draft for retry and explicit reload clears it', async () => {
+test('a failed save keeps the draft until explicit reload', async () => {
   const { $, edit, refresh } = await openWindow({
     save_provider() { throw Error('rejected'); },
   });
@@ -129,12 +129,32 @@ test('a failed save keeps the draft for retry and explicit reload clears it', as
   await $('save').onclick();
   await refresh();
   assert.match($('fetchMsg').textContent, /rejected/);
+  assert.equal($('key').value, 'fixture');
   assert.equal($('save').disabled, false);
   assert.equal($('baseUrl').value, 'https://gateway.test/v1');
   await $('reloadConfig').onclick();
   assert.equal($('baseUrl').value, 'https://saved.test/v1');
   assert.equal($('key').value, '');
   assert.equal($('save').disabled, true);
+});
+
+test('retry sends the same key and address and clears the key on success', async () => {
+  let attempts = 0;
+  const { $, edit, calls } = await openWindow({
+    save_provider() { if (++attempts === 1) throw Error('retry'); },
+  });
+  edit('baseUrl', 'https://gateway.test/v1');
+  edit('key', 'fixture');
+  await $('fetch').onclick();
+  await $('save').onclick();
+  assert.equal($('key').value, 'fixture');
+  await $('save').onclick();
+  const saves = calls.filter(([cmd]) => cmd === 'save_provider');
+  assert.equal(saves.length, 2);
+  assert.equal(saves[1][1].key, 'fixture');
+  assert.equal(saves[1][1].baseUrl, 'https://gateway.test/v1');
+  assert.equal(saves[1][1].model, 'vision');
+  assert.equal($('key').value, '');
 });
 
 function descendants(node) {
@@ -158,7 +178,11 @@ for (const [label, command] of [
     await refresh();
     const buttons = descendants($('tasks')).filter(n => n.tag === 'button');
     assert.ok(buttons.some(n => n.textContent === 'Details'));
-    if (waiting) assert.match($('tasks').textContent, /notes\.txt/);
+    if (waiting) {
+      assert.match($('tasks').textContent, /notes\.txt/);
+    } else {
+      assert.equal(buttons.some(n => ['Approve', 'Deny'].includes(n.textContent)), false);
+    }
     await buttons.find(n => n.textContent === label).onclick();
     assert.equal(calls.find(([cmd]) => cmd === command)[1].id, 'a');
   });
@@ -181,15 +205,6 @@ test('the answer survives a task poll and reaches the right question', async () 
   assert.equal(reply.answer, 'Friday');
 });
 
-test('a failed task shows its code without breaking refresh', async () => {
-  const { $ } = await openWindow({
-    ui_strings: () => ({ not_finished: 'Stopped' }),
-    tasks: () => [{ id: 'f', name: 'List', state: 'failed', error_code: 'E_AUTH' }],
-  });
-  assert.match($('tasks').textContent, /E_AUTH Stopped/);
-  assert.equal($('answer').textContent, '');
-});
-
 test('a completed card drops an earlier permission error on refresh', async () => {
   const task = { id: 'r', name: 'Export', state: 'paused', error_code: 'permission' };
   const { $, refresh } = await openWindow({
@@ -202,4 +217,26 @@ test('a completed card drops an earlier permission error on refresh', async () =
   await refresh();
   assert.match($('tasks').textContent, /Exported/);
   assert.doesNotMatch($('tasks').textContent, /permission|Stopped/);
+});
+
+test('a text answer can finish without evidence of a file', async () => {
+  const { $ } = await openWindow({
+    ui_strings: () => ({ not_finished: 'Stopped', task_unverified: 'Result unverified' }),
+    tasks: () => [{
+      id: 'c', name: 'Summarize', state: 'completed_unverified',
+      result: 'Summary ready', error_code: 'no_evidence',
+    }],
+  });
+  assert.match($('tasks').textContent, /Summary ready/);
+  assert.doesNotMatch($('tasks').textContent, /Stopped/);
+  assert.match($('tasks').textContent, /Result unverified/);
+});
+
+test('a failed task shows its code without breaking refresh', async () => {
+  const { $ } = await openWindow({
+    ui_strings: () => ({ not_finished: 'Stopped' }),
+    tasks: () => [{ id: 'f', name: 'List', state: 'failed', error_code: 'E_AUTH' }],
+  });
+  assert.match($('tasks').textContent, /E_AUTH Stopped/);
+  assert.equal($('answer').textContent, '');
 });
