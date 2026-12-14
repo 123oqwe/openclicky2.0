@@ -290,6 +290,8 @@ impl TaskRunner {
                 .deps
                 .store
                 .mark_waiting(&task.id, task.epoch, self.deps.clock.now());
+            // A listener can answer synchronously and continue at this same epoch.
+            self.release_run(&task.id, task.epoch, None);
         } else {
             self.deps.store.clear_waiting(&task.id)?;
         }
@@ -1336,14 +1338,17 @@ impl TaskRunner {
             cancels.insert(task_id.to_string(), (owned, cancel.clone()));
         }
         let result = self.run_registered(task_id, owned, cancel, input);
+        self.release_run(task_id, owned, Some(cancel));
+        result
+    }
+
+    fn release_run(&self, task_id: &str, owned: i64, cancel: Option<&Arc<CancelToken>>) {
         let mut cancels = self.cancels.lock().unwrap();
-        if cancels
-            .get(task_id)
-            .is_some_and(|(epoch, active)| *epoch == owned && Arc::ptr_eq(active, cancel))
-        {
+        if cancels.get(task_id).is_some_and(|(epoch, active)| {
+            *epoch == owned && cancel.is_none_or(|token| Arc::ptr_eq(active, token))
+        }) {
             cancels.remove(task_id);
         }
-        result
     }
 
     fn run_registered(
