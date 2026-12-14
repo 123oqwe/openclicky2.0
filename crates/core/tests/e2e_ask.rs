@@ -443,6 +443,12 @@ fn a_spoken_answer_nobody_reads_never_buys_the_deep_tier() {
         outcome.model, "fast-model-marker",
         "an unread answer must leave at the cheap tier however it is worded"
     );
+    let openclicky_core::agent::runner::TaskInput::Spoken(images) = outcome.task_input else {
+        panic!("the handoff needs the frame from the hotkey");
+    };
+    assert_eq!(h.screen.capture_count(), 1);
+    assert!(!images.is_empty());
+    assert_eq!(images, h.chat.last_request().unwrap().images);
 }
 
 #[test]
@@ -463,6 +469,10 @@ fn a_spoken_question_keeps_the_tier_its_words_earned() {
     let engine = VoiceEngine::new(h.deps.clone());
     engine.on_hotkey_down().unwrap();
     let spoken = engine.on_hotkey_up().unwrap();
+    assert!(matches!(
+        spoken.task_input,
+        openclicky_core::agent::runner::TaskInput::NoScreen
+    ));
     assert_eq!(
         spoken.model, "deep-model-marker",
         "a spoken question is shown, so the word that earned the deep tier still counts"

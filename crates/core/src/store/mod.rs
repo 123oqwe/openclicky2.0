@@ -946,6 +946,27 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn cancel_if_owned(
+        &self,
+        task_id: &str,
+        epoch: i64,
+        result: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let conn = self.write_guard()?;
+        let changed = conn
+            .execute(
+                "UPDATE tasks
+                    SET state='canceled', result=?1, epoch=epoch+1, waiting_since=NULL,
+                        heartbeat_at=?2, updated_at=?2
+                  WHERE id=?3 AND epoch=?4
+                    AND state IN ('queued','running','waiting_user','waiting_approval','paused')",
+                params![result, now.to_rfc3339(), task_id, epoch],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
     /// Park a queue row, but only if it is still the row we looked at.
     ///
     /// Reading and writing separately let a worker that had just moved the task to

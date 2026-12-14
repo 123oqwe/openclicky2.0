@@ -3,8 +3,9 @@
 /// Marks a loop warning fact, so the count and the wording agree.
 const LOOP_FACT_PREFIX: &str = "LOOP:";
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
@@ -17,6 +18,25 @@ use crate::store::{ApprovalRow, ArtifactRow, StepRecord, Store, TaskRow, TaskSta
 use crate::tools::policy::{Approval, Approvals, Policy, Risk};
 use crate::tools::{Registry, ToolCtx, ToolOutcome};
 use crate::usage::{MeterInput, UsageKind, UsageMeter, UsageOutcome};
+
+/// Screen context belongs to one invocation and is never part of a checkpoint.
+#[derive(Clone)]
+pub enum TaskInput {
+    NoScreen,
+    Manual,
+    Spoken(Vec<crate::ports::ImageInput>),
+}
+
+// AskOutcome is debuggable. Keep the pixels out of its debug representation.
+impl std::fmt::Debug for TaskInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoScreen => "NoScreen",
+            Self::Manual => "Manual",
+            Self::Spoken(_) => "Spoken",
+        })
+    }
+}
 
 pub struct AgentDeps {
     pub store: Arc<Store>,
@@ -74,7 +94,7 @@ pub struct TaskRunner {
     instance: String,
     /// One token per running task. A single runner-wide flag meant cancelling one task
     /// cancelled the commands of every other task, and stayed set forever.
-    cancels: std::sync::Mutex<std::collections::HashMap<String, Arc<CancelToken>>>,
+    cancels: Mutex<HashMap<String, (i64, Arc<CancelToken>)>>,
 }
 
 pub struct CancelToken {
@@ -106,7 +126,7 @@ impl TaskRunner {
         Self {
             deps,
             instance: format!("instance-{}", &uuid::Uuid::new_v4().to_string()[..8]),
-            cancels: std::sync::Mutex::new(std::collections::HashMap::new()),
+            cancels: Mutex::new(HashMap::new()),
         }
     }
 
@@ -191,6 +211,15 @@ impl TaskRunner {
         self.tool_ctx_with(task, false)
     }
 
+    fn cancel_token(&self, task: &Task) -> Option<Arc<CancelToken>> {
+        self.cancels
+            .lock()
+            .unwrap()
+            .get(&task.id)
+            .filter(|(epoch, _)| *epoch == task.epoch)
+            .map(|(_, token)| token.clone())
+    }
+
     pub fn tool_ctx_with(&self, task: &Task, allow_outside_write: bool) -> ToolCtx {
         ToolCtx {
             // The same buffer the prompt reads, so a line the model saves is a line
@@ -211,13 +240,7 @@ impl TaskRunner {
             shell_enabled: self.deps.shell_enabled,
             // The token this task's run registered, so cancelling the task reaches the
             // command it is waiting on. A task with no run gets a fresh, unset one.
-            cancel: self
-                .cancels
-                .lock()
-                .unwrap()
-                .get(&task.id)
-                .cloned()
-                .unwrap_or_default(),
+            cancel: self.cancel_token(task).unwrap_or_default(),
         }
     }
 
@@ -267,6 +290,8 @@ impl TaskRunner {
                 .deps
                 .store
                 .mark_waiting(&task.id, task.epoch, self.deps.clock.now());
+            // A listener can answer synchronously and continue at this same epoch.
+            self.release_run(&task.id, task.epoch, None);
         } else {
             self.deps.store.clear_waiting(&task.id)?;
         }
@@ -290,17 +315,47 @@ impl TaskRunner {
     /// any more. The check happens here, before the work, rather than at the point where a
     /// failure is recorded, which is what left a stale error able to fail a live attempt.
     pub fn step_if_owned(&self, task_id: &str, expected_epoch: Option<i64>) -> Result<StepOutcome> {
+        match self.step_with_input(task_id, expected_epoch, &mut TaskInput::NoScreen)? {
+            Some(outcome) => Ok(outcome),
+            None => Ok(StepOutcome {
+                state: self.get(task_id)?.state,
+                tool: None,
+                message: "stale runner: the task changed hands".into(),
+            }),
+        }
+    }
+
+    fn still_owns(&self, task: &Task) -> Result<bool> {
+        self.owns_step(task, task.steps_done)
+    }
+
+    fn owns_step(&self, task: &Task, persisted_steps: i64) -> Result<bool> {
+        let current = self.get(&task.id)?;
+        Ok(current.epoch == task.epoch
+            && current.owner == task.owner
+            && current.state == task.state
+            && current.steps_done == persisted_steps)
+    }
+
+    fn step_with_input(
+        &self,
+        task_id: &str,
+        expected_epoch: Option<i64>,
+        input: &mut TaskInput,
+    ) -> Result<Option<StepOutcome>> {
         let mut task = self.get(task_id)?;
         if let Some(epoch) = expected_epoch {
             if task.epoch != epoch {
-                return Ok(StepOutcome {
-                    state: task.state,
-                    tool: None,
-                    message: "stale runner: the task changed hands".into(),
-                });
+                return Ok(None);
             }
         }
-
+        if task.state != TaskState::Queued
+            || task.epoch != 1
+            || task.owner != self.instance
+            || task.steps_done != 0
+        {
+            *input = TaskInput::NoScreen;
+        }
         if task.state == TaskState::Queued {
             self.persist(&mut task, TaskState::Running, None, None)?;
             // The task-level charge happens once, at start (SDD §4.8).
@@ -339,15 +394,18 @@ impl TaskRunner {
                 Some(msg.clone()),
                 Some(crate::error::TaskCode::TooManySteps.as_str().into()),
             )?;
-            return Ok(StepOutcome {
+            return Ok(Some(StepOutcome {
                 state: task.state,
                 tool: None,
                 message: msg,
-            });
+            }));
         }
 
         // A pending approval must be resolved before anything else runs.
         if let Some(pending) = task.checkpoint.pending_call.clone() {
+            if !self.still_owns(&task)? {
+                return Ok(None);
+            }
             return self.resume_pending(&mut task, pending);
         }
 
@@ -361,15 +419,25 @@ impl TaskRunner {
                 Some(msg.clone()),
                 Some(crate::error::TaskCode::Budget.as_str().into()),
             )?;
-            return Ok(StepOutcome {
+            return Ok(Some(StepOutcome {
                 state: task.state,
                 tool: None,
                 message: msg,
-            });
+            }));
         }
 
-        let request = self.build_request(&task)?;
-        let response = self.deps.chat.complete(&request)?;
+        if !self.still_owns(&task)? {
+            return Ok(None);
+        }
+        let request = self.build_request(&task, input)?;
+        if matches!(input, TaskInput::Manual) && !self.still_owns(&task)? {
+            return Ok(None);
+        }
+        let response = self.deps.chat.complete(&request);
+        if !self.still_owns(&task)? {
+            return Ok(None);
+        }
+        let response = response?;
 
         // Charge one agent turn; long-running continuation is waived.
         let elapsed_long = now.signed_duration_since(task.created_at) > Duration::minutes(20);
@@ -392,6 +460,7 @@ impl TaskRunner {
             },
         });
         task.units += units;
+        let mut persisted_steps = task.steps_done;
         task.steps_done += 1;
 
         if response.tool_calls.is_empty() {
@@ -421,31 +490,37 @@ impl TaskRunner {
                 Some(text),
                 Some(crate::error::TaskCode::NoEvidence.as_str().into()),
             )?;
-            return Ok(StepOutcome {
+            return Ok(Some(StepOutcome {
                 state: task.state,
                 tool: None,
                 message: msg,
-            });
+            }));
         }
 
         let mut last_tool = None;
         for call in response.tool_calls {
-            let outcome = self.execute(&mut task, call, &charge)?;
+            if !self.owns_step(&task, persisted_steps)? {
+                return Ok(None);
+            }
+            let Some(outcome) = self.execute(&mut task, call, &charge, persisted_steps)? else {
+                return Ok(None);
+            };
+            persisted_steps = task.steps_done;
             last_tool = Some(outcome.tool.clone().unwrap_or_default());
             if !matches!(task.state, TaskState::Running) {
-                return Ok(outcome);
+                return Ok(Some(outcome));
             }
         }
 
         self.persist(&mut task, TaskState::Running, None, None)?;
-        Ok(StepOutcome {
+        Ok(Some(StepOutcome {
             state: task.state,
             tool: last_tool,
             message: format!("步 {} 完成", task.steps_done),
-        })
+        }))
     }
 
-    fn resume_pending(&self, task: &mut Task, pending: PendingCall) -> Result<StepOutcome> {
+    fn resume_pending(&self, task: &mut Task, pending: PendingCall) -> Result<Option<StepOutcome>> {
         let risk = self.deps.tools.risk_of(&pending.name, &pending.args);
         let now = self.deps.clock.now();
         let approvals = self.approvals_from(task, &pending.name, &pending.args);
@@ -461,8 +536,10 @@ impl TaskRunner {
                 // failure cannot leave the permission lying around.
                 consume_grant(task, &pending.name, &pending.args);
                 let ctx = self.tool_ctx_with(task, approved_outside);
-                let outcome = self.run_tool(task, &ctx, &pending)?;
-                self.after_tool(task, name, outcome)
+                let Some(outcome) = self.run_tool(task, &ctx, &pending, task.steps_done)? else {
+                    return Ok(None);
+                };
+                self.after_tool(task, name, outcome).map(Some)
             }
             Approval::Deny => {
                 let (name, pending_args) = (pending.name.clone(), pending.args.clone());
@@ -480,20 +557,20 @@ impl TaskRunner {
                     created_at: now,
                 })?;
                 self.persist(task, TaskState::Running, None, None)?;
-                Ok(StepOutcome {
+                Ok(Some(StepOutcome {
                     state: task.state,
                     tool: Some(pending.name),
                     message: "用户拒绝，已改道".into(),
-                })
+                }))
             }
             Approval::Ask => {
                 let (name, pending_args) = (pending.name.clone(), pending.args.clone());
                 self.note_approval(task, &name, &pending_args, None)?;
-                Ok(StepOutcome {
+                Ok(Some(StepOutcome {
                     state: task.state,
                     tool: Some(pending.name),
                     message: "等待批准".into(),
-                })
+                }))
             }
         }
     }
@@ -585,7 +662,8 @@ impl TaskRunner {
         task: &mut Task,
         call: crate::ports::ToolCall,
         charge: &crate::store::UsageRow,
-    ) -> Result<StepOutcome> {
+        persisted_steps: i64,
+    ) -> Result<Option<StepOutcome>> {
         let name = call.name.clone();
         let args = call.arguments.clone();
 
@@ -593,7 +671,7 @@ impl TaskRunner {
             // No step record on this path, so the charge goes on its own; the pair it
             // would otherwise join does not exist (#38).
             self.deps.store.insert_usage(charge)?;
-            return self.finish(task, &args);
+            return self.finish(task, &args).map(Some);
         }
         if name == "ask_user" {
             let q = args
@@ -603,22 +681,24 @@ impl TaskRunner {
                 .to_string();
             task.checkpoint.pending_question = Some(q.clone());
             self.persist(task, TaskState::WaitingUser, None, None)?;
-            return Ok(StepOutcome {
+            return Ok(Some(StepOutcome {
                 state: task.state,
                 tool: Some(name),
                 message: q,
-            });
+            }));
         }
 
         if self.deps.tools.get(&name).is_none() {
-            return self.after_tool(
-                task,
-                name.clone(),
-                ToolOutcome::Failed {
-                    code: crate::error::TaskCode::UnknownTool.as_str().into(),
-                    message: name,
-                },
-            );
+            return self
+                .after_tool(
+                    task,
+                    name.clone(),
+                    ToolOutcome::Failed {
+                        code: crate::error::TaskCode::UnknownTool.as_str().into(),
+                        message: name,
+                    },
+                )
+                .map(Some);
         }
 
         let risk = self.deps.tools.risk_of(&name, &args);
@@ -635,11 +715,11 @@ impl TaskRunner {
                 None,
                 Some(crate::error::TaskCode::Permission.as_str().into()),
             )?;
-            return Ok(StepOutcome {
+            return Ok(Some(StepOutcome {
                 state: task.state,
                 tool: Some(name),
                 message: "辅助功能权限已被撤销，等待恢复".into(),
-            });
+            }));
         }
 
         let now = self.deps.clock.now();
@@ -676,11 +756,11 @@ impl TaskRunner {
                     task.checkpoint.facts.drain(0..drain);
                 }
                 self.persist(task, TaskState::Running, None, None)?;
-                return Ok(StepOutcome {
+                return Ok(Some(StepOutcome {
                     state: task.state,
                     tool: Some(name),
                     message: reason.to_string(),
-                });
+                }));
             }
             Approval::Ask => {
                 self.note_approval(task, &name, &args, None)?;
@@ -694,11 +774,11 @@ impl TaskRunner {
                     tool: name.clone(),
                     risk,
                 });
-                return Ok(StepOutcome {
+                return Ok(Some(StepOutcome {
                     state: task.state,
                     tool: Some(name),
                     message: "等待批准".into(),
-                });
+                }));
             }
         }
 
@@ -719,11 +799,11 @@ impl TaskRunner {
                     "{LOOP_FACT_PREFIX} {name} 已经用相同参数调用过两次，结果不会变。不要再用相同参数调用它：换一个做法，或者用已经拿到的结果直接回答。"
                 ));
                 self.persist(task, TaskState::Running, None, None)?;
-                return Ok(StepOutcome {
+                return Ok(Some(StepOutcome {
                     state: task.state,
                     tool: Some(name),
                     message: "已提示模型不要重复调用".into(),
-                });
+                }));
             }
             let msg = "同一个调用重复了太多次，已停止".to_string();
             self.persist(
@@ -732,34 +812,48 @@ impl TaskRunner {
                 Some(msg.clone()),
                 Some(crate::error::TaskCode::Loop.as_str().into()),
             )?;
-            return Ok(StepOutcome {
+            return Ok(Some(StepOutcome {
                 state: task.state,
                 tool: Some(name),
                 message: msg,
-            });
+            }));
         }
 
         let ctx = self.tool_ctx(task);
         let digest = crate::store::args_digest(&args);
-        let outcome = self.run_tool(
+        let Some(outcome) = self.run_tool(
             task,
             &ctx,
             &PendingCall {
                 name: name.clone(),
                 args,
             },
-        )?;
+            persisted_steps,
+        )?
+        else {
+            return Ok(None);
+        };
         self.after_tool_with(task, name, outcome, Some(digest), Some(charge))
+            .map(Some)
     }
 
-    fn run_tool(&self, task: &Task, ctx: &ToolCtx, call: &PendingCall) -> Result<ToolOutcome> {
+    fn run_tool(
+        &self,
+        task: &Task,
+        ctx: &ToolCtx,
+        call: &PendingCall,
+        persisted_steps: i64,
+    ) -> Result<Option<ToolOutcome>> {
         let Some(tool) = self.deps.tools.get(&call.name) else {
-            return Ok(ToolOutcome::Failed {
+            return Ok(Some(ToolOutcome::Failed {
                 code: crate::error::TaskCode::UnknownTool.as_str().into(),
                 message: call.name.clone(),
-            });
+            }));
         };
         let risk = tool.risk(&call.args);
+        if !self.owns_step(task, persisted_steps)? {
+            return Ok(None);
+        }
         let outcome = match tool.run(ctx, &call.args) {
             Ok(o) => o,
             Err(e) => ToolOutcome::Failed {
@@ -779,7 +873,7 @@ impl TaskRunner {
             },
             created_at: self.deps.clock.now(),
         })?;
-        Ok(outcome)
+        Ok(Some(outcome))
     }
 
     fn after_tool(
@@ -926,10 +1020,7 @@ impl TaskRunner {
     /// moved cost ten times for a picture of its own work.
     ///
     /// A capture that fails is not a failed task. The agent still has its tools.
-    pub(crate) fn first_look(&self, task: &Task) -> Vec<crate::ports::ImageInput> {
-        if task.steps_done != 0 {
-            return Vec::new();
-        }
+    fn first_look(&self) -> Vec<crate::ports::ImageInput> {
         let guard = self
             .deps
             .capture_gate
@@ -943,15 +1034,15 @@ impl TaskRunner {
         };
         guard.close();
         shots
-            .iter()
+            .into_iter()
             .map(|s| crate::ports::ImageInput {
                 screen_index: s.display.index,
-                jpeg: s.png.clone(),
+                jpeg: s.png,
             })
             .collect()
     }
 
-    fn build_request(&self, task: &Task) -> Result<ChatRequest> {
+    fn build_request(&self, task: &Task, input: &mut TaskInput) -> Result<ChatRequest> {
         let system = self.agent_system();
         let facts = crate::agent::facts_block(&task.checkpoint);
         let pending = task
@@ -978,7 +1069,11 @@ impl TaskRunner {
                 role: Role::User,
                 content: user,
             }],
-            images: self.first_look(task),
+            images: match input {
+                TaskInput::NoScreen => Vec::new(),
+                TaskInput::Manual => self.first_look(),
+                TaskInput::Spoken(images) => std::mem::take(images),
+            },
             tools: self.deps.tools.specs(),
             max_tokens: 1500,
             temperature: 0.2,
@@ -1056,13 +1151,31 @@ impl TaskRunner {
     }
 
     pub fn cancel(&self, task_id: &str) -> Result<()> {
-        // Before the row: the tool holding this task's child process is watching it.
-        if let Some(token) = self.cancels.lock().unwrap().get(task_id) {
-            token.cancel();
-        }
-        let mut task = self.get(task_id)?;
-        if !task.state.is_terminal() {
-            self.persist(&mut task, TaskState::Canceled, Some("已取消".into()), None)?;
+        let task = self.get(task_id)?;
+        self.cancel_if_owned(task_id, task.epoch)
+    }
+
+    fn cancel_if_owned(&self, task_id: &str, epoch: i64) -> Result<()> {
+        let message = "已取消";
+        if self
+            .deps
+            .store
+            .cancel_if_owned(task_id, epoch, message, self.deps.clock.now())?
+        {
+            if let Some((_, token)) = self
+                .cancels
+                .lock()
+                .unwrap()
+                .get(task_id)
+                .filter(|(active, _)| *active <= epoch)
+            {
+                token.cancel();
+            }
+            self.emit(crate::AppEvent::TaskUpdated {
+                id: task_id.to_string(),
+                state: TaskState::Canceled,
+                message: message.into(),
+            });
         }
         Ok(())
     }
@@ -1199,31 +1312,65 @@ impl TaskRunner {
         park_queued_older_than(self, now, Some(now - QUEUE_TIMEOUT))
     }
 
-    /// Run until terminal, cancelled, or waiting for the user.
+    /// Scheduled work and continuations have no new user gesture.
     pub fn run(&self, task_id: &str, cancel: &Arc<CancelToken>) -> Result<Task> {
-        // Captured once, before the first step. Re-reading it each iteration let a stale
-        // runner adopt an epoch that `resume` had just bumped, and carry on running an
-        // attempt that was no longer its own.
+        self.run_with_input(task_id, cancel, TaskInput::NoScreen)
+    }
+
+    /// Only a task just handed to this runner can carry a screen into its first turn.
+    pub fn run_with_input(
+        &self,
+        task_id: &str,
+        cancel: &Arc<CancelToken>,
+        input: TaskInput,
+    ) -> Result<Task> {
         let owned = self.get(task_id)?.epoch;
-        // Registered so the tools this run drives can be stopped by `cancel`. A new run
-        // replaces the entry, which is what makes a stale flag harmless: a cancelled
-        // attempt cannot poison the next one.
-        self.cancels
-            .lock()
-            .unwrap()
-            .insert(task_id.to_string(), cancel.clone());
-        let shared = cancel.clone();
+        {
+            let mut cancels = self.cancels.lock().unwrap();
+            if let Some((epoch, active)) = cancels.get(task_id) {
+                if *epoch >= owned {
+                    drop(cancels);
+                    return self.get(task_id);
+                }
+                if !Arc::ptr_eq(active, cancel) {
+                    active.cancel();
+                }
+            }
+            cancels.insert(task_id.to_string(), (owned, cancel.clone()));
+        }
+        let result = self.run_registered(task_id, owned, cancel, input);
+        self.release_run(task_id, owned, Some(cancel));
+        result
+    }
+
+    fn release_run(&self, task_id: &str, owned: i64, cancel: Option<&Arc<CancelToken>>) {
+        let mut cancels = self.cancels.lock().unwrap();
+        if cancels.get(task_id).is_some_and(|(epoch, active)| {
+            *epoch == owned && cancel.is_none_or(|token| Arc::ptr_eq(active, token))
+        }) {
+            cancels.remove(task_id);
+        }
+    }
+
+    fn run_registered(
+        &self,
+        task_id: &str,
+        owned: i64,
+        cancel: &CancelToken,
+        mut input: TaskInput,
+    ) -> Result<Task> {
         loop {
-            if shared.is_cancelled() {
-                self.cancel(task_id)?;
+            if cancel.is_cancelled() {
+                self.cancel_if_owned(task_id, owned)?;
                 return self.get(task_id);
             }
             // A step that returns an error used to leave the task in whatever state it
             // was in, so the window kept showing it as running with no reason and no end.
             // The failure is recorded here, where the state lives, not left to a caller
             // that only sees a `Result` it has nowhere to put.
-            let outcome = match self.step_if_owned(task_id, Some(owned)) {
-                Ok(outcome) => outcome,
+            let outcome = match self.step_with_input(task_id, Some(owned), &mut input) {
+                Ok(Some(outcome)) => outcome,
+                Ok(None) => return self.get(task_id),
                 Err(e) => {
                     let mut task = self.get(task_id)?;
                     // A resume bumps the epoch while the task stays Running, so an error
@@ -1243,13 +1390,14 @@ impl TaskRunner {
                     return self.get(task_id);
                 }
             };
-            if outcome.state.is_terminal()
-                || matches!(
-                    outcome.state,
-                    TaskState::WaitingUser | TaskState::WaitingApproval
-                )
+            // A pause waits for an explicit restart. Also stop if a new run claimed
+            // the row, even if it happens to be Running too.
+            let task = self.get(task_id)?;
+            if outcome.state != TaskState::Running
+                || task.state != TaskState::Running
+                || task.epoch != owned
             {
-                return self.get(task_id);
+                return Ok(task);
             }
         }
     }

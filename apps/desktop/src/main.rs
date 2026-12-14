@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use openclicky_core::agent::runner::{AgentDeps, CancelToken};
+use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput};
 use openclicky_core::agent::{Checkpoint, TaskRunner};
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
@@ -17,7 +17,6 @@ use openclicky_core::memory::Memory;
 use openclicky_core::ports::*;
 use openclicky_core::privacy::CaptureReason;
 use openclicky_core::providers;
-use openclicky_core::router;
 use openclicky_core::store::{Store, TaskRow};
 use openclicky_core::tools::{Registry, Risk};
 use openclicky_core::usage::UsageMeter;
@@ -50,7 +49,19 @@ struct ReloadableChat {
 impl ChatProvider for ReloadableChat {
     fn complete(&self, req: &ChatRequest) -> openclicky_core::Result<ChatResponse> {
         let cfg = self.config.read().unwrap().clone();
-        providers::build(&cfg, self.http.clone(), self.secrets.clone())?.complete(req)
+        // Non-streaming calls belong to the task runner. It may have started before
+        // onboarding. Resolve the endpoint and deep model from this same snapshot.
+        let model = cfg.effective_model(openclicky_core::router::Tier::Deep);
+        if model.trim().is_empty() {
+            return Err(openclicky_core::error::Error::NoModel);
+        }
+        let chat = providers::build(&cfg, self.http.clone(), self.secrets.clone())?;
+        if model == req.model {
+            return chat.complete(req);
+        }
+        let mut current = req.clone();
+        current.model = model;
+        chat.complete(&current)
     }
     fn complete_stream(
         &self,
@@ -257,7 +268,7 @@ fn ui_strings() -> std::collections::BTreeMap<&'static str, &'static str> {
         .collect()
 }
 
-pub(crate) fn spawn_run(state: &AppState, id: String) {
+pub(crate) fn spawn_run(state: &AppState, id: String, input: TaskInput) {
     let token = Arc::new(CancelToken::new());
     state
         .cancels
@@ -267,8 +278,14 @@ pub(crate) fn spawn_run(state: &AppState, id: String) {
     let runner = state.runner.clone();
     let cancels = state.cancels.clone();
     std::thread::spawn(move || {
-        let _ = runner.run(&id, &token);
-        cancels.lock().unwrap().remove(&id);
+        let _ = runner.run_with_input(&id, &token, input);
+        let mut active = cancels.lock().unwrap();
+        if active
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, &token))
+        {
+            active.remove(&id);
+        }
     });
 }
 
@@ -1089,10 +1106,10 @@ fn install_talk_shortcut(
                         // 「说一句就办」: an imperative becomes a task and the
                         // answer bubble stays empty, because a sentence like
                         // that has no answer to show.
-                        Ok(o) if router::looks_like_task(&o.transcript) => {
+                        Ok(o) if matches!(o.task_input, TaskInput::Spoken(_)) => {
                             let state = handle.state::<AppState>();
                             match state.runner.create(&o.transcript) {
-                                Ok(task) => spawn_run(&state, task.id.clone()),
+                                Ok(task) => spawn_run(&state, task.id, o.task_input),
                                 Err(e) => {
                                     let _ = handle.emit("error", e.user_message());
                                 }
@@ -1505,7 +1522,7 @@ fn main() {
                             // same run; the outcome is counted when the task reaches a
                             // terminal state, because `create` only queues.
                             let _ = openclicky_core::routines::mark_ran(&state.store, &routine, now);
-                            spawn_run(&state, task.id.clone());
+                            spawn_run(&state, task.id.clone(), TaskInput::NoScreen);
                             watch_routine_run(state.store.clone(), task.id, routine);
                         }
                         Err(e) if e.code() == "E_QUEUE" => {
@@ -1619,6 +1636,7 @@ mod config_issue_tests {
     /// rebuilt its provider or kept the one it made first.
     struct RecordingHttp {
         urls: std::sync::Mutex<Vec<String>>,
+        models: std::sync::Mutex<Vec<serde_json::Value>>,
     }
 
     impl openclicky_core::ports::HttpTransport for RecordingHttp {
@@ -1635,9 +1653,10 @@ mod config_issue_tests {
             &self,
             url: &str,
             _h: &[(String, String)],
-            _b: &serde_json::Value,
+            body: &serde_json::Value,
             _t: std::time::Duration,
         ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
+            self.models.lock().unwrap().push(body["model"].clone());
             self.urls.lock().unwrap().push(url.to_string());
             Ok(reply())
         }
@@ -1706,6 +1725,7 @@ mod config_issue_tests {
         // address and this test is the only thing that says so.
         let http = std::sync::Arc::new(RecordingHttp {
             urls: std::sync::Mutex::new(Vec::new()),
+            models: std::sync::Mutex::new(Vec::new()),
         });
         let mut first = usable();
         first.provider.base_url = "http://one.test".into();
@@ -1716,9 +1736,14 @@ mod config_issue_tests {
             config: config.clone(),
         };
 
-        let req = openclicky_core::ports::ChatRequest::simple("m", "s", "u");
+        // A task runner built before onboarding still has the empty startup model.
+        let req = openclicky_core::ports::ChatRequest::simple("", "s", "u");
         chat.complete(&req).unwrap();
-        config.write().unwrap().provider.base_url = "http://two.test".into();
+        {
+            let mut cfg = config.write().unwrap();
+            cfg.provider.base_url = "http://two.test".into();
+            cfg.provider.deep_model = "chosen-deep".into();
+        }
         chat.complete(&req).unwrap();
 
         let urls = http.urls.lock().unwrap().clone();
@@ -1737,6 +1762,19 @@ mod config_issue_tests {
             "the second call must use the saved address, got: {}",
             urls[1]
         );
+        assert_eq!(
+            *http.models.lock().unwrap(),
+            vec![
+                serde_json::json!("gpt-4o-mini"),
+                serde_json::json!("chosen-deep"),
+            ]
+        );
+        *config.write().unwrap() = Config::default();
+        assert!(matches!(
+            chat.complete(&req),
+            Err(openclicky_core::error::Error::NoModel)
+        ));
+        assert_eq!(http.urls.lock().unwrap().len(), 2);
     }
 
     fn scratch(name: &str) -> PathBuf {
