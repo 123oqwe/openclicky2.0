@@ -125,6 +125,9 @@ pub struct PendingCall {
 pub struct Checkpoint {
     pub version: u32,
     pub step: u32,
+    /// The scheduled run still awaiting its first terminal outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_id: Option<String>,
     /// The goal restated in the model's own words, re-read every step.
     pub goal_notes: String,
     pub facts: Vec<String>,
@@ -143,6 +146,7 @@ impl Default for Checkpoint {
         Self {
             version: 1,
             step: 0,
+            routine_id: None,
             goal_notes: String::new(),
             facts: Vec::new(),
             pending_question: None,

@@ -1,10 +1,79 @@
-//! Routine storage.
-//!
-//! These seven methods share a table and a subject; nothing here reads or writes
-//! anything the rest of the store does not. Split out so `mod.rs` stops being the
-//! file every change has to open, not because the SQL changed.
+//! Routine storage and the task transitions that affect a routine.
 
 use super::*;
+use crate::agent::TaskState;
+use crate::routines::{outcome_of, RunOutcome};
+
+// Paused tasks still belong to their routine and can resume on another runner.
+const UNFINISHED_TASKS: &str = "
+    SELECT id, epoch, CASE WHEN json_valid(checkpoint_json)
+                      THEN json_extract(checkpoint_json, '$.routine_id') END AS routine_id
+      FROM tasks WHERE state IN ('queued','running','paused','waiting_user','waiting_approval')";
+
+fn exec_claim(
+    conn: &Connection,
+    id: &str,
+    expected_next_run_at: Option<DateTime<Utc>>,
+    next_run_at: DateTime<Utc>,
+    run_count: i64,
+) -> Result<bool> {
+    let n = conn
+        .execute(
+            "UPDATE routines SET next_run_at = ?1, run_count = ?2
+               WHERE id = ?3 AND next_run_at IS ?4 AND enabled = 1 AND failures < 3",
+            params![
+                next_run_at.to_rfc3339(),
+                run_count,
+                id,
+                expected_next_run_at.map(|t| t.to_rfc3339())
+            ],
+        )
+        .map_err(map_err)?;
+    Ok(n == 1)
+}
+
+fn exec_outcome(conn: &Connection, id: &str, outcome: RunOutcome, why: &str) -> Result<()> {
+    match outcome {
+        RunOutcome::Succeeded => {
+            conn.execute("UPDATE routines SET failures = 0 WHERE id = ?1", [id])
+                .map_err(map_err)?;
+        }
+        RunOutcome::Failed => {
+            conn.execute(
+                "UPDATE routines SET failures = failures + 1, last_result = ?2 WHERE id = ?1",
+                [id, why],
+            )
+            .map_err(map_err)?;
+        }
+        RunOutcome::Neutral => {}
+    }
+    Ok(())
+}
+
+/// Read the stored link before the terminal checkpoint clears it. A replay of
+/// the same epoch can no longer find an unfinished task to count.
+pub(super) fn settle_routine(conn: &Connection, update: &TaskStateUpdate) -> Result<()> {
+    let outcome = outcome_of(TaskState::parse(&update.state)?);
+    if outcome == RunOutcome::Neutral {
+        return Ok(());
+    }
+    let id: Option<String> = conn
+        .query_row(
+            &format!(
+                "SELECT routine_id FROM ({UNFINISHED_TASKS})
+                  WHERE id = ?1 AND epoch = ?2 AND typeof(routine_id) = 'text'"
+            ),
+            params![update.task_id, update.expected_epoch],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_err)?;
+    if let Some(id) = id {
+        let why = update.error_code.as_deref().unwrap_or(&update.state);
+        exec_outcome(conn, &id, outcome, why)?;
+    }
+    Ok(())
+}
 
 impl Store {
     pub fn upsert_routine(&self, r: &RoutineRow) -> Result<()> {
@@ -24,20 +93,6 @@ impl Store {
         Ok(())
     }
 
-    /// Move a routine's slot without touching its failure streak.
-    ///
-    /// Targeted updates, not `upsert_routine` with a stale snapshot: a row read before
-    /// the run still carries the slot that run consumed, and writing it back made the
-    /// routine due again on the next tick.
-    /// Move a routine's clock forward only if it still reads what the caller saw.
-    ///
-    /// Two schedulers — the desktop shell and `openclicky daemon` — can read the same
-    /// due row before either advances it, and each would then create a task for one
-    /// slot. The `AND` is what makes one of them lose: SQLite reports how many rows
-    /// the statement touched, and only a 1 means this caller now owns that slot.
-    ///
-    /// A plain `advance_routine` cannot do this, and is kept for the paths that are
-    /// not competing for a row (a completion, a pause).
     /// Give back a slot this caller claimed and could not use.
     ///
     /// Only if nobody moved the row since: `next_run_at` has to still read what the claim
@@ -77,23 +132,74 @@ impl Store {
         run_count: i64,
     ) -> Result<bool> {
         let conn = self.write_guard()?;
-        let n = conn
+        exec_claim(&conn, id, expected_next_run_at, next_run_at, run_count)
+    }
+
+    /// Claim the slot and persist its prepared task together. Only a new task
+    /// needs dispatch. An unfinished run takes precedence over a full queue.
+    pub(crate) fn claim_and_queue(
+        &self,
+        routine: &RoutineRow,
+        next: DateTime<Utc>,
+        task: Result<TaskRow>,
+    ) -> Result<Option<String>> {
+        let mut conn = self.write_guard()?;
+        let tx = conn.transaction().map_err(map_err)?;
+        if !exec_claim(
+            &tx,
+            &routine.id,
+            routine.next_run_at,
+            next,
+            routine.run_count + 1,
+        )? {
+            return Ok(None);
+        }
+        let skipped = tx
             .execute(
-                // `enabled = 1` is part of the claim, not just of the due-list read:
-                // `routine pause` can land between a tick reading the row and claiming
-                // it, and a claim that ignored the flag would enqueue a routine the user
-                // had just switched off.
-                "UPDATE routines SET next_run_at = ?1, run_count = ?2
-                   WHERE id = ?3 AND next_run_at IS ?4 AND enabled = 1",
-                params![
-                    next_run_at.to_rfc3339(),
-                    run_count,
-                    id,
-                    expected_next_run_at.map(|t| t.to_rfc3339())
-                ],
+                &format!(
+                    "UPDATE routines SET last_result = 'skipped', run_count = ?2
+                      WHERE id = ?1 AND EXISTS (
+                          SELECT 1 FROM ({UNFINISHED_TASKS}) WHERE routine_id = ?1
+                      )"
+                ),
+                params![routine.id, routine.run_count],
             )
             .map_err(map_err)?;
-        Ok(n == 1)
+        if skipped == 1 {
+            tx.commit().map_err(map_err)?;
+            return Ok(None);
+        }
+        let queued = match task {
+            Ok(row) => exec_enqueue(&tx, &row)?.then_some(row.id),
+            Err(e) => {
+                tx.execute(
+                    "UPDATE routines SET next_run_at = ?2, run_count = ?3 WHERE id = ?1",
+                    params![
+                        routine.id,
+                        routine.next_run_at.map(|t| t.to_rfc3339()),
+                        routine.run_count
+                    ],
+                )
+                .map_err(map_err)?;
+                exec_outcome(&tx, &routine.id, RunOutcome::Failed, e.code())?;
+                None
+            }
+        };
+        tx.commit().map_err(map_err)?;
+        Ok(queued)
+    }
+
+    pub(crate) fn apply_routine_outcome(
+        &self,
+        id: &str,
+        outcome: RunOutcome,
+        why: &str,
+    ) -> Result<()> {
+        if outcome == RunOutcome::Neutral {
+            return Ok(());
+        }
+        let conn = self.write_guard()?;
+        exec_outcome(&conn, id, outcome, why)
     }
 
     pub fn advance_routine(

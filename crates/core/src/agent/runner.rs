@@ -136,21 +136,6 @@ impl TaskRunner {
         }
     }
 
-    fn active_task_count(&self) -> Result<usize> {
-        let rows = self.deps.store.list_tasks(None)?;
-        Ok(rows
-            .iter()
-            .filter(|r| {
-                // Fail closed: a row whose state will not parse may still be
-                // holding a slot, and freeing it silently is how three stuck
-                // tasks lock the queue.
-                TaskState::parse(&r.state)
-                    .map(|s| s.is_active())
-                    .unwrap_or(true)
-            })
-            .count())
-    }
-
     fn emit(&self, e: crate::AppEvent) {
         if let Some(f) = &self.deps.events {
             f(e);
@@ -158,6 +143,36 @@ impl TaskRunner {
     }
 
     pub fn create(&self, goal: &str) -> Result<Task> {
+        let task = self.prepare_task(goal, None)?;
+        self.deps.store.queue_task(&to_row(&task)?)?;
+        self.notify_created(&task.id);
+        Ok(task)
+    }
+
+    /// Append only tasks whose queue row and schedule advance committed together.
+    /// Start those tasks even if a later routine returns an error.
+    pub fn schedule_due_into(
+        &self,
+        now: DateTime<chrono::Local>,
+        budget_ok: bool,
+        fired: &mut Vec<(crate::store::RoutineRow, String)>,
+    ) -> Result<()> {
+        let store = &self.deps.store;
+        let enqueue = |routine: &crate::store::RoutineRow| {
+            let next = crate::routines::next_slot(routine, now);
+            let row = self
+                .prepare_task(&routine.task_template, Some(routine.id.clone()))
+                .and_then(|task| to_row(&task));
+            let queued = store.claim_and_queue(routine, next, row)?;
+            if let Some(id) = &queued {
+                self.notify_created(id);
+            }
+            Ok(queued)
+        };
+        crate::routines::tick_into(store, now, true, true, budget_ok, &enqueue, fired)
+    }
+
+    fn prepare_task(&self, goal: &str, routine_id: Option<String>) -> Result<Task> {
         let goal = goal.trim();
         if goal.is_empty() {
             return Err(Error::BadRequest(Reason::new(
@@ -165,18 +180,16 @@ impl TaskRunner {
                 "the task goal is empty",
             )));
         }
-        // At most MAX_ACTIVE tasks in flight. Without this the queue grows
-        // without bound and every one of them spends budget (INV-8).
-        if self.active_task_count()? >= MAX_ACTIVE_TASKS {
-            return Err(Error::QueueFull);
-        }
         let now = self.deps.clock.now();
-        let task = Task {
+        Ok(Task {
             id: uuid::Uuid::new_v4().to_string(),
             name: Task::short_name(goal),
             goal: goal.to_string(),
             state: TaskState::Queued,
-            checkpoint: Checkpoint::default(),
+            checkpoint: Checkpoint {
+                routine_id,
+                ..Checkpoint::default()
+            },
             created_at: now,
             updated_at: now,
             epoch: 1,
@@ -186,16 +199,17 @@ impl TaskRunner {
             error_code: None,
             owner: self.instance.clone(),
             retries: 0,
-        };
-        self.deps.store.upsert_task(&to_row(&task)?)?;
-        let ws = self.deps.workspace.join("tasks").join(&task.id);
+        })
+    }
+
+    fn notify_created(&self, id: &str) {
+        let ws = self.deps.workspace.join("tasks").join(id);
         std::fs::create_dir_all(&ws).ok();
         self.emit(crate::AppEvent::TaskUpdated {
-            id: task.id.clone(),
-            state: task.state,
+            id: id.to_string(),
+            state: TaskState::Queued,
             message: "已创建".into(),
         });
-        Ok(task)
     }
 
     pub fn get(&self, id: &str) -> Result<Task> {
@@ -265,6 +279,10 @@ impl TaskRunner {
         }
         if code.is_some() {
             task.error_code = code;
+        }
+        if next.is_terminal() {
+            // commit_turn settles the old checkpoint. A manual retry starts unlinked.
+            task.checkpoint.routine_id = None;
         }
         let row = to_row(task)?;
         let update = TaskStateUpdate {
@@ -1310,22 +1328,20 @@ impl TaskRunner {
         let cutoff = now - WAITING_TIMEOUT;
         let mut expired = Vec::new();
         for row in self.deps.store.stale_waiting(cutoff)? {
-            let Ok(mut task) = from_row(row) else {
-                continue;
-            };
-            task.epoch += 1;
-            task.state = TaskState::Paused;
-            task.error_code = Some(crate::error::TaskCode::WaitingTimeout.as_str().into());
-            task.result = Some("等太久了，任务已暂停。需要的话重新开始。".into());
-            task.updated_at = now;
-            self.deps.store.upsert_task(&to_row(&task)?)?;
-            self.deps.store.clear_waiting(&task.id)?;
-            self.emit(crate::AppEvent::TaskUpdated {
-                id: task.id.clone(),
-                state: task.state,
-                message: task.result.clone().unwrap_or_default(),
-            });
-            expired.push(task.id);
+            let message = "等太久了，任务已暂停。需要的话重新开始。";
+            if self.deps.store.park_if_unchanged(
+                &row,
+                crate::error::TaskCode::WaitingTimeout.as_str(),
+                message,
+                now,
+            )? {
+                self.emit(crate::AppEvent::TaskUpdated {
+                    id: row.id.clone(),
+                    state: TaskState::Paused,
+                    message: message.into(),
+                });
+                expired.push(row.id);
+            }
         }
         Ok(expired)
     }
@@ -1369,16 +1385,14 @@ impl TaskRunner {
                 Some(h) => now.signed_duration_since(h) > Duration::minutes(20),
                 None => now.signed_duration_since(row.updated_at) > Duration::minutes(20),
             };
-            if stale {
-                let Ok(mut task) = from_row(row) else {
-                    continue;
-                };
-                task.epoch += 1;
-                task.state = TaskState::Paused;
-                task.error_code = Some(crate::error::TaskCode::Interrupted.as_str().into());
-                task.result = Some("上次运行被中断，可以重试".into());
-                task.updated_at = now;
-                self.deps.store.upsert_task(&to_row(&task)?)?;
+            if stale
+                && self.deps.store.park_if_unchanged(
+                    &row,
+                    crate::error::TaskCode::Interrupted.as_str(),
+                    "上次运行被中断，可以重试",
+                    now,
+                )?
+            {
                 recovered += 1;
             }
         }

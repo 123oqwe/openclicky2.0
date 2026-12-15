@@ -1222,33 +1222,19 @@ fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
         );
         let budget_ok = meter.can_start(chrono::Utc::now()).unwrap_or(false);
         let mut fired = Vec::new();
-        let tick_result = openclicky_core::routines::tick_into(
-            &app.store,
-            now,
-            true,
-            true,
-            budget_ok,
-            &|goal: &str| runner.create(goal).map(|t| t.id),
-            &mut fired,
-        );
+        let tick_result = runner.schedule_due_into(now, budget_ok, &mut fired);
         for (routine, task_id) in fired {
             println!("routine {} fired as task {task_id}", routine.name);
             match runner.run(&task_id, &cancel) {
                 Ok(done) => {
                     let outcome = done
                         .error_code
-                        .clone()
-                        .or_else(|| done.result.clone())
+                        .or(done.result)
                         .unwrap_or_else(|| format!("{:?}", done.state));
-                    if let Err(e) = openclicky_core::routines::record_outcome(
-                        &app.store, &routine, done.state, &outcome,
-                    ) {
-                        eprintln!("could not save the routine outcome ({})", e.code());
-                    }
                     println!("  {outcome}");
                 }
                 Err(e) => {
-                    eprintln!("could not read the routine task outcome ({})", e.code());
+                    eprintln!("could not run the routine task ({})", e.code());
                 }
             }
         }

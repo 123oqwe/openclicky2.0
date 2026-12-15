@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput};
-use openclicky_core::agent::{Checkpoint, TaskRunner, TaskState};
+use openclicky_core::agent::{Checkpoint, TaskRunner};
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
 use openclicky_core::dictation::DictationEngine;
@@ -16,7 +16,6 @@ use openclicky_core::hotkey::{Binding, Gesture, Modifier};
 use openclicky_core::memory::Memory;
 use openclicky_core::ports::*;
 use openclicky_core::providers;
-use openclicky_core::routines::record_outcome;
 use openclicky_core::store::{Store, TaskRow};
 use openclicky_core::tools::{Registry, Risk};
 use openclicky_core::usage::UsageMeter;
@@ -229,32 +228,6 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
         },
         checkpoint_error,
     }
-}
-
-/// Watch for up to an hour, including while a task is paused or waiting.
-fn watch_routine_run(
-    store: Arc<Store>,
-    task_id: String,
-    routine: openclicky_core::store::RoutineRow,
-) {
-    std::thread::spawn(move || {
-        for _ in 0..360 {
-            std::thread::sleep(std::time::Duration::from_secs(10));
-            let Ok(Some(row)) = store.task(&task_id) else {
-                continue;
-            };
-            let Ok(state) = TaskState::parse(&row.state) else {
-                continue;
-            };
-            if !state.is_terminal() {
-                continue;
-            }
-            if let Err(e) = record_outcome(&store, &routine, state, "任务失败") {
-                eprintln!("could not save the routine outcome ({})", e.code());
-            }
-            return;
-        }
-    });
 }
 
 pub(crate) fn spawn_run(state: &AppState, id: String, input: TaskInput) {
@@ -1217,18 +1190,9 @@ fn main() {
                     .can_start(chrono::Utc::now())
                     .unwrap_or(false);
                 let mut fired = Vec::new();
-                let tick_result = openclicky_core::routines::tick_into(
-                    &state.store,
-                    now,
-                    true,
-                    true,
-                    budget_ok,
-                    &|goal: &str| state.runner.create(goal).map(|t| t.id),
-                    &mut fired,
-                );
-                for (routine, task_id) in fired {
-                    spawn_run(&state, task_id.clone(), TaskInput::NoScreen);
-                    watch_routine_run(state.store.clone(), task_id, routine);
+                let tick_result = state.runner.schedule_due_into(now, budget_ok, &mut fired);
+                for (_, task_id) in fired {
+                    spawn_run(&state, task_id, TaskInput::NoScreen);
                 }
                 if let Err(e) = tick_result {
                     eprintln!("could not finish scheduling routines ({})", e.code());

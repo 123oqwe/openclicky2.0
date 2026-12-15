@@ -185,7 +185,8 @@ pub fn due_now(
 }
 
 /// Return the tasks queued in one scheduler pass.
-/// Use [`tick_into`] to dispatch earlier tasks if a later routine fails.
+/// For an external queue, claim before invoking the callback. The built-in
+/// runner can insert its task in the same transaction as the claim.
 pub fn tick(
     store: &crate::store::Store,
     now: DateTime<Local>,
@@ -195,43 +196,57 @@ pub fn tick(
     enqueue: &dyn Fn(&str) -> Result<String>,
 ) -> Result<Vec<(crate::store::RoutineRow, String)>> {
     let mut fired = Vec::new();
-    tick_into(store, now, online, awake, budget_ok, enqueue, &mut fired)?;
+    let dispatch = |routine: &crate::store::RoutineRow| {
+        let Some(written) = claim(store, routine, now)? else {
+            return Ok(None);
+        };
+        match enqueue(&routine.task_template) {
+            Ok(task_id) => Ok(Some(task_id)),
+            // A full queue consumes the slot without adding a strike.
+            Err(Error::QueueFull) => Ok(None),
+            Err(e) => {
+                let recorded = mark_failed(store, routine, &e.user_message());
+                store.release_claim(
+                    &routine.id,
+                    written,
+                    routine.next_run_at,
+                    routine.run_count,
+                )?;
+                recorded?;
+                Ok(None)
+            }
+        }
+    };
+    tick_into(store, now, online, awake, budget_ok, &dispatch, &mut fired)?;
     Ok(fired)
 }
 
-/// Append each queued task to `fired`. Dispatch these tasks even if this returns
-/// an error, since a later store failure cannot undo an earlier enqueue.
-pub fn tick_into(
+/// Keep earlier enqueues available to the caller if a later dispatch fails.
+pub(crate) fn tick_into(
     store: &crate::store::Store,
     now: DateTime<Local>,
     online: bool,
     awake: bool,
     budget_ok: bool,
-    enqueue: &dyn Fn(&str) -> Result<String>,
+    dispatch: &dyn Fn(&crate::store::RoutineRow) -> Result<Option<String>>,
     fired: &mut Vec<(crate::store::RoutineRow, String)>,
 ) -> Result<()> {
     for routine in due_now(store, now, online, awake, budget_ok)? {
-        // The desktop and daemon can both read the same due slot.
-        let Some(written) = claim(store, &routine, now)? else {
-            continue;
-        };
-        match enqueue(&routine.task_template) {
-            Ok(task_id) => fired.push((routine, task_id)),
-            // A full queue consumes the slot without adding a strike.
-            Err(e) if e.code() == "E_QUEUE" => continue,
-            Err(e) => {
-                mark_failed(store, &routine, &e.user_message())?;
-                // Let the next tick retry this slot.
-                let _ = store.release_claim(
-                    &routine.id,
-                    written,
-                    routine.next_run_at,
-                    routine.run_count,
-                );
-            }
+        if let Some(task_id) = dispatch(&routine)? {
+            fired.push((routine, task_id));
         }
     }
     Ok(())
+}
+
+pub(crate) fn next_slot(
+    routine: &crate::store::RoutineRow,
+    now: DateTime<Local>,
+) -> DateTime<chrono::Utc> {
+    parse(&routine.schedule)
+        .map(|s| next_run(&s, now))
+        .unwrap_or_else(|_| now + Duration::days(1))
+        .with_timezone(&chrono::Utc)
 }
 
 /// Return the next run time written by this claim, or `None` if the slot changed.
@@ -240,10 +255,7 @@ pub fn claim(
     routine: &crate::store::RoutineRow,
     now: DateTime<Local>,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
-    let next = parse(&routine.schedule)
-        .map(|s| next_run(&s, now))
-        .unwrap_or_else(|_| now + Duration::days(1))
-        .with_timezone(&chrono::Utc);
+    let next = next_slot(routine, now);
     let won = store.claim_routine(
         &routine.id,
         routine.next_run_at,
@@ -293,7 +305,8 @@ pub fn mark_succeeded(
     store: &crate::store::Store,
     routine: &crate::store::RoutineRow,
 ) -> Result<()> {
-    store.set_routine_failures(&routine.id, 0, routine.last_result.as_deref())
+    record_outcome(store, routine, crate::agent::TaskState::Completed, "")?;
+    Ok(())
 }
 
 /// A run that failed counts towards the three-strike pause.
@@ -302,7 +315,8 @@ pub fn mark_failed(
     routine: &crate::store::RoutineRow,
     why: &str,
 ) -> Result<()> {
-    store.set_routine_failures(&routine.id, routine.failures + 1, Some(why))
+    record_outcome(store, routine, crate::agent::TaskState::Failed, why)?;
+    Ok(())
 }
 
 /// How a task state affects its routine's failure streak.
@@ -327,18 +341,14 @@ pub fn outcome_of(state: crate::agent::TaskState) -> RunOutcome {
 }
 
 /// Apply the task's outcome. A canceled task is terminal but neutral.
-pub fn record_outcome(
+fn record_outcome(
     store: &crate::store::Store,
     routine: &crate::store::RoutineRow,
     state: crate::agent::TaskState,
     why: &str,
 ) -> Result<RunOutcome> {
     let outcome = outcome_of(state);
-    match outcome {
-        RunOutcome::Succeeded => mark_succeeded(store, routine)?,
-        RunOutcome::Failed => mark_failed(store, routine, why)?,
-        RunOutcome::Neutral => {}
-    }
+    store.apply_routine_outcome(&routine.id, outcome, why)?;
     Ok(outcome)
 }
 
@@ -782,9 +792,10 @@ mod tests {
         let first = due_row("r1", now);
         store.upsert_routine(&first).unwrap();
         store.upsert_routine(&due_row("r2", now)).unwrap();
-        let enqueue = |_: &str| {
+        let enqueue = |routine: &crate::store::RoutineRow| {
+            assert!(claim(&store, routine, now)?.is_some());
             store.drop_table_for_test("routines").unwrap();
-            Ok("task-1".to_string())
+            Ok(Some("task-1".to_string()))
         };
 
         let mut fired = Vec::new();
@@ -924,7 +935,7 @@ mod tests {
 
     #[test]
     fn two_dispatchers_reading_one_due_row_enqueue_it_once() {
-        // The window and the daemon both call `tick` now. The desktop used to call
+        // Both schedulers claim before inserting. The desktop used to call
         // `due_now` + `create` + `mark_ran`, so a window and a daemon could each read
         // the same due row and enqueue the same slot twice.
         let now = at(2026, 11, 30, 10, 0);
