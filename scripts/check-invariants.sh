@@ -177,6 +177,7 @@ python3 scripts/check-transitions.py --self-test >/dev/null \
       # audit trail with its own reason (#73). One call site, guarded, not per step.
       *'crates/core/src/agent/runner.rs'*) ;;
       *'apps/cli/src/main.rs'*|*'apps/desktop/src/main.rs'*) ;;          # selftest: user-initiated Calibration
+      *'apps/desktop/src/lifecycle.rs'*) ;;                             # the same selftest, moved in #33
       *) echo "VIOLATION: capture outside the allowed call sites: $line"; fail=1 ;;
     esac
   done <<< "$calls"
