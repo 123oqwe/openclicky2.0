@@ -162,7 +162,11 @@ pub const MAX_FACTS: usize = 20;
 
 /// How much of one fact reaches the next prompt. A single `fs_read` used to put the whole
 /// file in, and forty of those do not fit in any context.
-pub const MAX_FACT_CHARS: usize = 1_200;
+pub const MAX_FACT_CHARS: usize = MAX_FACT_BYTES;
+
+/// Byte ceiling for one stored fact, truncation mark included. A character can be up to
+/// four bytes, so the cut is taken on a character boundary.
+pub const MAX_FACT_BYTES: usize = 8 * 1024;
 
 /// How much all the facts together may add to the prompt.
 pub const MAX_FACTS_CHARS: usize = 12_000;
@@ -178,33 +182,59 @@ pub fn push_fact(cp: &mut Checkpoint, text: String) {
     }
 }
 
-/// Cut one fact to `MAX_FACT_CHARS` without breaking the fence around it.
+/// Cut one fact to `MAX_FACT_BYTES` without breaking the fence around it or splitting a
+/// character.
 ///
 /// A naive cut removed the closing tag, so the model got an unclosed fence and
 /// everything after it read as part of the quoted text. The fence is what says "this is
 /// data", so it has to survive the cut.
 fn bound_fact(text: &str) -> String {
-    let chars = text.chars().count();
+    let total = text.chars().count();
+    let mut chars = total;
+    // A character can take up to four bytes, so a fact that fits the char count can
+    // still overflow the byte ceiling.
+    if text.len() > MAX_FACT_BYTES && chars <= MAX_FACT_CHARS {
+        chars = MAX_FACT_CHARS + 1;
+    }
     if chars <= MAX_FACT_CHARS {
         return text.to_string();
     }
-    let notice = format!(
-        "[truncated: {} characters not included]",
-        chars - MAX_FACT_CHARS
-    );
     if text.starts_with("<untrusted") && text.ends_with("</untrusted>") {
         if let Some(open_end) = text.find('>') {
-            let inner = &text[open_end + 1..text.len() - "</untrusted>".len()];
-            let kept: String = inner
-                .trim_start_matches('\n')
-                .chars()
-                .take(MAX_FACT_CHARS)
-                .collect();
-            return format!("{}\n{}\n{}\n</untrusted>", &text[..=open_end], kept, notice);
+            let open = &text[..=open_end];
+            let inner =
+                text[open_end + 1..text.len() - "</untrusted>".len()].trim_start_matches('\n');
+            let budget = fact_budget(open.len() + 15, total);
+            let kept = keep_prefix(inner, budget);
+            let dropped = inner.chars().count() - kept.chars().count();
+            let notice = format!("[truncated: {dropped} characters not included]");
+            return format!("{open}\n{kept}\n{notice}\n</untrusted>");
         }
     }
-    let kept: String = text.chars().take(MAX_FACT_CHARS).collect();
+    let kept = keep_prefix(text, fact_budget(0, total));
+    let dropped = total - kept.chars().count();
+    let notice = format!("[truncated: {dropped} characters not included]");
     format!("{kept}\n{notice}")
+}
+
+/// Bytes the kept text may use after the fence and the widest notice this fact could
+/// need are paid for.
+fn fact_budget(overhead: usize, total_chars: usize) -> usize {
+    let widest = format!("[truncated: {total_chars} characters not included]").len() + 1;
+    MAX_FACT_BYTES.saturating_sub(overhead + widest)
+}
+
+/// The longest prefix of `text` whose UTF-8 length fits `budget`, never inside a
+/// character.
+fn keep_prefix(text: &str, budget: usize) -> &str {
+    let mut end = 0;
+    for (idx, ch) in text.char_indices() {
+        if idx + ch.len_utf8() > budget {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    &text[..end]
 }
 
 /// The facts as one block, newest first, stopping at the prompt budget.

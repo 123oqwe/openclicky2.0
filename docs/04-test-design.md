@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 194 条：已实现 181、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 197 条：已实现 184、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -127,6 +127,8 @@
 | TC-AGT-007 | 循环检测停止任务 | TC-AGT-007 | **已实现** | `crates/core/tests/e2e_agent.rs::a_repeated_read_is_steered_before_it_stops_the_task` | 当前是 Failed(loop)，规范要求改道 + 事件（F3） |
 | TC-AGT-008 | shell 关闭时拒绝 | TC-AGT-008 | **已实现** | `crates/core/tests/e2e_agent.rs::shell_is_denied_when_disabled` | — |
 | TC-AGT-009 | 状态机转换表 | TC-AGT-009 | **已实现** | `crates/core/src/agent/mod.rs::transitions_follow_the_table` | 覆盖 SDD 表全部允许/禁止边 |
+| TC-AGT-012 | 任务读屏后，那一屏进入下一次请求，工具清单保留全部工具 | TC-AGT-012 | **已实现** | `crates/core/tests/e2e_agent.rs::a_task_reads_the_screen_and_the_next_request_carries_the_image` | 模拟采集：门禁多开一次，第二条请求带图且 12 个工具都在 |
+| TC-PRIV-003 | 没有采集门禁时 screen_read 明确失败，不抓屏 | TC-PRIV-003 | **已实现** | `crates/core/tests/e2e_agent.rs::screen_read_without_a_gate_is_refused_not_silently_captured` | ToolCtx 无 screen/gate，返回 Failed，FakeScreen 采集计数为零 |
 | TC-RTN-001 | 条件不满足等待 | TC-RTN-001 | **已实现** | `crates/core/src/routines.rs::wakes_up_only_when_conditions_are_met` | — |
 | TC-RTN-002 | 三连失败暂停 | TC-RTN-002 | **已实现** | `crates/core/src/routines.rs::wakes_up_only_when_conditions_are_met` | — |
 | TC-RTN-003 | 时间表解析与下次触发 | TC-RTN-003 | **已实现** | `crates/core/src/routines.rs::weekly_picks_the_next_matching_day` | — |
@@ -231,6 +233,7 @@
 | TC-AGENT-007 | 所有者是进程实例，重试次数真实计数且到顶会说明 | TC-AGENT-007 | **已实现** | `crates/core/tests/e2e_agent.rs::a_stale_resume_cannot_lift_a_row_twice` | 两个字段都不再是常量；resume_failed 是条件写 |
 | TC-QUEUE-001 | 从未开始的任务不占队列名额，启动时全部释放 | TC-QUEUE-001 | **已实现** | `crates/core/tests/e2e_agent.rs::a_task_that_never_started_stops_holding_a_slot` | park_queued_older_than 的两个入口都在这里 |
 | TC-TOOL-005 | 一条事实既有条数上限也有长度上限，超了就说 | TC-TOOL-005 | **已实现** | `crates/core/tests/e2e_agent.rs::facts_are_bounded_by_count_size_and_prompt_budget` | push_fact/facts_block 三条上限都在这里 |
+| TC-TOOL-006 | 200KB 工具结果进入事实前在 8KB 处按字符边界截断并标出 | TC-TOOL-006 | **已实现** | `crates/core/tests/e2e_agent.rs::a_fact_from_a_long_tool_result_is_cut_at_8kb_with_a_mark` | fs_read 200KB 文件，事实 ≤ 8192 字节且带 truncated 标记 |
 | TC-TOOL-002 | 工具跑的命令有上限，取消能杀掉整个进程组 | TC-TOOL-002 | **部分** | `crates/platform/src/commands.rs::the_commands_own_children_die_with_it` | 真子进程；同文件另有超时、取消、管道容量、TERM 免疫四条。Windows 没有进程组，孙子进程仍可能活着 |
 | TC-AUDIO-003 | 播放句柄被丢弃时必须杀掉子进程，而不是等它念完 | TC-AUDIO-003 | **已实现** | `crates/platform/src/tts.rs::dropping_the_handle_stops_the_child` | 退出应用后 `say` 不再变孤儿 |
 | TC-KEY-001 | 钥匙存储拒绝写入时保留原因 | TC-KEY-001 | **已实现** | `crates/platform/src/secrets.rs::a_refusal_keeps_the_backends_own_words` | degraded_reason 保留后端原话，#86 |
