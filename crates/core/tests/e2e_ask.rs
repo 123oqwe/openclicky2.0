@@ -383,6 +383,36 @@ fn a_failed_capture_ends_the_spoken_turn_and_allows_a_text_only_question() {
 }
 
 #[test]
+fn a_late_capture_failure_does_not_end_the_next_recording() {
+    use std::time::{Duration, Instant};
+
+    let h = harness(HarnessOpts::default());
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+
+    std::thread::scope(|scope| {
+        let mut displays = h.screen.displays.lock().unwrap();
+        displays.clear();
+        let previous = scope.spawn(|| engine.on_hotkey_up());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.screen.capture_count() == 0 {
+            assert!(Instant::now() < deadline, "capture did not start");
+            std::thread::yield_now();
+        }
+        engine.on_hotkey_down().unwrap();
+        drop(displays);
+        assert!(matches!(
+            previous.join().unwrap(),
+            Err(openclicky_core::Error::Internal(message)) if message == "no display"
+        ));
+    });
+
+    assert!(h.audio.is_recording());
+    assert_eq!(engine.state(), State::Listening);
+    assert!(h.chat.last_request().is_none());
+}
+
+#[test]
 fn pointing_on_a_negative_origin_display_uses_the_right_offset() {
     let h = harness(HarnessOpts {
         chat: vec![ScriptedChat::text("在左边那块屏。[POINT:100,100:left:1]")],
