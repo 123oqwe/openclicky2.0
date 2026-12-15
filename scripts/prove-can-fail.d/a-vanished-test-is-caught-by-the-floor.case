@@ -1,2 +1,2 @@
 platform: any
-a-vanished-test-is-caught-by-the-floor|python3 scripts/break-one.py scripts/test-floor "495" "1495"|python3 scripts/check-test-counts.py
+a-vanished-test-is-caught-by-the-floor|python3 scripts/break-one.py scripts/test-floor "596" "1596"|python3 scripts/check-test-counts.py
