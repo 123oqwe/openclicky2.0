@@ -109,11 +109,11 @@ pub(crate) fn reload_from_disk(path: &Path, config: &mut Config) -> Vec<String> 
 /// not, so a leftover test endpoint kept answering.
 pub(crate) fn apply_provider_target(config: &mut Config, typed: Option<&str>) {
     let Some(typed) = typed else { return };
-    let trimmed = typed.trim().trim_end_matches('/');
+    let trimmed = typed.trim();
     config.provider.base_url = if trimmed.is_empty() {
         config.provider.kind.default_base_url().to_string()
     } else {
-        trimmed.to_string()
+        trimmed.trim_end_matches('/').to_string()
     };
 }
 
@@ -128,6 +128,13 @@ pub(crate) fn provider_draft(
 ) -> Result<(Config, Option<SecretString>), String> {
     let mut config = Config::load_for_provider(path, loaded).map_err(|e| e.user_message())?;
     apply_provider_target(&mut config, address);
+    if let Some(issue) = config
+        .issues()
+        .into_iter()
+        .find(|issue| issue.field == "provider.base_url")
+    {
+        return Err(issue.text());
+    }
     let key = key.map(str::trim).filter(|k| !k.is_empty());
     let changed =
         config.provider.base_url.trim_end_matches('/') != loaded.base_url.trim_end_matches('/');
