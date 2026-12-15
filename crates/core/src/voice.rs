@@ -13,7 +13,9 @@ use crate::agent::runner::TaskInput;
 use crate::annotations::{self, ParsedReply};
 use crate::deps::Deps;
 use crate::error::{Error, Reason, Result};
-use crate::ports::{ChatMessage, ChatRequest, InjectOutcome, Role, SpeechOptions};
+use crate::ports::{
+    ChatMessage, ChatRequest, ChatResponse, InjectOutcome, Role, SpeechOptions, Spend,
+};
 use crate::privacy::CaptureReason;
 use crate::prompt::{self, PromptContext};
 use crate::router::{self, RouteInput};
@@ -103,11 +105,135 @@ fn token_meta(usage: crate::ports::Spend) -> Option<String> {
     Some(serde_json::Value::Object(meta).to_string())
 }
 
+struct VoiceState {
+    phase: State,
+    cancel: Arc<AtomicBool>,
+}
+
+impl VoiceState {
+    fn idle() -> Self {
+        Self {
+            phase: State::Idle,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn interrupt(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        *self = Self::idle();
+    }
+}
+
+struct VoiceRequest<'a> {
+    engine: &'a VoiceEngine,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for VoiceRequest<'_> {
+    fn drop(&mut self) {
+        let mut state = self.engine.state.lock().unwrap();
+        if Arc::ptr_eq(&state.cancel, &self.cancel) {
+            *state = VoiceState::idle();
+            drop(state);
+            self.engine.deps.emit(AppEvent::State(State::Idle));
+        }
+    }
+}
+
+impl VoiceRequest<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.cancelled() {
+            return Err(Error::State("已取消".into()));
+        }
+        Ok(())
+    }
+
+    fn advance(&self, phase: State) -> Result<()> {
+        let mut state = self.engine.state.lock().unwrap();
+        if !Arc::ptr_eq(&state.cancel, &self.cancel) || self.cancelled() {
+            return Err(Error::State("已取消".into()));
+        }
+        state.phase = phase;
+        drop(state);
+        self.engine.deps.emit(AppEvent::State(phase));
+        self.check()
+    }
+
+    fn publish_answer(&self, text: &str) -> Result<()> {
+        self.advance(State::Speaking)?;
+        self.engine.deps.emit(AppEvent::Answer {
+            text: text.to_string(),
+        });
+        self.check()
+    }
+
+    fn record_cancelled(
+        &self,
+        session_id: &str,
+        started_at: chrono::DateTime<Utc>,
+        usage: Option<Spend>,
+    ) -> Error {
+        let deps = &self.engine.deps;
+        if Arc::ptr_eq(&self.engine.cancel_token(), &self.cancel) {
+            deps.overlay.clear().ok();
+        }
+        // An interrupted request still owns its cost, even after another takes the screen.
+        let _ = deps.usage.record_cancelled_with(
+            &deps.store,
+            UsageKind::Voice,
+            session_id,
+            started_at,
+            deps.clock.now(),
+            usage.map(|u| (u.input_tokens, u.output_tokens)),
+        );
+        Error::State("已取消".into())
+    }
+
+    fn stream(
+        &self,
+        request: &ChatRequest,
+        captions: bool,
+        session_id: &str,
+        started_at: chrono::DateTime<Utc>,
+    ) -> Result<(ChatResponse, Option<u64>)> {
+        self.check()?;
+        let deps = &self.engine.deps;
+        let mut first_delta_at = None;
+        let mut on_delta = |delta: &str| {
+            if self.cancelled() {
+                return;
+            }
+            first_delta_at.get_or_insert_with(|| deps.clock.monotonic_ms());
+            if captions {
+                deps.emit(AppEvent::Subtitle {
+                    text: delta.to_string(),
+                });
+            }
+            if !self.cancelled() {
+                deps.emit(AppEvent::Delta {
+                    text: delta.to_string(),
+                });
+            }
+        };
+        match deps
+            .chat
+            .complete_stream(request, &mut on_delta, &|| self.cancelled())
+        {
+            Ok(response) => Ok((response, first_delta_at)),
+            Err(Error::Cancelled) => Err(self.record_cancelled(session_id, started_at, None)),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 pub struct VoiceEngine {
     deps: Arc<Deps>,
-    state: Mutex<State>,
+    state: Mutex<VoiceState>,
     conversation: Mutex<Option<Conversation>>,
-    cancel: Arc<AtomicBool>,
     /// The utterance currently playing, so a new press can stop it.
     speech: Mutex<Option<std::sync::Arc<dyn crate::ports::SpeechHandle>>>,
 }
@@ -116,9 +242,8 @@ impl VoiceEngine {
     pub fn new(deps: Arc<Deps>) -> Self {
         Self {
             deps,
-            state: Mutex::new(State::Idle),
+            state: Mutex::new(VoiceState::idle()),
             conversation: Mutex::new(None),
-            cancel: Arc::new(AtomicBool::new(false)),
             speech: Mutex::new(None),
         }
     }
@@ -128,40 +253,33 @@ impl VoiceEngine {
     }
 
     pub fn state(&self) -> State {
-        *self.state.lock().unwrap()
+        self.state.lock().unwrap().phase
     }
 
-    fn set_state(&self, s: State) {
-        *self.state.lock().unwrap() = s;
-        self.deps.emit(AppEvent::State(s));
+    fn begin_request(&self, state: &mut VoiceState) {
+        if state.phase != State::Idle {
+            state.interrupt();
+        }
+        stop_live(&self.speech);
     }
 
     /// Start a session. Called from the global hotkey handler.
     pub fn on_hotkey_down(&self) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        if *state == State::Listening {
+        if state.phase == State::Listening {
             return Ok(());
-        }
-        // Pressing the key while an answer is in flight interrupts it. The flag
-        // stays set until the next request starts (`begin_request`), so the
-        // in-flight stream actually observes the interruption instead of the
-        // reset wiping it out in the same breath.
-        if matches!(*state, State::Speaking | State::Thinking) {
-            self.cancel.store(true, Ordering::SeqCst);
         }
         // Cut the audio off before the microphone opens. The cancel flag stops the next
         // step, but `say` is a subprocess that keeps talking, and whatever it says next
         // is what this recording captures.
-        stop_live(&self.speech);
+        self.begin_request(&mut state);
         self.deps.audio.start()?;
-        *state = State::Listening;
+        state.phase = State::Listening;
         drop(state);
         self.deps.emit(AppEvent::State(State::Listening));
         Ok(())
     }
 
-    /// Reset the cancel flag for a brand new request. Safe because an interrupted
-    /// previous stream had the whole key-hold to notice its own cancellation.
     /// The session a turn belongs to. Reusing one for a while is what makes a
     /// follow-up a follow-up instead of a stranger's question.
     fn conversation_session(&self, kind: &str) -> Result<String> {
@@ -227,17 +345,15 @@ impl VoiceEngine {
     /// budget. Both leave the engine idle — a refused press has started nothing.
     /// `Thinking` is set between them, because a press that passes the length check
     /// has begun and the person should see that.
-    fn open_turn(&self, clip: &crate::ports::AudioClip) -> Result<()> {
+    fn open_turn(&self, clip: &crate::ports::AudioClip, turn: &VoiceRequest<'_>) -> Result<()> {
         if clip.duration_ms() < 200 {
-            self.set_state(State::Idle);
             return Err(Error::TooShort);
         }
-        self.set_state(State::Thinking);
+        turn.advance(State::Thinking)?;
         // Budget is checked before anything expensive: no capture, no STT, no
         // request when the day is spent (ADR-0010).
         let now = self.deps.clock.now();
         if !self.deps.usage.can_start(now)? {
-            self.set_state(State::Idle);
             return Err(Error::BudgetExhausted);
         }
         Ok(())
@@ -245,16 +361,14 @@ impl VoiceEngine {
 
     /// Authorise the capture, take it, and report how long it took.
     ///
-    /// The gate is opened here and closed before the result is handled, and any
-    /// capture failure or permission refusal leaves the engine idle rather than
-    /// thinking: a key press that cannot capture has not started a turn.
+    /// Close the gate before handling the result. The caller owns the state
+    /// transition because another press can interrupt a blocked capture.
     pub(crate) fn capture_for_hotkey(
         &self,
         started: u64,
     ) -> Result<(Vec<crate::ports::DisplayShot>, u64)> {
         // Capture is authorised here and nowhere else (TR-02).
         if !self.deps.permissions.screen_recording() {
-            self.set_state(State::Idle);
             return Err(Error::NoPermission(
                 crate::error::Permission::ScreenRecording,
             ));
@@ -263,22 +377,10 @@ impl VoiceEngine {
             let guard = self.deps.gate.authorize(CaptureReason::Hotkey);
             let result = self.deps.screen.capture_all(&guard);
             guard.close();
-            match result {
-                Ok(shots) => shots,
-                Err(err) => {
-                    self.set_state(State::Idle);
-                    return Err(err);
-                }
-            }
+            result?
         };
         let capture_ms = self.deps.clock.monotonic_ms().saturating_sub(started);
         Ok((shots, capture_ms))
-    }
-
-    fn begin_request(&self) {
-        // A new press interrupts the previous answer, spoken or streaming.
-        stop_live(&self.speech);
-        self.cancel.store(false, Ordering::SeqCst);
     }
 
     /// Write the question, the answer and the charge as one turn.
@@ -349,10 +451,9 @@ impl VoiceEngine {
         Ok((units, now))
     }
 
-    /// The raw cancel flag, for callers and tests that need to interrupt a
-    /// request from outside the engine.
+    /// The active request's flag, or the next request's flag when idle.
     pub fn cancel_token(&self) -> Arc<AtomicBool> {
-        self.cancel.clone()
+        self.state.lock().unwrap().cancel.clone()
     }
 
     /// The hotkey path's answer is consumed by the task runner, so this shorthand
@@ -375,22 +476,31 @@ impl VoiceEngine {
     ) -> Result<AskOutcome> {
         let started = self.deps.clock.monotonic_ms();
         let started_at = self.deps.clock.now();
+        let turn = {
+            let state = self.state.lock().unwrap();
+            (state.phase == State::Listening).then(|| VoiceRequest {
+                engine: self,
+                cancel: state.cancel.clone(),
+            })
+        };
         let clip = self.deps.audio.stop()?;
-        self.open_turn(&clip)?;
-        self.begin_request();
+        let turn = turn.ok_or_else(|| Error::State("已取消".into()))?;
+        self.open_turn(&clip, &turn)?;
 
         let config = self.deps.config_snapshot();
         let session_id = self.conversation_session("ask")?;
 
+        turn.check()?;
         let (shots, capture_ms) = self.capture_for_hotkey(started)?;
+        turn.check()?;
 
         let stt_started = self.deps.clock.monotonic_ms();
         let dict_hint = None;
         let transcript = self.deps.stt.transcribe(&clip, dict_hint)?;
         let stt_ms = self.deps.clock.monotonic_ms().saturating_sub(stt_started);
 
+        turn.check()?;
         if transcript.text.trim().is_empty() {
-            self.set_state(State::Idle);
             return Err(Error::EmptyAudio);
         }
         self.deps.emit(AppEvent::Transcript {
@@ -447,7 +557,6 @@ impl VoiceEngine {
         });
         let model = config.effective_model(tier);
         if model.is_empty() {
-            self.set_state(State::Idle);
             return Err(Error::NoModel);
         }
 
@@ -494,72 +603,9 @@ impl VoiceEngine {
             temperature: 0.3,
         };
 
-        let mut first_delta_at: Option<u64> = None;
-        let mut emitted = 0usize;
-        let response = {
-            let deps = self.deps.clone();
-            let cancel = self.cancel.clone();
-            let mut on_delta = |delta: &str| {
-                // A second key press stops the stream where it is.
-                if cancel.load(Ordering::SeqCst) {
-                    return;
-                }
-                if first_delta_at.is_none() {
-                    first_delta_at = Some(deps.clock.monotonic_ms());
-                }
-                emitted += delta.len();
-                if config.voice.captions {
-                    deps.emit(AppEvent::Subtitle {
-                        text: delta.to_string(),
-                    });
-                }
-                deps.emit(AppEvent::Delta {
-                    text: delta.to_string(),
-                });
-            };
-            let stop = || cancel.load(Ordering::SeqCst);
-            match self
-                .deps
-                .chat
-                .complete_stream(&request, &mut on_delta, &stop)
-            {
-                Ok(r) => r,
-                // A cancelled turn is what the user asked for, so it is not an
-                // error: the caller sees the same cancelled state it always did.
-                Err(Error::Cancelled) => {
-                    self.set_state(State::Idle);
-                    self.deps.overlay.clear().ok();
-                    // The ledger has to say a turn happened, or "I stopped it" means
-                    // "nothing was billed and nothing was written".
-                    let _ = self.deps.usage.record_cancelled(
-                        &self.deps.store,
-                        crate::usage::UsageKind::Voice,
-                        &session_id,
-                        started_at,
-                        self.deps.clock.now(),
-                    );
-                    return Err(Error::State("已取消".into()));
-                }
-                Err(e) => return Err(e),
-            }
-        };
-
-        // A cancel that lands after the stream finished is still a turn the user stopped,
-        // and it still has to reach the ledger: the answer was produced and paid for.
-        if self.cancel.load(Ordering::SeqCst) {
-            self.set_state(State::Idle);
-            self.deps.overlay.clear().ok();
-            let _ = self.deps.usage.record_cancelled_with(
-                &self.deps.store,
-                crate::usage::UsageKind::Voice,
-                &session_id,
-                started_at,
-                self.deps.clock.now(),
-                Some((response.usage.input_tokens, response.usage.output_tokens)),
-            );
-            return Err(Error::State("已取消".into()));
-        }
-
+        let (response, first_delta_at) =
+            turn.stream(&request, config.voice.captions, &session_id, started_at)?;
+        let cancelled = |_| turn.record_cancelled(&session_id, started_at, Some(response.usage));
         let parsed = annotations::parse_reply(&response.text, &displays, cursor_display);
         let plan_id = format!(
             "{}-{}",
@@ -568,20 +614,20 @@ impl VoiceEngine {
         );
         let plan = annotations::plan_from(&parsed, &displays, &plan_id);
 
-        self.set_state(State::Speaking);
-        self.deps.emit(AppEvent::Answer {
-            text: parsed.plain_text.clone(),
-        });
+        turn.publish_answer(&parsed.plain_text).map_err(cancelled)?;
         if let Some(p) = &plan {
             if let Err(e) = self.deps.overlay.show(p) {
+                turn.check().map_err(cancelled)?;
                 self.deps.emit(AppEvent::Notice {
                     code: "E_OVERLAY".into(),
                     message: e.user_message(),
                 });
             }
+            turn.check().map_err(cancelled)?;
             self.deps.emit(AppEvent::Annotations {
                 plan_id: p.plan_id.clone(),
             });
+            turn.check().map_err(cancelled)?;
         }
 
         let spoken = if parsed.plain_text.trim().is_empty() {
@@ -599,10 +645,19 @@ impl VoiceEngine {
             },
         ) {
             Ok(handle) => {
-                // Shared, and the wait happens outside the lock: the press that should cut
-                // this off takes the same lock, so waiting under it made "press again to
-                // stop the speech" wait for the speech to end on its own.
+                // A press can interrupt speak() before it returns a handle to stop.
+                let state = self.state.lock().unwrap();
+                if !Arc::ptr_eq(&state.cancel, &turn.cancel) || turn.cancelled() {
+                    drop(state);
+                    handle.cancel();
+                    return Err(turn.record_cancelled(
+                        &session_id,
+                        started_at,
+                        Some(response.usage),
+                    ));
+                }
                 *self.speech.lock().unwrap() = Some(handle.clone());
+                drop(state);
                 handle.wait();
                 let mut slot = self.speech.lock().unwrap();
                 if slot
@@ -613,6 +668,7 @@ impl VoiceEngine {
                 }
             }
             Err(e) => {
+                turn.check().map_err(cancelled)?;
                 speech_fallback = true;
                 self.deps.emit(AppEvent::Notice {
                     code: "E_TTS".into(),
@@ -620,6 +676,7 @@ impl VoiceEngine {
                 });
                 // A fallback answer was not dictated, so it must never be
                 // typed. Copying is the whole point of the fallback.
+                turn.check().map_err(cancelled)?;
                 if let Ok(InjectOutcome::CopiedOnly { replaced: true }) =
                     self.deps.injector.copy(&spoken)
                 {
@@ -627,6 +684,7 @@ impl VoiceEngine {
                     // it can go. Replacing a screenshot or a copied file is still a loss,
                     // and staying quiet about it is the part worth fixing here: the person
                     // can copy it again if they know.
+                    turn.check().map_err(cancelled)?;
                     self.deps.emit(AppEvent::Notice {
                         code: "E_CLIPBOARD_REPLACED".into(),
                         message: "答案已复制到剪贴板，剪贴板里原来的内容被替换了。".into(),
@@ -635,25 +693,7 @@ impl VoiceEngine {
             }
         }
 
-        // A press during playback sets the flag and stops the audio, and the answer it
-        // was reading has already been produced and paid for. Recording it as completed
-        // would bill a turn the user interrupted, so the cancelled row goes in here and
-        // the turn ends without being typed.
-        if self.cancel.load(Ordering::SeqCst) {
-            self.deps.emit(AppEvent::Subtitle {
-                text: spoken.clone(),
-            });
-            let _ = self.deps.usage.record_cancelled_with(
-                &self.deps.store,
-                UsageKind::Voice,
-                &session_id,
-                started_at,
-                self.deps.clock.now(),
-                Some((response.usage.input_tokens, response.usage.output_tokens)),
-            );
-            self.set_state(State::Idle);
-            return Err(Error::State("已取消".into()));
-        }
+        turn.check().map_err(cancelled)?;
 
         // Expose the answer on the clipboard only when we could not speak.
         if speech_fallback {
@@ -663,8 +703,10 @@ impl VoiceEngine {
             // Nothing is spoken over this plan, so "until the speech ends" would
             // mean milliseconds. Hand the overlay a duration instead.
             if plan.is_some() {
+                turn.check().map_err(cancelled)?;
                 let _ = self.deps.overlay.clear_after(UNSPOKEN_POINTER_MS);
             }
+            turn.check().map_err(cancelled)?;
         }
 
         let (units, now) = self.record_voice_turn(
@@ -679,14 +721,12 @@ impl VoiceEngine {
         // The pointer's life was the utterance, and the utterance is over. When
         // there was no utterance, the plan carries its own lifetime and the
         // overlay is what ends it.
-        if !speech_fallback {
+        if !speech_fallback && !turn.cancelled() {
             self.deps.overlay.clear().ok();
         }
-        self.set_state(State::Idle);
 
         let percent = self.deps.usage.state(now)?.percent;
         self.deps.emit(AppEvent::Usage { percent });
-        let _ = emitted;
 
         let timings = Timings {
             capture_ms,
@@ -716,7 +756,9 @@ impl VoiceEngine {
         Ok(AskOutcome {
             session_id,
             transcript: transcript.text,
-            task_input: if answer_is_shown {
+            // A committed answer remains successful, but an interruption during
+            // the write must not launch the command on the desktop.
+            task_input: if answer_is_shown || turn.cancelled() {
                 TaskInput::NoScreen
             } else {
                 TaskInput::Spoken(request.images)
@@ -730,13 +772,14 @@ impl VoiceEngine {
     }
 
     pub fn cancel(&self) -> Result<()> {
-        self.cancel.store(true, Ordering::SeqCst);
-        // A spoken answer is a child process, not a request: the flag above stops the
-        // next step, and this stops the audio the user can hear.
+        let mut state = self.state.lock().unwrap();
+        let was_active = state.phase != State::Idle;
+        state.interrupt();
         stop_live(&self.speech);
+        drop(state);
         self.deps.overlay.clear().ok();
-        if self.state() != State::Idle {
-            self.set_state(State::Idle);
+        if was_active && self.state() == State::Idle {
+            self.deps.emit(AppEvent::State(State::Idle));
         }
         Ok(())
     }
@@ -756,7 +799,17 @@ impl VoiceEngine {
         }
         let started = self.deps.clock.monotonic_ms();
         let started_at = self.deps.clock.now();
-        self.set_state(State::Thinking);
+        let turn = {
+            let mut state = self.state.lock().unwrap();
+            self.begin_request(&mut state);
+            state.phase = State::Thinking;
+            VoiceRequest {
+                engine: self,
+                cancel: state.cancel.clone(),
+            }
+        };
+        self.deps.emit(AppEvent::State(State::Thinking));
+        turn.check()?;
         let config = self.deps.config_snapshot();
         let session_id = self.conversation_session("typed")?;
 
@@ -764,6 +817,7 @@ impl VoiceEngine {
         // still goes through the single gate; without permission we answer
         // without pointing instead of failing the question.
         let shots = if self.deps.permissions.screen_recording() {
+            turn.check()?;
             let guard = self.deps.gate.authorize(CaptureReason::TypedQuestion);
             let result = self.deps.screen.capture_all(&guard);
             guard.close();
@@ -771,6 +825,7 @@ impl VoiceEngine {
         } else {
             Vec::new()
         };
+        turn.check()?;
         let displays: Vec<_> = shots.iter().map(|s| s.display.clone()).collect();
         let cursor_display = displays
             .iter()
@@ -799,7 +854,6 @@ impl VoiceEngine {
         });
         let model = config.effective_model(tier);
         if model.is_empty() {
-            self.set_state(State::Idle);
             return Err(Error::NoModel);
         }
         let ctx = PromptContext {
@@ -827,96 +881,29 @@ impl VoiceEngine {
             max_tokens: config.voice.max_answer_tokens,
             temperature: 0.3,
         };
-        self.begin_request();
-        let cancel = self.cancel.clone();
-        let mut first_delta_at: Option<u64> = None;
-        let mut cancelled = false;
-        let response = {
-            let deps = self.deps.clone();
-            let cancel = cancel.clone();
-            let mut on_delta = |delta: &str| {
-                if cancel.load(Ordering::SeqCst) {
-                    cancelled = true;
-                    return;
-                }
-                if first_delta_at.is_none() {
-                    first_delta_at = Some(deps.clock.monotonic_ms());
-                }
-                if config.voice.captions {
-                    deps.emit(AppEvent::Subtitle {
-                        text: delta.to_string(),
-                    });
-                }
-                deps.emit(AppEvent::Delta {
-                    text: delta.to_string(),
-                });
-            };
-            let stop = || cancel.load(Ordering::SeqCst);
-            match self
-                .deps
-                .chat
-                .complete_stream(&request, &mut on_delta, &stop)
-            {
-                Ok(r) => r,
-                // A cancelled turn is what the user asked for, so it is not an
-                // error: the caller sees the same cancelled state it always did.
-                Err(Error::Cancelled) => {
-                    self.set_state(State::Idle);
-                    self.deps.overlay.clear().ok();
-                    // The ledger has to say a turn happened, or "I stopped it" means
-                    // "nothing was billed and nothing was written".
-                    let _ = self.deps.usage.record_cancelled(
-                        &self.deps.store,
-                        crate::usage::UsageKind::Voice,
-                        &session_id,
-                        started_at,
-                        self.deps.clock.now(),
-                    );
-                    return Err(Error::State("已取消".into()));
-                }
-                Err(e) => return Err(e),
-            }
-        };
-
-        if cancelled || self.cancel.load(Ordering::SeqCst) {
-            // Cancelled mid-stream: no Answer event, back to Idle, but the turn is still
-            // recorded. The stream is stopped, so the provider bills part of it, and a
-            // ledger with no row is a cost the user cannot see.
-            self.set_state(State::Idle);
-            self.deps.overlay.clear().ok();
-            // The ledger has to say a turn happened, or "I stopped it" means
-            // "nothing was billed and nothing was written".
-            let _ = self.deps.usage.record_cancelled(
-                &self.deps.store,
-                crate::usage::UsageKind::Voice,
-                &session_id,
-                started_at,
-                self.deps.clock.now(),
-            );
-            return Err(Error::State("已取消".into()));
-        }
+        let (response, first_delta_at) =
+            turn.stream(&request, config.voice.captions, &session_id, started_at)?;
+        let cancelled = |_| turn.record_cancelled(&session_id, started_at, None);
         let parsed = annotations::parse_reply(&response.text, &displays, cursor_display);
-        self.set_state(State::Speaking);
-        self.deps.emit(AppEvent::Answer {
-            text: parsed.plain_text.clone(),
-        });
+        turn.publish_answer(&parsed.plain_text).map_err(cancelled)?;
         if let Some(plan) = annotations::plan_from(
             &parsed,
             &displays,
             &format!("{session_id}-{}", self.deps.clock.now().timestamp_millis()),
         ) {
+            turn.check().map_err(cancelled)?;
             if self.deps.overlay.show(&plan).is_ok() {
+                turn.check().map_err(cancelled)?;
                 self.deps.emit(AppEvent::Annotations {
                     plan_id: plan.plan_id.clone(),
                 });
                 // A typed answer is never spoken, so nothing else would ever end
                 // this pointer: no utterance, no end of turn, no next question.
+                turn.check().map_err(cancelled)?;
                 let _ = self.deps.overlay.clear_after(UNSPOKEN_POINTER_MS);
             }
         }
-        // A cancelled ask never reaches this point: it returns before the turn is
-        // written, so it costs nothing and records nothing. What is charged here
-        // measures from the start of this ask to its answer.
+        turn.check().map_err(cancelled)?;
         let (units, waived) = self.deps.usage.quote(&MeterInput {
             kind: UsageKind::Voice,
             task_id: None,
@@ -965,7 +952,6 @@ impl VoiceEngine {
             }),
             task_update: None,
         })?;
-        self.set_state(State::Idle);
         Ok(AskOutcome {
             session_id,
             transcript: text.to_string(),
