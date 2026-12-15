@@ -243,6 +243,19 @@ async function openApproval(tasks = task => [task]) {
   return { $, refresh, task, calls };
 }
 
+test('a task event from an earlier state cannot replace a newer result', async () => {
+  const task = { id: 'a', name: 'Write', state: 'canceled', result: 'Canceled in another window' };
+  const { $, listeners, refresh } = await openWindow({ tasks: () => [{ ...task }] });
+  await refresh();
+  assert.match($('tasks').innerText, /Canceled in another window/);
+  listeners['app-event']({
+    payload: { kind: 'TaskUpdated', data: { id: 'a', state: 'Queued', message: 'Created' } },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match($('tasks').innerText, /Canceled in another window/);
+  assert.doesNotMatch($('tasks').innerText, /Created/);
+});
+
 test('expanded Details follows the next write on the same task', async () => {
   const { $, refresh, task, calls } = await openApproval();
   assert.doesNotMatch($('tasks').innerText, /Waiting since/);
