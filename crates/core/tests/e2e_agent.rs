@@ -1225,6 +1225,77 @@ fn a_routine_runs_without_opening_the_screen_gate() {
 }
 
 #[test]
+fn a_waiting_routine_skips_the_next_slot_and_finishes_on_another_runner() {
+    let first = script(vec![tool_call(
+        "ask_user",
+        json!({"question":"which file?"}),
+    )]);
+    let id = enqueue_due_routine(&first, 2);
+    let waiting = first.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(waiting.state, TaskState::WaitingUser);
+    assert_eq!(first.store.routines().unwrap()[0].failures, 2);
+    assert_eq!((first.gate.opens(), first.screen.capture_count()), (0, 0));
+
+    let next = script_with(
+        first.store.clone(),
+        tempfile::tempdir().unwrap(),
+        vec![ScriptedChat::text("answer received")],
+    );
+    let interval = chrono::Duration::minutes(30);
+    next.clock.set(first.clock.now_utc() + interval);
+    drop(first);
+    assert!(tick_routines(&next).is_empty());
+    assert_eq!(next.store.list_tasks(None).unwrap().len(), 1);
+    let skipped = &next.store.routines().unwrap()[0];
+    assert_eq!((skipped.run_count, skipped.failures), (1, 2));
+    assert_eq!(skipped.last_result.as_deref(), Some("skipped"));
+    assert_eq!(skipped.next_run_at, Some(next.clock.now_utc() + interval));
+
+    next.runner.answer_question(&id, "one.txt").unwrap();
+    let done = next.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    assert_eq!(next.store.routines().unwrap()[0].failures, 0);
+    assert_eq!((next.gate.opens(), next.screen.capture_count()), (0, 0));
+}
+
+#[test]
+fn a_manual_retry_cannot_count_a_failed_routine_twice() {
+    let c = script(vec![]);
+    let id = enqueue_due_routine(&c, 0);
+    let run = || c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(run().state, TaskState::Failed);
+    assert_eq!(c.store.routines().unwrap()[0].failures, 1);
+    assert_eq!(c.runner.resume(&id).unwrap().retries, 1);
+    assert_eq!(run().state, TaskState::Failed);
+    let row = &c.store.routines().unwrap()[0];
+    assert_eq!((row.run_count, row.failures), (1, 1));
+}
+
+fn enqueue_due_routine(c: &Ctx, failures: i64) -> String {
+    use openclicky_core::routines;
+    let now = c.clock.now_utc().with_timezone(&chrono::Local);
+    let mut row = routines::draft("every 30 minutes", "summarise", None, now).unwrap();
+    row.next_run_at = Some(c.clock.now_utc());
+    row.failures = failures;
+    c.store.upsert_routine(&row).unwrap();
+    let mut fired = tick_routines(c);
+    assert_eq!(fired.len(), 1);
+    fired.pop().unwrap().1
+}
+
+fn tick_routines(c: &Ctx) -> Vec<(openclicky_core::store::RoutineRow, String)> {
+    let mut fired = Vec::new();
+    c.runner
+        .schedule_due_into(
+            c.clock.now_utc().with_timezone(&chrono::Local),
+            true,
+            &mut fired,
+        )
+        .unwrap();
+    fired
+}
+
+#[test]
 fn an_exhausted_budget_returns_after_one_pause() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let pauses = Arc::new(AtomicUsize::new(0));

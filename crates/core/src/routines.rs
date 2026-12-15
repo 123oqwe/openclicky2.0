@@ -715,6 +715,34 @@ mod tests {
     }
 
     #[test]
+    fn the_third_failure_blocks_an_already_read_claim() {
+        let now = at(2026, 11, 30, 9, 0);
+        let (store, row) = store_with_due("daily at 09:00", now);
+        for why in ["one", "two", "three"] {
+            mark_failed(&store, &row, why).unwrap();
+        }
+        let stored = &store.routines().unwrap()[0];
+        assert_eq!(stored.failures, 3);
+        assert_eq!(stored.last_result.as_deref(), Some("three"));
+        assert!(claim(&store, &row, now).unwrap().is_none());
+        assert_eq!(store.routines().unwrap()[0], *stored);
+    }
+
+    #[test]
+    fn each_completion_clears_the_current_streak_without_restoring_an_old_reason() {
+        use crate::agent::TaskState as S;
+        let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+        for state in [S::Completed, S::CompletedUnverified] {
+            mark_failed(&store, &row, "last failure").unwrap();
+            assert_eq!(store.routines().unwrap()[0].failures, 1);
+            record_outcome(&store, &row, state, "finished").unwrap();
+            let after = &store.routines().unwrap()[0];
+            assert_eq!(after.failures, 0, "{state:?}");
+            assert_eq!(after.last_result.as_deref(), Some("last failure"));
+        }
+    }
+
+    #[test]
     fn a_tick_creates_one_task_per_due_routine_and_moves_the_clock() {
         let store = mem();
         let now = Local::now();
