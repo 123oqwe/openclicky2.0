@@ -21,13 +21,7 @@ const T = window.__TAURI__;
     })();
 
     let last = null;
-    let origin = { x: 0, y: 0 };
-    let settled = Promise.resolve();
-
-    function applyTransform() {
-      const t = overlayTransform(dpr, origin.x, origin.y);
-      ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f);
-    }
+    let revision = 0;
 
     // A pointer drawn from the wrong origin is a pointer on the wrong thing, and
     // the overlay has no surface of its own to complain on. Saying it in the
@@ -42,11 +36,7 @@ const T = window.__TAURI__;
       }
     }
 
-    // Asked for on every resize, because the origin is not a constant: the system
-    // clamps the window below the menu bar, the user drags it to another display,
-    // a display gets plugged in.
-    // Once per session, not once per frame: the banner is for the person, and a
-    // repaint loop would fill it with the same sentence sixty times.
+    // Moving or resizing the overlay can redraw the same off-screen target.
     let reportedOffscreen = false;
     async function reportOffscreen() {
       if (reportedOffscreen) return;
@@ -69,29 +59,13 @@ const T = window.__TAURI__;
       }
     }
 
-    async function resize() {
-      origin = await readOrigin();
-      canvas.width = innerWidth * dpr;
-      canvas.height = innerHeight * dpr;
-      applyTransform();
-      // Sizing a canvas erases it, and a window resize is the one thing that
-      // happens while a pointer is already on screen.
-      if (last) paint(last);
-    }
-    settled = resize();
-    addEventListener('resize', () => { settled = resize(); });
-    // A second belt, not the fix: draw() already asks. This keeps `last` and the
-    // canvas in step when the window moves with a pointer already on screen.
-    appWindow.onMoved(() => { settled = resize(); });
-
-    let raf = 0;
-
-    function paint(plan) {
-      // Clearing runs without the transform: with it on, the wipe starts at the
-      // window origin's negative and leaves a strip of the previous frame.
+    function clearCanvas() {
+      // Clearing with the window offset leaves a strip of the previous frame.
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      applyTransform();
+    }
+
+    function paint(plan, origin) {
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#ffd166';
       ctx.font = '600 13px -apple-system, system-ui, sans-serif';
@@ -121,26 +95,24 @@ const T = window.__TAURI__;
       return offscreen;
     }
 
-    async function draw(plan) {
-      cancelAnimationFrame(raf);
-      last = plan;
-      // The plan arrives in screen points and the canvas needs the window origin
-      // to place them; waiting here is what keeps the first frame from being the
-      // only one drawn 33 points off.
-      await settled;
-      // Moving a window does not fire resize, so an origin read only on resize is
-      // stale the moment the window is dragged or the system re-clamps it, and the
-      // pointer travels with the window. One plan draws once, so reading here costs
-      // one call and closes that whole class of bug instead of one instance of it.
-      origin = await readOrigin();
-      let t = 0;
-      const stroke = () => {
-        if (paint(plan) > 0) reportOffscreen();
-        t += 1;
-        if (t < 20) raf = requestAnimationFrame(stroke);
-      };
-      stroke();
+    async function draw() {
+      const current = ++revision;
+      const origin = await readOrigin();
+      // A newer plan, clear, move or resize can arrive during the window lookup.
+      if (current !== revision) return;
+
+      const width = Math.floor(innerWidth * dpr);
+      const height = Math.floor(innerHeight * dpr);
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      clearCanvas();
+      const t = overlayTransform(dpr, origin.x, origin.y);
+      ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f);
+      if (last && paint(last, origin) > 0) reportOffscreen();
     }
+    draw();
+    addEventListener('resize', draw);
+    appWindow.onMoved(draw);
 
     let caption = '';
     function setCaption(text) {
@@ -163,9 +135,12 @@ const T = window.__TAURI__;
       if (p.kind === 'Dictation' && d) setCaption(d.text || '');
       if (p.kind === 'Answer') setCaption('');
     });
-    await listen('pointer-plan', (e) => draw(e.payload));
+    await listen('pointer-plan', (e) => {
+      last = e.payload;
+      return draw();
+    });
     await listen('pointer-clear', () => {
+      revision++;
       last = null;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      clearCanvas();
     });

@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use openclicky_core::agent::runner;
+use openclicky_core::agent::runner::{self, TaskInput, WaitingResponse};
 use tauri::State as TauriState;
 
 use crate::{spawn_run, task_view, AppState};
@@ -34,33 +34,48 @@ pub(crate) fn create_task(state: TauriState<'_, AppState>, goal: String) -> Resu
         return Err("正在删除本机数据，等它结束再交办".into());
     }
     let task = state.runner.create(&goal).map_err(|e| e.user_message())?;
-    spawn_run(&state, task.id.clone());
+    spawn_run(&state, task.id.clone(), TaskInput::Manual);
     Ok(task.id)
 }
 
 #[tauri::command]
-pub(crate) fn approve_task(state: TauriState<'_, AppState>, id: String) -> Result<(), String> {
-    state.runner.approve(&id).map_err(|e| e.user_message())?;
-    spawn_run(&state, id);
+pub(crate) fn approve_task(
+    state: TauriState<'_, AppState>,
+    id: String,
+    step: i64,
+) -> Result<(), String> {
+    state
+        .runner
+        .respond(&id, step, WaitingResponse::Approve)
+        .map_err(|e| e.user_message())?;
+    spawn_run(&state, id, TaskInput::NoScreen);
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) fn deny_task(state: TauriState<'_, AppState>, id: String) -> Result<(), String> {
-    state.runner.deny(&id).map_err(|e| e.user_message())
+pub(crate) fn deny_task(
+    state: TauriState<'_, AppState>,
+    id: String,
+    step: i64,
+) -> Result<(), String> {
+    state
+        .runner
+        .respond(&id, step, WaitingResponse::Deny)
+        .map_err(|e| e.user_message())
 }
 
 #[tauri::command]
 pub(crate) fn answer_question(
     state: TauriState<'_, AppState>,
     id: String,
+    step: i64,
     answer: String,
 ) -> Result<(), String> {
     state
         .runner
-        .answer_question(&id, &answer)
+        .respond(&id, step, WaitingResponse::Answer(&answer))
         .map_err(|e| e.user_message())?;
-    spawn_run(&state, id);
+    spawn_run(&state, id, TaskInput::NoScreen);
     Ok(())
 }
 

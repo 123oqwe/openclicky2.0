@@ -3,7 +3,7 @@
 
 mod support;
 
-use openclicky_core::agent::runner::AgentDeps;
+use openclicky_core::agent::runner::{AgentDeps, TaskInput, WaitingResponse};
 use openclicky_core::agent::{TaskRunner, TaskState};
 use openclicky_core::ports::{ChatResponse, FinishReason, Spend, ToolCall};
 use openclicky_core::store::Store;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use support::*;
 
 struct Ctx {
-    runner: TaskRunner,
+    runner: Arc<TaskRunner>,
     /// The buffer the prompt reads, so a case can assert what a saved line became.
     memory: Arc<openclicky_core::memory::Memory>,
     _dir: tempfile::TempDir,
@@ -22,6 +22,8 @@ struct Ctx {
     probe: Arc<FakeProbe>,
     clock: Arc<FakeClock>,
     chat: Arc<ScriptedChat>,
+    screen: Arc<FakeScreen>,
+    gate: Arc<openclicky_core::privacy::CaptureGate>,
 }
 
 fn script(responses: Vec<ChatResponse>) -> Ctx {
@@ -48,6 +50,15 @@ fn script_with_memory(responses: Vec<ChatResponse>, prefs: &[&str]) -> Ctx {
 }
 
 fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatResponse>) -> Ctx {
+    script_configured(store, dir, responses, |_| {})
+}
+
+fn script_configured(
+    store: Arc<Store>,
+    dir: tempfile::TempDir,
+    responses: Vec<ChatResponse>,
+    configure: impl FnOnce(&mut AgentDeps),
+) -> Ctx {
     let chat = ScriptedChat::new(responses);
     let chat_handle = chat.clone();
     // Deterministic time: the approval windows are minutes wide, so tests move
@@ -67,7 +78,9 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let probe = FakeProbe::allowing();
-    let deps = Arc::new(AgentDeps {
+    let screen = FakeScreen::new();
+    let gate = Arc::new(openclicky_core::privacy::CaptureGate::default());
+    let mut deps = AgentDeps {
         store: store.clone(),
         chat,
         tools: Arc::new(Registry::default_set()),
@@ -77,8 +90,8 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
         http: ScriptedHttp::new(vec![]),
         commands: FakeCommands::new(),
         permissions: probe.clone(),
-        screen: FakeScreen::new(),
-        capture_gate: Arc::new(openclicky_core::privacy::CaptureGate::default()),
+        screen: screen.clone(),
+        capture_gate: gate.clone(),
         workspace,
         // The test workspace is not the app's config; the protected-path tests pass
         // their own list to prove the guard, these do not need one.
@@ -89,9 +102,12 @@ fn script_with(store: Arc<Store>, dir: tempfile::TempDir, responses: Vec<ChatRes
         allow_domains: Vec::new(),
         shell_enabled: false,
         events: None,
-    });
+    };
+    configure(&mut deps);
     Ctx {
-        runner: TaskRunner::new(deps),
+        runner: Arc::new(TaskRunner::new(Arc::new(deps))),
+        screen,
+        gate,
         memory: memory.clone(),
         _dir: dir,
         store,
@@ -490,13 +506,18 @@ fn a_failed_task_stops_after_three_resumes() {
         // `run` persists the failure; a bare `step` returns the error to its caller.
         let token = std::sync::Arc::new(openclicky_core::agent::CancelToken::default());
         let _ = c.runner.run(&task.id, &token);
+        let failed = c.runner.get(&task.id).unwrap();
         assert_eq!(
-            c.runner.get(&task.id).unwrap().state,
+            failed.state,
             TaskState::Failed,
             "the run has to leave the task failed for a resume to count"
         );
+        assert!(failed.error_code.is_some());
+        assert!(failed.result.is_some());
         let resumed = c.runner.resume(&task.id).unwrap();
         assert_eq!(resumed.retries, expected, "each resume counts");
+        assert_eq!(resumed.state, TaskState::Running);
+        assert_eq!((resumed.error_code, resumed.result), (None, None));
     }
 
     let token = std::sync::Arc::new(openclicky_core::agent::CancelToken::default());
@@ -559,6 +580,209 @@ fn a_task_belongs_to_the_runner_that_made_it() {
 }
 
 #[test]
+fn a_different_runner_must_resume_before_it_can_start_a_queued_task() {
+    let first = script(vec![]);
+    let task = first.runner.create("write a note").unwrap();
+    let next = script_configured(
+        first.store.clone(),
+        tempfile::tempdir().unwrap(),
+        vec![
+            tool_call("fs_write", json!({"path":"note.txt","content":"once"})),
+            tool_call("finish", json!({"artifacts":["note.txt"]})),
+        ],
+        |deps| deps.workspace = first.runner.tool_ctx(&task).workspace,
+    );
+    let file = next.runner.tool_ctx(&task).workspace.join("note.txt");
+    let now = next.clock.now_utc();
+    let usage = || next.store.usage_between(now, now).unwrap();
+    let untouched = next
+        .runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!(untouched, task);
+    let step = next.runner.step(&task.id).unwrap();
+    assert_eq!((step.state, step.tool), (TaskState::Queued, None));
+    assert_eq!(first.runner.get(&task.id).unwrap(), task);
+    assert_eq!((next.gate.opens(), next.screen.capture_count()), (0, 0));
+    assert!(next.chat.last_request().is_none());
+    assert!(usage().is_empty());
+    assert!(next.store.steps(&task.id).unwrap().is_empty());
+    assert!(!file.exists());
+
+    let resumed = next.runner.resume(&task.id).unwrap();
+    assert_ne!(resumed.owner, task.owner);
+    let claimed = first.runner.get(&task.id).unwrap();
+    assert_eq!(claimed.owner, resumed.owner);
+    assert_eq!(
+        first.runner.run(&task.id, &Default::default()).unwrap(),
+        claimed
+    );
+    let done = next.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::Completed);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "once");
+    assert_eq!(next.chat.requests.lock().unwrap().len(), 2);
+    assert_eq!(
+        usage()
+            .iter()
+            .filter(|row| row.kind == "agent_task")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_resume_alone_cannot_decide_a_waiting_task() {
+    for (request, waiting) in [
+        (
+            tool_call("ask_user", json!({"question":"Which one?"})),
+            TaskState::WaitingUser,
+        ),
+        (
+            tool_call("fs_delete", json!({"path":"note.txt"})),
+            TaskState::WaitingApproval,
+        ),
+    ] {
+        let c = script(vec![request]);
+        let task = c.runner.create("wait for me").unwrap();
+        c.runner.step(&task.id).unwrap();
+        let before = c.store.task(&task.id).unwrap().unwrap();
+
+        assert_eq!(c.runner.resume(&task.id).unwrap().state, waiting);
+        assert_eq!(
+            c.runner.run(&task.id, &Default::default()).unwrap().state,
+            waiting
+        );
+        assert_eq!(c.store.task(&task.id).unwrap().unwrap(), before);
+        assert_eq!(c.chat.requests.lock().unwrap().len(), 1);
+        if waiting == TaskState::WaitingApproval {
+            c.runner.approve(&task.id).unwrap();
+        } else {
+            c.runner.answer_question(&task.id, "one").unwrap();
+        }
+        assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Running);
+    }
+}
+
+#[test]
+fn a_stale_decision_cannot_approve_or_deny_the_next_write() {
+    use WaitingResponse::{Approve, Deny};
+
+    let c = script(vec![
+        tool_call("fs_write", json!({"path":"../one.txt","content":"one"})),
+        tool_call("fs_write", json!({"path":"../two.txt","content":"two"})),
+    ]);
+    let id = c.runner.create("write two files").unwrap().id;
+    let first = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(first.state, TaskState::WaitingApproval);
+    c.runner.respond(&id, first.steps_done, Approve).unwrap();
+    let second = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(second.state, TaskState::WaitingApproval);
+    let dir = c.runner.tool_ctx(&second).workspace.join("..");
+    assert_eq!(std::fs::read_to_string(dir.join("one.txt")).unwrap(), "one");
+
+    for stale in [Approve, Deny] {
+        assert!(matches!(
+            c.runner.respond(&id, first.steps_done, stale),
+            Err(openclicky_core::Error::State(_))
+        ));
+        assert_eq!(c.runner.get(&id).unwrap(), second);
+        assert!(!dir.join("two.txt").exists());
+    }
+
+    c.runner.respond(&id, second.steps_done, Deny).unwrap();
+    let paused = c.runner.get(&id).unwrap();
+    assert_eq!(paused.state, TaskState::Paused);
+    assert_eq!(paused.error_code.as_deref(), Some("denied"));
+    assert!(paused.checkpoint.pending_call.is_none());
+    assert!(!dir.join("two.txt").exists());
+}
+
+#[test]
+fn a_stale_answer_cannot_answer_the_next_question() {
+    use WaitingResponse::Answer;
+
+    let c = script(vec![
+        tool_call("ask_user", json!({"question":"Which file?"})),
+        tool_call("ask_user", json!({"question":"Which folder?"})),
+        ScriptedChat::text("done"),
+    ]);
+    let id = c.runner.create("choose a destination").unwrap().id;
+    let first = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(first.state, TaskState::WaitingUser);
+    c.runner
+        .respond(&id, first.steps_done, Answer("one.txt"))
+        .unwrap();
+    let second = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(second.state, TaskState::WaitingUser);
+    assert!(matches!(
+        c.runner.respond(&id, first.steps_done, Answer("one.txt")),
+        Err(openclicky_core::Error::State(_))
+    ));
+    assert_eq!(c.runner.get(&id).unwrap(), second);
+
+    c.runner
+        .respond(&id, second.steps_done, Answer("project-archive"))
+        .unwrap();
+    let done = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    let request = c.chat.last_request().unwrap();
+    assert!(request
+        .messages
+        .iter()
+        .any(|m| m.content.contains("project-archive")));
+}
+
+#[test]
+fn a_late_denial_cannot_change_a_canceled_task() {
+    let c = script(vec![tool_call("fs_delete", json!({"path":"one.txt"}))]);
+    let id = c.runner.create("remove one file").unwrap().id;
+    let waiting = c.runner.step(&id).unwrap();
+    assert_eq!(waiting.state, TaskState::WaitingApproval);
+    c.runner.cancel(&id).unwrap();
+    let canceled = c.runner.get(&id).unwrap();
+    assert!(matches!(
+        c.runner.deny(&id),
+        Err(openclicky_core::Error::State(_))
+    ));
+    assert_eq!(c.runner.get(&id).unwrap(), canceled);
+}
+
+#[test]
+fn answering_a_waiting_question_hands_the_task_to_the_new_runner() {
+    let first = script(vec![tool_call(
+        "ask_user",
+        json!({"question":"which file?"}),
+    )]);
+    let task = first.runner.create("choose a file").unwrap();
+    assert_eq!(
+        first.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingUser
+    );
+    let next = script_with(
+        first.store.clone(),
+        tempfile::tempdir().unwrap(),
+        vec![ScriptedChat::text("answer received")],
+    );
+    next.runner.answer_question(&task.id, "one.txt").unwrap();
+    let claimed = first.runner.get(&task.id).unwrap();
+    assert_ne!(claimed.owner, task.owner);
+    assert_eq!(claimed.state, TaskState::Running);
+    assert_eq!(
+        first.runner.run(&task.id, &Default::default()).unwrap(),
+        claimed
+    );
+    let done = next.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    assert_eq!(done.result.as_deref(), Some("answer received"));
+    let requests = next.chat.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]
+        .messages
+        .iter()
+        .any(|m| m.content.contains("one.txt")));
+}
+
+#[test]
 fn destructive_tool_waits_for_approval_and_denial_prevents_execution() {
     let c = script(vec![
         tool_call("fs_write", json!({"path":"a.txt","content":"x"})),
@@ -572,6 +796,10 @@ fn destructive_tool_waits_for_approval_and_denial_prevents_execution() {
 
     // Not now: the file must still exist.
     c.runner.deny(&task.id).unwrap();
+    assert!(
+        c.store.pending_approvals().unwrap().is_empty(),
+        "a denied call must leave the approval queue"
+    );
     let t = c.runner.get(&task.id).unwrap();
     assert!(c.runner.tool_ctx(&t).workspace.join("a.txt").exists());
 
@@ -606,6 +834,422 @@ fn approval_lets_the_action_run_once() {
     );
 }
 
+fn handoff_at_step(step: i64, reply: ChatResponse) -> Ctx {
+    script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![reply],
+        |deps| {
+            let store = deps.store.clone();
+            deps.events = Some(Arc::new(move |event| {
+                if let openclicky_core::AppEvent::TaskUpdated {
+                    id,
+                    state: TaskState::Running,
+                    ..
+                } = event
+                {
+                    let mut row = store.task(&id).unwrap().unwrap();
+                    if row.steps_done == step {
+                        row.epoch += 1;
+                        store.upsert_task(&row).unwrap();
+                    }
+                }
+            }));
+        },
+    )
+}
+
+#[test]
+fn a_runner_that_loses_the_first_turn_neither_looks_nor_asks() {
+    let c = handoff_at_step(0, ScriptedChat::text("obsolete"));
+    let task = c.runner.create("first turn").unwrap();
+    let next = c
+        .runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (0, 0));
+    assert!(c.chat.requests.lock().unwrap().is_empty());
+    assert!(c.store.steps(&task.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_handoff_between_tools_stops_the_rest_of_the_turn() {
+    let mut reply = tool_call("fs_list", json!({"path":"."}));
+    reply.tool_calls.push(ToolCall {
+        id: "c2".into(),
+        name: "fs_write".into(),
+        arguments: json!({"path":"late.txt","content":"obsolete"}),
+    });
+    let c = handoff_at_step(1, reply);
+    let task = c.runner.create("one turn").unwrap();
+    let next = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert_eq!(c.store.steps(&task.id).unwrap().len(), 1);
+    assert!(!c.runner.tool_ctx(&task).workspace.join("late.txt").exists());
+}
+
+fn on_task_change(
+    responses: Vec<ChatResponse>,
+    react: impl Fn(&TaskRunner, &str, TaskState) + Send + Sync + 'static,
+) -> Ctx {
+    use std::sync::{OnceLock, Weak};
+    let active = Arc::new(OnceLock::<Weak<TaskRunner>>::new());
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        responses,
+        |deps| {
+            let active = active.clone();
+            deps.events = Some(Arc::new(move |event| {
+                if let openclicky_core::AppEvent::TaskUpdated { state, id, .. } = event {
+                    let runner = active.get().unwrap().upgrade().unwrap();
+                    react(&runner, &id, state);
+                }
+            }));
+        },
+    );
+    assert!(active.set(Arc::downgrade(&c.runner)).is_ok());
+    c
+}
+
+#[test]
+fn an_immediate_answer_can_continue_the_waiting_run_once() {
+    let c = on_task_change(
+        vec![
+            tool_call("ask_user", json!({"question":"which file?"})),
+            ScriptedChat::text("answer received"),
+        ],
+        |runner, id, state| {
+            if state == TaskState::WaitingUser {
+                runner.answer_question(id, "one.txt").unwrap();
+                runner.run(id, &Default::default()).unwrap();
+            }
+        },
+    );
+    let task = c.runner.create("ask once").unwrap();
+    let done = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    assert_eq!(done.result.as_deref(), Some("answer received"));
+    assert_eq!(c.chat.requests.lock().unwrap().len(), 2);
+}
+
+fn stop_during_run(before_stop: impl Fn(&TaskRunner, &str) + Send + Sync + 'static) {
+    let c = on_task_change(vec![], move |runner, id, state| {
+        if state == TaskState::Running {
+            let command = runner.tool_ctx(&runner.get(id).unwrap()).cancel;
+            before_stop(runner, id);
+            runner.cancel(id).unwrap();
+            assert!(command.is_cancelled(), "the command missed the stop");
+        }
+    });
+    let task = c.runner.create("stop the live command").unwrap();
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    let result = c.runner.run(&task.id, &token).unwrap();
+    assert_eq!(result.state, TaskState::Canceled);
+    assert!(token.is_cancelled());
+    assert!(c.chat.last_request().is_none());
+}
+
+#[test]
+fn cancel_after_resume_still_stops_the_command_in_flight() {
+    stop_during_run(|runner, id| {
+        runner.resume(id).unwrap();
+    });
+}
+
+#[test]
+fn a_duplicate_run_cannot_displace_the_live_command() {
+    stop_during_run(|runner, id| {
+        runner.run(id, &Default::default()).unwrap();
+    });
+}
+
+#[test]
+fn a_handoff_during_the_permission_check_prevents_the_first_write() {
+    use openclicky_core::ports::{MicrophoneAccess, PermissionProbe};
+
+    struct Handoff(Arc<Store>);
+    impl PermissionProbe for Handoff {
+        fn screen_recording(&self) -> bool {
+            false
+        }
+        fn microphone(&self) -> MicrophoneAccess {
+            MicrophoneAccess::Denied
+        }
+        fn accessibility(&self) -> bool {
+            let mut task = self.0.list_tasks(Some("running")).unwrap().remove(0);
+            task.epoch += 1;
+            self.0.upsert_task(&task).unwrap();
+            true
+        }
+    }
+
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![tool_call(
+            "fs_write",
+            json!({"path":"late.txt","content":"obsolete"}),
+        )],
+        |deps| deps.permissions = Arc::new(Handoff(deps.store.clone())),
+    );
+    let task = c.runner.create("first write").unwrap();
+    let file = c.runner.tool_ctx(&task).workspace.join("late.txt");
+    let next = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert!(!file.exists(), "the previous owner wrote the file");
+    assert!(c.store.steps(&task.id).unwrap().is_empty());
+}
+
+fn on_first_tick_in(
+    state: TaskState,
+    responses: Vec<ChatResponse>,
+    react: impl FnOnce(&TaskRunner, &Store, &str) + Send + 'static,
+) -> (Ctx, impl Fn()) {
+    use openclicky_core::ports::Clock;
+    use std::sync::{Mutex, OnceLock, Weak};
+
+    struct OnTick {
+        clock: Arc<dyn Clock>,
+        tick: Box<dyn Fn() + Send + Sync>,
+    }
+    impl Clock for OnTick {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            (self.tick)();
+            self.clock.now()
+        }
+
+        fn monotonic_ms(&self) -> u64 {
+            self.clock.monotonic_ms()
+        }
+    }
+
+    let active = Arc::new(OnceLock::<Weak<TaskRunner>>::new());
+    let store = Arc::new(Store::open_memory().unwrap());
+    let tick = {
+        let active = active.clone();
+        let store = store.clone();
+        let react = Arc::new(Mutex::new(Some(react)));
+        move || {
+            let Some(row) = store.list_tasks(Some(state.as_str())).unwrap().pop() else {
+                return;
+            };
+            let once = react.lock().unwrap().take();
+            if let Some(f) = once {
+                let runner = active.get().unwrap().upgrade().unwrap();
+                f(&runner, &store, &row.id);
+            }
+        }
+    };
+    let c = script_configured(store, tempfile::tempdir().unwrap(), responses, |deps| {
+        deps.clock = Arc::new(OnTick {
+            clock: deps.clock.clone(),
+            tick: Box::new(tick.clone()),
+        });
+    });
+    assert!(active.set(Arc::downgrade(&c.runner)).is_ok());
+    (c, tick)
+}
+
+#[test]
+fn a_late_cancel_cannot_replace_a_finished_answer_at_the_same_epoch() {
+    let answer = Arc::new(std::sync::OnceLock::new());
+    let pending = answer.clone();
+    let (c, _) = on_first_tick_in(TaskState::Running, vec![], move |_, store, _| {
+        store.upsert_task(pending.get().unwrap()).unwrap();
+    });
+    let task = c.runner.create("keep the answer").unwrap();
+    let mut row = c.store.task(&task.id).unwrap().unwrap();
+    row.state = "running".into();
+    c.store.upsert_task(&row).unwrap();
+    row.state = "completed_unverified".into();
+    row.steps_done = 1;
+    row.result = Some("answer".into());
+    answer.set(row.clone()).unwrap();
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    token.cancel();
+    let result = c.runner.run(&task.id, &token).unwrap();
+    assert_eq!(result.state, TaskState::CompletedUnverified);
+    assert_eq!(c.store.task(&task.id).unwrap().unwrap(), row);
+}
+
+#[test]
+fn cancel_cannot_report_success_while_a_resumed_task_is_running() {
+    let (c, _) = on_first_tick_in(TaskState::Running, vec![], |runner, _, id| {
+        runner.resume(id).unwrap();
+    });
+    let task = c.runner.create("stop during resume").unwrap();
+    let mut row = c.store.task(&task.id).unwrap().unwrap();
+    row.state = "running".into();
+    c.store.upsert_task(&row).unwrap();
+    let result = c.runner.cancel(&task.id);
+    let current = c.runner.get(&task.id).unwrap();
+    if result.is_ok() {
+        assert_eq!(
+            (current.state, current.epoch),
+            (TaskState::Canceled, task.epoch + 2)
+        );
+    } else {
+        assert_eq!(
+            (current.state, current.epoch),
+            (TaskState::Running, task.epoch + 1)
+        );
+    }
+}
+
+#[test]
+fn an_immediate_answer_cannot_leave_a_running_task_marked_as_waiting() {
+    let (c, answer_if_waiting) = on_first_tick_in(
+        TaskState::WaitingUser,
+        vec![tool_call("ask_user", json!({"question":"which file?"}))],
+        |runner, _, id| runner.answer_question(id, "one.txt").unwrap(),
+    );
+    let task = c.runner.create("choose a file").unwrap();
+    c.runner.step(&task.id).unwrap();
+    answer_if_waiting();
+    let row = c.store.task(&task.id).unwrap().unwrap();
+    assert_eq!(row.state, "running");
+    assert!(row.waiting_since.is_none());
+}
+
+#[test]
+fn an_old_run_returns_when_approval_work_changes_hands() {
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    let old = token.clone();
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![tool_call("fs_delete", json!({"path":"temporary.txt"}))],
+        |deps| {
+            let store = deps.store.clone();
+            deps.events = Some(Arc::new(move |event| {
+                let openclicky_core::AppEvent::TaskUpdated {
+                    id,
+                    state: TaskState::Running,
+                    ..
+                } = event
+                else {
+                    return;
+                };
+                let mut row = store.task(&id).unwrap().unwrap();
+                if row.steps_done == 1 {
+                    // A successor owns the row by the time the old tool turn returns.
+                    row.epoch += 1;
+                    store.upsert_task(&row).unwrap();
+                    old.cancel();
+                }
+            }));
+        },
+    );
+    let task = c.runner.create("remove temporary file").unwrap();
+    std::fs::write(
+        c.runner.tool_ctx(&task).workspace.join("temporary.txt"),
+        "temporary",
+    )
+    .unwrap();
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    c.runner.approve(&task.id).unwrap();
+    let next = c.runner.run(&task.id, &token).unwrap();
+    assert_eq!(
+        (next.epoch, next.state),
+        (task.epoch + 1, TaskState::Running)
+    );
+    assert_eq!(c.chat.requests.lock().unwrap().len(), 1);
+    assert_eq!(c.gate.opens(), 0);
+}
+
+#[test]
+fn an_old_queue_entry_cannot_authorize_a_new_capture() {
+    let c = script(vec![ScriptedChat::text("ok")]);
+    let task = c.runner.create("not a fresh gesture").unwrap();
+    let resumed = c.runner.resume(&task.id).unwrap();
+    assert_eq!(resumed.state, TaskState::Queued);
+    c.runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (0, 0));
+    assert!(c.chat.last_request().unwrap().images.is_empty());
+}
+
+#[test]
+fn a_routine_runs_without_opening_the_screen_gate() {
+    use openclicky_core::routines;
+    let c = script(vec![ScriptedChat::text("ok")]);
+    let now = c.clock.now_utc().with_timezone(&chrono::Local);
+    let mut row = routines::draft("every 30 minutes", "summarise", None, now).unwrap();
+    row.next_run_at = Some(c.clock.now_utc());
+    c.store.upsert_routine(&row).unwrap();
+    let fired = routines::tick(&c.store, now, true, true, true, &|goal| {
+        c.runner.create(goal).map(|t| t.id)
+    })
+    .unwrap();
+    assert_eq!(fired.len(), 1);
+    let done = c.runner.run(&fired[0].1, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    let sent = c.chat.last_request().unwrap();
+    assert_eq!(
+        (c.gate.opens(), c.screen.capture_count(), sent.images.len()),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn an_exhausted_budget_returns_after_one_pause() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let pauses = Arc::new(AtomicUsize::new(0));
+    let count = pauses.clone();
+    let token = Arc::new(openclicky_core::agent::CancelToken::default());
+    let stop = token.clone();
+    let c = script_configured(
+        Arc::new(Store::open_memory().unwrap()),
+        tempfile::tempdir().unwrap(),
+        vec![],
+        |deps| {
+            deps.usage = Arc::new(UsageMeter::new(
+                deps.store.clone(),
+                deps.clock.clone(),
+                Default::default(),
+                0.0,
+                1.0,
+            ));
+            deps.events = Some(Arc::new(move |event| {
+                if let openclicky_core::AppEvent::TaskUpdated {
+                    state: TaskState::Paused,
+                    ..
+                } = event
+                {
+                    // Bound the failing case too. A second pause would otherwise loop forever.
+                    if count.fetch_add(1, Ordering::SeqCst) > 0 {
+                        stop.cancel();
+                    }
+                }
+            }));
+        },
+    );
+    let task = c.runner.create("wait for budget").unwrap();
+    let done = c
+        .runner
+        .run_with_input(&task.id, &token, TaskInput::Manual)
+        .unwrap();
+    assert_eq!(pauses.load(Ordering::SeqCst), 1);
+    assert_eq!(done.state, TaskState::Paused);
+    assert_eq!(c.gate.opens(), 0);
+    assert!(c.chat.last_request().is_none());
+}
+
 #[test]
 fn a_task_looks_at_the_screen_once() {
     // A job handed over gets the picture the person had in front of them. Later steps
@@ -616,8 +1260,11 @@ fn a_task_looks_at_the_screen_once() {
         tool_call("finish", json!({"result":"done"})),
     ]);
     let task = c.runner.create("看看这个窗口").unwrap();
-    c.runner.step(&task.id).unwrap();
-    c.runner.step(&task.id).unwrap();
+    c.runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!(c.gate.opens(), 1);
+    assert_eq!(c.screen.capture_count(), 1);
     let sent = c.chat.requests.lock().unwrap();
     assert_eq!(sent.len(), 2, "two steps, two requests");
     assert!(
@@ -628,6 +1275,53 @@ fn a_task_looks_at_the_screen_once() {
         sent[1].images.is_empty(),
         "the second step works from facts, not from a fresh picture"
     );
+}
+
+#[test]
+fn a_spoken_task_consumes_the_original_frame_once() {
+    let c = script(vec![
+        tool_call("fs_list", json!({"path":"."})),
+        ScriptedChat::text("done"),
+    ]);
+    let task = c.runner.create("from speech").unwrap();
+    let frame = vec![openclicky_core::ports::ImageInput {
+        screen_index: 7,
+        jpeg: vec![1, 2, 3],
+    }];
+    let input = TaskInput::Spoken(frame.clone());
+    assert!(!format!("{input:?}").contains("jpeg"));
+    c.runner
+        .run_with_input(&task.id, &Default::default(), input)
+        .unwrap();
+    let sent = c.chat.requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].images, frame);
+    assert!(sent[1].images.is_empty());
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (0, 0));
+}
+
+#[test]
+fn a_resume_cannot_recapture_a_failed_first_turn() {
+    let c = script(vec![]);
+    let task = c.runner.create("try once").unwrap();
+    let run = || {
+        c.runner
+            .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+            .unwrap()
+    };
+    assert_eq!(run().state, TaskState::Failed);
+    c.runner.resume(&task.id).unwrap();
+    c.chat
+        .responses
+        .lock()
+        .unwrap()
+        .push(ScriptedChat::text("ok"));
+    assert_eq!(run().state, TaskState::CompletedUnverified);
+    let sent = c.chat.requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(!sent[0].images.is_empty());
+    assert!(sent[1].images.is_empty());
+    assert_eq!((c.gate.opens(), c.screen.capture_count()), (1, 1));
 }
 
 #[test]
@@ -685,6 +1379,23 @@ fn cancellation_is_terminal_and_keeps_the_checkpoint() {
     let t = c.runner.get(&task.id).unwrap();
     assert_eq!(t.state, TaskState::Canceled);
     assert_eq!(t.checkpoint.step, 1);
+    assert_eq!(t.epoch, task.epoch + 1);
+    c.runner.cancel(&task.id).unwrap();
+    assert_eq!(c.runner.get(&task.id).unwrap().epoch, t.epoch);
+}
+
+#[test]
+fn canceling_a_failed_task_replaces_the_failure() {
+    let c = script(vec![]);
+    let task = c.runner.create("cancel after failure").unwrap();
+    let failed = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(failed.state, TaskState::Failed);
+    assert!(failed.error_code.is_some());
+    c.runner.cancel(&task.id).unwrap();
+    let canceled = c.runner.get(&task.id).unwrap();
+    assert_eq!(canceled.state, TaskState::Canceled);
+    assert_eq!(canceled.error_code, None);
+    assert_ne!(canceled.result, failed.result);
 }
 
 #[test]
@@ -863,6 +1574,111 @@ fn revoked_permission_blocks_state_changing_tools() {
     assert_eq!(outcome.state, TaskState::WaitingApproval);
     let t = c.runner.get(&task.id).unwrap();
     assert!(!c.runner.tool_ctx(&t).workspace.join("blocked.txt").exists());
+    assert_eq!(t.error_code.as_deref(), Some("permission"));
+    c.runner.cancel(&task.id).unwrap();
+    let canceled = c.runner.get(&task.id).unwrap();
+    assert_eq!(canceled.state, TaskState::Canceled);
+    assert_eq!(canceled.error_code, None);
+}
+
+#[test]
+fn approval_requires_accessibility_to_be_restored() {
+    use openclicky_core::{Error, Permission};
+
+    let c = script(vec![tool_call(
+        "fs_write",
+        json!({"path":"blocked.txt","content":"ok"}),
+    )]);
+    let task = c.runner.create("write a note").unwrap();
+    let target = c.runner.tool_ctx(&task).workspace.join("blocked.txt");
+    c.probe.deny_accessibility();
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    assert!(matches!(
+        c.runner.approve(&task.id),
+        Err(Error::NoPermission(Permission::Accessibility))
+    ));
+    assert_eq!(
+        c.runner.get(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    assert!(!target.exists());
+
+    c.probe
+        .accessibility
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    c.runner.approve(&task.id).unwrap();
+    c.runner.step(&task.id).unwrap();
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "ok");
+}
+
+fn pending_outside_write() -> (Ctx, String, std::path::PathBuf) {
+    let c = script(vec![tool_call(
+        "fs_write",
+        json!({"path":"../note.txt","content":"ok"}),
+    )]);
+    let task = c.runner.create("write beside the workspace").unwrap();
+    let target = c.runner.tool_ctx(&task).workspace.join("../note.txt");
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    (c, task.id, target)
+}
+
+#[test]
+fn revocation_after_approval_requires_a_fresh_grant() {
+    let (c, id, target) = pending_outside_write();
+    let original_actions = c.runner.get(&id).unwrap().checkpoint.actions;
+    c.runner.approve(&id).unwrap();
+    c.probe.deny_accessibility();
+    assert_eq!(
+        c.runner.step(&id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    let waiting = c.runner.get(&id).unwrap();
+    assert_eq!(waiting.error_code.as_deref(), Some("permission"));
+    assert_eq!(waiting.checkpoint.actions, original_actions);
+    assert_eq!(c.store.pending_approvals().unwrap().len(), 1);
+    assert!(!target.exists());
+
+    c.probe
+        .accessibility
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        c.runner.step(&id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    assert!(!target.exists());
+    c.runner.approve(&id).unwrap();
+    c.runner.step(&id).unwrap();
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "ok");
+}
+
+#[test]
+fn budget_spent_while_waiting_pauses_the_approved_write() {
+    let (c, id, target) = pending_outside_write();
+    c.store
+        .insert_usage(&openclicky_core::store::UsageRow {
+            kind: "agent_task".into(),
+            units: 1000.0,
+            task_id: None,
+            session_id: None,
+            waived: false,
+            created_at: c.clock.now_utc(),
+            meta_json: None,
+            step: None,
+        })
+        .unwrap();
+    c.runner.approve(&id).unwrap();
+    assert_eq!(c.runner.step(&id).unwrap().state, TaskState::Paused);
+    assert_eq!(
+        c.runner.get(&id).unwrap().error_code.as_deref(),
+        Some("budget")
+    );
+    assert!(!target.exists());
 }
 
 #[test]
@@ -1002,6 +1818,7 @@ fn not_now_blocks_asking_for_thirty_minutes() {
     let outcome = c.runner.step(&task.id).unwrap();
     assert_eq!(outcome.state, TaskState::WaitingApproval);
     let t = c.runner.get(&task.id).unwrap();
+    assert_eq!(t.error_code, None, "the new request has no previous denial");
     assert!(
         t.checkpoint.denied_until.is_none(),
         "an expired window is cleared"
@@ -1075,6 +1892,7 @@ fn stale_waiting_tasks_are_paused_by_the_watchdog() {
     let t = c.runner.get(&task.id).unwrap();
     assert_eq!(t.state, TaskState::Paused);
     assert_eq!(t.error_code.as_deref(), Some("waiting_timeout"));
+    assert!(t.result.is_some());
     assert!(c
         .store
         .task(&task.id)
@@ -1082,6 +1900,20 @@ fn stale_waiting_tasks_are_paused_by_the_watchdog() {
         .unwrap()
         .waiting_since
         .is_none());
+
+    let resumed = c.runner.resume(&task.id).unwrap();
+    assert_eq!(resumed.state, TaskState::Running);
+    assert_eq!((resumed.error_code, resumed.result), (None, None));
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    assert_eq!(c.chat.requests.lock().unwrap().len(), 2);
+    c.runner.approve(&task.id).unwrap();
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().tool.as_deref(),
+        Some("fs_delete")
+    );
 }
 
 #[test]

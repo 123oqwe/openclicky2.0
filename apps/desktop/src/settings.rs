@@ -4,14 +4,34 @@ use openclicky_core::providers;
 use tauri::State as TauriState;
 
 use crate::AppState;
-use crate::{apply_provider_target, reload_from_disk, reregister_dictation, reregister_talk};
+use crate::{
+    provider_draft, refresh_issues, reload_from_disk, reregister_dictation, reregister_talk,
+};
 
 #[tauri::command]
 pub(crate) fn reload_config(state: TauriState<'_, AppState>) {
     let mut next = state.config.read().unwrap().clone();
-    let issues = reload_from_disk(&state.paths.config_file(), &mut next);
+    // `reload_from_disk` is the parse failure's door; a file that parsed goes through
+    // `refresh_issues` so the notices the app raised itself are not erased by a reload.
+    let parse_issues = reload_from_disk(&state.paths.config_file(), &mut next);
     *state.config.write().unwrap() = next;
-    *state.issues.write().unwrap() = issues;
+    if parse_issues.is_empty() {
+        let config = state.config.read().unwrap();
+        let mut issues = state.issues.write().unwrap();
+        let mut previous = state.config_issues.lock().unwrap();
+        refresh_issues(
+            &mut issues,
+            &mut previous,
+            &state.paths.config_file(),
+            &config,
+        );
+    } else {
+        let mut issues = state.issues.write().unwrap();
+        let mut previous = state.config_issues.lock().unwrap();
+        issues.retain(|line| !previous.contains(line));
+        issues.extend(parse_issues.iter().cloned());
+        *previous = parse_issues;
+    }
     // The file is the source of truth for shortcuts whichever way it changed: an edit
     // picked up by a reload has to reach the keyboard just like a save does.
     reregister_dictation(&state, "");
@@ -24,17 +44,24 @@ pub(crate) fn list_models(
     key: Option<String>,
     base_url: Option<String>,
 ) -> Result<Vec<String>, String> {
-    let mut cfg = state.config.read().unwrap().clone();
-    apply_provider_target(&mut cfg, base_url.as_deref());
+    let lock = state.paths.lock_provider().map_err(|e| e.user_message())?;
+    let loaded = state.config.read().unwrap().provider.clone();
+    let (cfg, candidate) = provider_draft(
+        &state.paths.config_file(),
+        &loaded,
+        base_url.as_deref(),
+        key.as_deref(),
+    )?;
     let target = providers::describe_target(&cfg);
     // Trying a key is not the same as keeping it. Storing it here meant a key the
     // keychain accepts on write but cannot read back left `has_key` true, the
     // onboarding card gone, and the save path that checks durability never
     // reached. `build_with_key` exercises the key without writing anything.
-    let provider = match key.filter(|k| !k.trim().is_empty()) {
-        Some(k) => providers::build_with_key(&cfg, state.http.clone(), &k.as_str().into()),
+    let provider = match candidate {
+        Some(k) => providers::build_with_key(&cfg, state.http.clone(), &k),
         None => providers::build(&cfg, state.http.clone(), state.secrets.clone()),
     };
+    drop(lock);
     provider
         .and_then(|p| p.list_models())
         .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))
@@ -47,17 +74,16 @@ pub(crate) fn save_provider(
     model: String,
     base_url: Option<String>,
 ) -> Result<(), String> {
-    let candidate = key
-        .filter(|k| !k.trim().is_empty())
-        .map(|k| k.as_str().into());
-    let mut cfg = state.config.read().unwrap().clone();
-    apply_provider_target(&mut cfg, base_url.as_deref());
+    let _write = state.paths.lock_provider().map_err(|e| e.user_message())?;
+    let loaded = state.config.read().unwrap().provider.clone();
+    let path = state.paths.config_file();
+    let (mut cfg, candidate) = provider_draft(&path, &loaded, base_url.as_deref(), key.as_deref())?;
     // After the address has been applied: a refusal has to name the endpoint that
     // refused, not the one that was in the file before.
     let target = providers::describe_target(&cfg);
     providers::save_provider(
         &mut cfg,
-        &state.paths.config_file(),
+        &path,
         state.http.clone(),
         state.secrets.as_ref(),
         candidate.as_ref(),
@@ -65,6 +91,14 @@ pub(crate) fn save_provider(
     )
     .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))?;
     *state.config.write().unwrap() = cfg;
+    // The banner was computed from the config this save just replaced. `config.read()`
+    // first, the order `app_state` takes them in.
+    {
+        let config = state.config.read().unwrap();
+        let mut issues = state.issues.write().unwrap();
+        let mut previous = state.config_issues.lock().unwrap();
+        refresh_issues(&mut issues, &mut previous, &path, &config);
+    }
     reregister_dictation(&state, &model);
     reregister_talk(&state);
     Ok(())

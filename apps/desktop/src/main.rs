@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use openclicky_core::agent::runner::{AgentDeps, CancelToken};
+use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput};
 use openclicky_core::agent::{Checkpoint, TaskRunner};
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
@@ -17,7 +17,6 @@ use openclicky_core::memory::Memory;
 use openclicky_core::ports::*;
 use openclicky_core::privacy::CaptureReason;
 use openclicky_core::providers;
-use openclicky_core::router;
 use openclicky_core::store::{Store, TaskRow};
 use openclicky_core::tools::{Registry, Risk};
 use openclicky_core::usage::UsageMeter;
@@ -46,16 +45,36 @@ use tauri::{Emitter, Manager, State as TauriState};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use view::*;
 
-struct ReloadableChat {
+struct ReloadableProvider {
+    paths: Paths,
     http: Arc<dyn HttpTransport>,
     secrets: Arc<dyn Secrets>,
     config: Arc<RwLock<Config>>,
 }
 
-impl ChatProvider for ReloadableChat {
+impl ReloadableProvider {
+    fn chat(&self, cfg: &Config) -> openclicky_core::Result<Arc<dyn ChatProvider>> {
+        let _read = self.paths.read_provider(&cfg.provider)?;
+        providers::build(cfg, self.http.clone(), self.secrets.clone())
+    }
+}
+
+impl ChatProvider for ReloadableProvider {
     fn complete(&self, req: &ChatRequest) -> openclicky_core::Result<ChatResponse> {
         let cfg = self.config.read().unwrap().clone();
-        providers::build(&cfg, self.http.clone(), self.secrets.clone())?.complete(req)
+        // Non-streaming calls belong to the task runner. It may have started before
+        // onboarding. Resolve the endpoint and deep model from this same snapshot.
+        let model = cfg.effective_model(openclicky_core::router::Tier::Deep);
+        if model.trim().is_empty() {
+            return Err(openclicky_core::error::Error::NoModel);
+        }
+        let chat = self.chat(&cfg)?;
+        if model == req.model {
+            return chat.complete(req);
+        }
+        let mut current = req.clone();
+        current.model = model;
+        chat.complete(&current)
     }
     fn complete_stream(
         &self,
@@ -64,32 +83,26 @@ impl ChatProvider for ReloadableChat {
         stop: &dyn Fn() -> bool,
     ) -> openclicky_core::Result<ChatResponse> {
         let cfg = self.config.read().unwrap().clone();
-        providers::build(&cfg, self.http.clone(), self.secrets.clone())?
-            .complete_stream(req, on_delta, stop)
+        self.chat(&cfg)?.complete_stream(req, on_delta, stop)
     }
     fn list_models(&self) -> openclicky_core::Result<Vec<String>> {
         let cfg = self.config.read().unwrap().clone();
-        providers::build(&cfg, self.http.clone(), self.secrets.clone())?.list_models()
+        self.chat(&cfg)?.list_models()
     }
 }
 
-struct ReloadableStt {
-    http: Arc<dyn HttpTransport>,
-    secrets: Arc<dyn Secrets>,
-    config: Arc<RwLock<Config>>,
-}
-
-impl Transcriber for ReloadableStt {
+impl Transcriber for ReloadableProvider {
     fn transcribe(
         &self,
         clip: &AudioClip,
         prompt: Option<&str>,
     ) -> openclicky_core::Result<Transcript> {
         let cfg = self.config.read().unwrap().clone();
-        // One door, shared with the CLI: an Anthropic key without `stt_base_url`
-        // has no endpoint, and finding that out by speaking is finding out too late.
-        providers::transcriber(&cfg, self.secrets.as_ref(), self.http.clone())?
-            .transcribe(clip, prompt)
+        let stt = {
+            let _read = self.paths.read_provider(&cfg.provider)?;
+            providers::transcriber(&cfg, self.secrets.as_ref(), self.http.clone())?
+        };
+        stt.transcribe(clip, prompt)
     }
 }
 
@@ -132,6 +145,9 @@ pub(crate) struct AppState {
     /// longer parses has to be able to say so, and that failure has no config to
     /// derive it from.
     issues: Arc<RwLock<Vec<String>>>,
+    /// Parse and validation warnings from startup or the last refresh. The next
+    /// refresh replaces these lines and keeps notices the app raised itself.
+    config_issues: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(serde::Serialize)]
@@ -140,6 +156,7 @@ struct TaskView {
     name: String,
     state: String,
     result: Option<String>,
+    error_code: Option<String>,
     waiting_since: Option<String>,
     pending: Option<PendingView>,
     /// Set when the checkpoint on disk cannot be read. The card must say so: an empty
@@ -152,6 +169,7 @@ struct TaskView {
 #[derive(serde::Serialize)]
 struct PendingView {
     kind: &'static str,
+    step: i64,
     tool: Option<String>,
     risk: Option<&'static str>,
     summary: Option<String>,
@@ -172,6 +190,7 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
         let risk = tools.risk_of(&call.name, &call.args);
         PendingView {
             kind: "approval",
+            step: row.steps_done,
             tool: Some(call.name.clone()),
             risk: Some(risk.as_str()),
             summary: Some({
@@ -192,6 +211,7 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
     });
     let question = checkpoint.pending_question.as_ref().map(|q| PendingView {
         kind: "question",
+        step: row.steps_done,
         tool: None,
         risk: None,
         summary: None,
@@ -203,13 +223,18 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
         name: row.name.clone(),
         state: row.state.clone(),
         result: row.result.clone(),
+        error_code: row.error_code.clone(),
         waiting_since: row.waiting_since.map(|t| t.to_rfc3339()),
-        pending: approval.or(question),
+        // A canceled task keeps its checkpoint. Only a waiting task can act on it.
+        pending: match row.state.as_str() {
+            "waiting_approval" => approval,
+            "waiting_user" => question,
+            _ => None,
+        },
         checkpoint_error,
     }
 }
 
-/// Run a task on its own thread with a token the UI can reach later.
 /// Count a routine's run by how its task ended.
 ///
 /// `create` only queues and `spawn_run` discards the result, so counting the enqueue as a
@@ -244,7 +269,7 @@ fn watch_routine_run(
     });
 }
 
-pub(crate) fn spawn_run(state: &AppState, id: String) {
+pub(crate) fn spawn_run(state: &AppState, id: String, input: TaskInput) {
     let token = Arc::new(CancelToken::new());
     state
         .cancels
@@ -254,8 +279,14 @@ pub(crate) fn spawn_run(state: &AppState, id: String) {
     let runner = state.runner.clone();
     let cancels = state.cancels.clone();
     std::thread::spawn(move || {
-        let _ = runner.run(&id, &token);
-        cancels.lock().unwrap().remove(&id);
+        let _ = runner.run_with_input(&id, &token, input);
+        let mut active = cancels.lock().unwrap();
+        if active
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, &token))
+        {
+            active.remove(&id);
+        }
     });
 }
 
@@ -300,16 +331,21 @@ impl PointerOverlay for WindowOverlay {
     }
 }
 
+fn startup_config_and_issues(path: &std::path::Path) -> (Config, Vec<String>, Vec<String>) {
+    let (loaded, mut from_config) = load_config_at_startup(path);
+    let config = loaded.unwrap_or_default();
+    // Reported, not enforced: a config with a missing model still starts, and the
+    // banner is how the user finds out why nothing works.
+    from_config.extend(config_issues(path, &config));
+    (config, from_config.clone(), from_config)
+}
+
 fn build_state(
     app: &tauri::AppHandle,
     paths: Paths,
 ) -> Result<AppState, Box<dyn std::error::Error>> {
     paths.ensure()?;
-    let (loaded, mut issues) = load_config_at_startup(&paths.config_file());
-    let config = loaded.unwrap_or_default();
-    // Reported, not enforced: a config with a missing model still starts, and the
-    // banner is how the user finds out why nothing works.
-    issues.extend(config_issues(&paths.config_file(), &config));
+    let (config, mut issues, from_config) = startup_config_and_issues(&paths.config_file());
     // A Wayland session cannot inject or draw a pointer, and the key press that does
     // nothing is otherwise indistinguishable from a bug in the app.
     let session = openclicky_platform::session::classify(
@@ -349,20 +385,18 @@ fn build_state(
         );
     });
 
+    let provider = Arc::new(ReloadableProvider {
+        paths: paths.clone(),
+        http: http.clone(),
+        secrets: secrets.clone(),
+        config: config.clone(),
+    });
     let deps = Deps::new(
         Arc::new(openclicky_core::clock::SystemClock),
         Arc::from(XcapScreen),
         Arc::from(CpalAudio::default()),
-        Arc::from(ReloadableStt {
-            http: http.clone(),
-            secrets: secrets.clone(),
-            config: config.clone(),
-        }),
-        Arc::from(ReloadableChat {
-            http: http.clone(),
-            secrets: secrets.clone(),
-            config: config.clone(),
-        }),
+        provider.clone(),
+        provider.clone(),
         Arc::from(SystemSpeech),
         Arc::from(WindowOverlay {
             app: app.clone(),
@@ -392,11 +426,7 @@ fn build_state(
     ));
     let runner = Arc::from(TaskRunner::new(Arc::from(AgentDeps {
         store: store.clone(),
-        chat: Arc::from(ReloadableChat {
-            http: http.clone(),
-            secrets: secrets.clone(),
-            config: config.clone(),
-        }),
+        chat: provider,
         tools: tools.clone(),
         clock,
         usage,
@@ -446,6 +476,7 @@ fn build_state(
         talk_shortcut: Arc::from(Mutex::new(None)),
         rebind: Arc::from(Mutex::new(Rebinder::default())),
         issues,
+        config_issues: Arc::from(Mutex::from(from_config)),
     })
 }
 
@@ -466,6 +497,7 @@ pub(crate) fn app_state_view(
         "model": config.provider.chat_model,
         "kind": config.provider.kind.as_str(),
         "base_url": config.provider.base_url,
+        "default_base_url": config.provider.kind.default_base_url(),
         "issues": issues,
         "budget": { "daily": config.budget.daily_units, "monthly": config.budget.monthly_units },
         "config_path": paths.config_file().to_string_lossy(),
@@ -601,17 +633,24 @@ pub(crate) fn permission_snapshot() -> serde_json::Value {
 #[tauri::command]
 async fn health(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
     let permissions = platform_permissions::probe();
-    let key = state
-        .secrets
-        .get(providers::KEY_NAME)
-        .map_err(|e| e.user_message())?;
     let config = state
         .config
         .read()
         .map_err(|_| "配置被污染".to_string())?
         .clone();
+    let key = {
+        let _read = state
+            .paths
+            .read_provider(&config.provider)
+            .map_err(|e| e.user_message())?;
+        state
+            .secrets
+            .get(providers::KEY_NAME)
+            .map_err(|e| e.user_message())?
+    };
+    let has_key = key.is_some();
     let model = config.provider.chat_model.clone();
-    let probe = (key.clone(), model.clone(), state.http.clone(), config);
+    let probe = (key, model.clone(), state.http.clone(), config);
     let listing = tauri::async_runtime::spawn_blocking(move || {
         let (key, model, http, config) = probe;
         match key {
@@ -641,7 +680,7 @@ async fn health(state: TauriState<'_, AppState>) -> Result<serde_json::Value, St
                 openclicky_core::health::MicState::Denied
             }
         },
-        has_key: key.is_some(),
+        has_key,
         model,
         listing,
     });
@@ -683,14 +722,7 @@ async fn wipe_all_data(
     confirmed: bool,
 ) -> Result<serde_json::Value, String> {
     wipe_guard(confirmed)?;
-    if state
-        .wiping
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err("a wipe is already running".into());
-    }
-    let _guard = WipingGuard(state.wiping.clone());
+    let (_write, _guard) = begin_wipe(&state.paths, &state.wiping)?;
 
     let tokens: Vec<Arc<CancelToken>> = state
         .cancels
@@ -754,6 +786,18 @@ async fn wipe_all_data(
     Ok(wipe_report_view(&report))
 }
 
+fn begin_wipe(paths: &Paths, wiping: &Arc<AtomicBool>) -> Result<(Singleton, WipingGuard), String> {
+    if wiping
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("a wipe is already running".into());
+    }
+    let guard = WipingGuard(wiping.clone());
+    let write = paths.lock_provider().map_err(|e| e.user_message())?;
+    Ok((write, guard))
+}
+
 /// Clears the flag even when the command returns early, so a failed wipe does not
 /// leave the app unable to start a task until it restarts.
 struct WipingGuard(Arc<std::sync::atomic::AtomicBool>);
@@ -768,6 +812,7 @@ impl Drop for WipingGuard {
 /// because it puts the key on disk.
 #[tauri::command]
 fn allow_file_store(state: TauriState<'_, AppState>) -> Result<(), String> {
+    let _write = state.paths.lock_provider().map_err(|e| e.user_message())?;
     state
         .secrets
         .allow_file_store()
@@ -873,10 +918,10 @@ fn install_talk_shortcut(
                         // 「说一句就办」: an imperative becomes a task and the
                         // answer bubble stays empty, because a sentence like
                         // that has no answer to show.
-                        Ok(o) if router::looks_like_task(&o.transcript) => {
+                        Ok(o) if matches!(o.task_input, TaskInput::Spoken(_)) => {
                             let state = handle.state::<AppState>();
                             match state.runner.create(&o.transcript) {
-                                Ok(task) => spawn_run(&state, task.id.clone()),
+                                Ok(task) => spawn_run(&state, task.id, o.task_input),
                                 Err(e) => {
                                     let _ = handle.emit("error", e.user_message());
                                 }
@@ -1289,7 +1334,7 @@ fn main() {
                             // same run; the outcome is counted when the task reaches a
                             // terminal state, because `create` only queues.
                             let _ = openclicky_core::routines::mark_ran(&state.store, &routine, now);
-                            spawn_run(&state, task.id.clone());
+                            spawn_run(&state, task.id.clone(), TaskInput::NoScreen);
                             watch_routine_run(state.store.clone(), task.id, routine);
                         }
                         Err(e) if e.code() == "E_QUEUE" => {
@@ -1387,6 +1432,66 @@ fn main() {
 }
 
 #[cfg(test)]
+#[cfg(test)]
+mod banner_refresh_tests {
+    use super::*;
+
+    /// A save replaces the config the banner was computed from, so the banner has to be
+    /// recomputed. It was not: `save_provider` wrote the config and left `state.issues`
+    /// alone, so the window kept saying "no model is chosen yet" for a model that was
+    /// chosen until it was reloaded.
+    #[test]
+    fn a_save_clears_the_banner_about_the_config_it_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        Config::default().save(&path).unwrap();
+        let mut issues = config_issues(&path, &config);
+        // What the last refresh contributed: the banner the window is showing right now.
+        let mut previous = issues.clone();
+        assert!(
+            issues.iter().any(|i| i.contains("provider.chat_model")),
+            "a saved config with no model is what the banner starts with: {issues:?}"
+        );
+
+        config.provider.chat_model = "gpt-5".into();
+        refresh_issues(&mut issues, &mut previous, &path, &config);
+        assert!(
+            issues.is_empty(),
+            "the banner still describes the old config: {issues:?}"
+        );
+    }
+
+    /// The banner is not only the config. A save used to replace the whole list, and the
+    /// Wayland notice, an `E_INJECT_*` line and an overlay-origin warning are not things a
+    /// provider save fixes: they vanished from the banner until whatever raised them ran
+    /// again, and the accessibility repair button went with the injection line.
+    #[test]
+    fn a_save_keeps_the_notices_the_config_did_not_raise() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        Config::default().save(&path).unwrap();
+
+        let mut previous = config_issues(&path, &config);
+        let mut issues = previous.clone();
+        let overlay = "叠加层：目标在另一块屏幕上，这块屏上没有画".to_string();
+        issues.push(overlay.clone());
+
+        config.provider.chat_model = "gpt-5".into();
+        refresh_issues(&mut issues, &mut previous, &path, &config);
+        assert!(
+            issues.iter().any(|i| i == &overlay),
+            "a notice the config did not raise has to survive the save: {issues:?}"
+        );
+        assert!(
+            !issues.iter().any(|i| i.contains("provider.chat_model")),
+            "the config line it replaced is gone: {issues:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod config_issue_tests {
     use super::*;
     use std::path::PathBuf;
@@ -1401,8 +1506,10 @@ mod config_issue_tests {
 
     /// Records the url each call went to, so a test can tell whether the wrapper
     /// rebuilt its provider or kept the one it made first.
+    #[derive(Default)]
     struct RecordingHttp {
         urls: std::sync::Mutex<Vec<String>>,
+        models: std::sync::Mutex<Vec<serde_json::Value>>,
     }
 
     impl openclicky_core::ports::HttpTransport for RecordingHttp {
@@ -1413,26 +1520,34 @@ mod config_issue_tests {
             _t: std::time::Duration,
         ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
             self.urls.lock().unwrap().push(url.to_string());
-            Ok(reply())
+            Ok(HttpResponse {
+                body: br#"{"data":[{"id":"test-model"}]}"#.to_vec(),
+                ..reply()
+            })
         }
         fn post_json(
             &self,
             url: &str,
             _h: &[(String, String)],
-            _b: &serde_json::Value,
+            body: &serde_json::Value,
             _t: std::time::Duration,
         ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
+            self.models.lock().unwrap().push(body["model"].clone());
             self.urls.lock().unwrap().push(url.to_string());
             Ok(reply())
         }
         fn post_multipart(
             &self,
-            _url: &str,
+            url: &str,
             _h: &[(String, String)],
             _f: &openclicky_core::ports::MultipartForm,
             _t: std::time::Duration,
         ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
-            Ok(reply())
+            self.urls.lock().unwrap().push(url.to_string());
+            Ok(HttpResponse {
+                body: br#"{"text":"hello"}"#.to_vec(),
+                ..reply()
+            })
         }
         fn post_json_stream(
             &self,
@@ -1462,25 +1577,149 @@ mod config_issue_tests {
         }
     }
 
-    struct AnyKey;
+    #[derive(Default)]
+    struct AnyKey(Mutex<HashMap<String, SecretString>>);
 
-    impl openclicky_core::ports::Secrets for AnyKey {
-        fn get(
-            &self,
-            _k: &str,
-        ) -> openclicky_core::Result<Option<openclicky_core::ports::SecretString>> {
-            Ok(Some(openclicky_core::ports::SecretString::from("k")))
+    impl Secrets for AnyKey {
+        fn get(&self, key: &str) -> openclicky_core::Result<Option<SecretString>> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
         }
-        fn set(
-            &self,
-            _k: &str,
-            _v: &openclicky_core::ports::SecretString,
-        ) -> openclicky_core::Result<()> {
+        fn set(&self, key: &str, value: &SecretString) -> openclicky_core::Result<()> {
+            self.0.lock().unwrap().insert(key.into(), value.clone());
             Ok(())
         }
-        fn delete(&self, _k: &str) -> openclicky_core::Result<()> {
+        fn delete(&self, key: &str) -> openclicky_core::Result<()> {
+            self.0.lock().unwrap().remove(key);
             Ok(())
         }
+    }
+
+    fn first_run_stt(paths: &Paths) -> (ReloadableProvider, Arc<RecordingHttp>, AudioClip) {
+        let http = Arc::new(RecordingHttp::default());
+        let stt = ReloadableProvider {
+            paths: paths.clone(),
+            http: http.clone(),
+            secrets: Arc::new(AnyKey::default()),
+            config: Arc::new(RwLock::new(Config::load(&paths.config_file()).unwrap())),
+        };
+        let clip = AudioClip {
+            pcm: vec![0; 8000],
+            sample_rate: 16000,
+            channels: 1,
+            truncated: false,
+        };
+        (stt, http, clip)
+    }
+
+    #[test]
+    fn a_hotkey_during_first_save_keeps_audio_off_the_default_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(dir.path()));
+        let path = paths.config_file();
+        let (stt, http, clip) = first_run_stt(&paths);
+        let writer = paths.lock_provider().unwrap();
+        let (mut next, candidate) = provider_draft(
+            &path,
+            &stt.config.read().unwrap().provider,
+            Some("https://chosen.test/v1"),
+            Some(&std::process::id().to_string()),
+        )
+        .unwrap();
+        providers::save_provider(
+            &mut next,
+            &path,
+            http.clone(),
+            stt.secrets.as_ref(),
+            candidate.as_ref(),
+            "test-model",
+        )
+        .unwrap();
+
+        let during_save = stt.transcribe(&clip, None);
+        *stt.config.write().unwrap() = next;
+        drop(writer);
+        assert_eq!(stt.transcribe(&clip, None).unwrap().text, "hello");
+        assert_eq!(
+            http.urls.lock().unwrap().as_slice(),
+            [
+                "https://chosen.test/v1/models",
+                "https://chosen.test/v1/audio/transcriptions",
+            ]
+        );
+        assert!(during_save.is_err());
+    }
+
+    #[test]
+    fn a_hotkey_after_terminal_setup_keeps_audio_off_the_default_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(dir.path()));
+        let path = paths.config_file();
+        let (stt, http, clip) = first_run_stt(&paths);
+        {
+            let _writer = paths.lock_provider().unwrap();
+            let mut next = Config::load(&path).unwrap();
+            next.provider.base_url = "https://chosen.test/v1".into();
+            next.provider.chat_model = "test-model".into();
+            next.save(&path).unwrap();
+        }
+        {
+            let _writer = paths.lock_provider().unwrap();
+            let marker = SecretString::new(std::process::id().to_string());
+            stt.secrets.set(providers::KEY_NAME, &marker).unwrap();
+        }
+
+        let before_reload = stt.transcribe(&clip, None);
+        *stt.config.write().unwrap() = Config::load(&path).unwrap();
+        assert_eq!(stt.transcribe(&clip, None).unwrap().text, "hello");
+        assert_eq!(
+            http.urls.lock().unwrap().as_slice(),
+            ["https://chosen.test/v1/audio/transcriptions"]
+        );
+        assert!(before_reload.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_save_preserves_the_previous_key_and_a_retry_preserves_a_damaged_file() {
+        use openclicky_core::error::Error;
+        use openclicky_platform::open_secrets;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        std::fs::create_dir(&config).unwrap();
+        let store = open_secrets(dir.path());
+        store.allow_file_store().unwrap();
+        let id = std::process::id();
+        let previous = SecretString::new(format!("previous-{id}"));
+        let replacement = SecretString::new(format!("replacement-{id}"));
+        store.set(providers::KEY_NAME, &previous).unwrap();
+        let save = |secrets: &dyn Secrets| {
+            providers::save_provider(
+                &mut Config::default(),
+                &config,
+                Arc::new(RecordingHttp::default()),
+                secrets,
+                Some(&replacement),
+                "test-model",
+            )
+        };
+        assert!(matches!(save(store.as_ref()), Err(Error::Io(_))));
+        assert!(config.with_extension("toml.tmp").is_file());
+        drop(store);
+
+        let reopened = open_secrets(dir.path());
+        assert!(reopened.get(providers::KEY_NAME).unwrap() == Some(previous));
+        std::fs::remove_dir(&config).unwrap();
+        let file = dir.path().join("secrets.enc");
+        let damaged = b"damaged file";
+        std::fs::write(&file, damaged).unwrap();
+        let retry = save(reopened.as_ref());
+        assert!(
+            std::fs::read(file).unwrap().as_slice() == damaged,
+            "retry overwrote an unreadable file"
+        );
+        assert!(matches!(retry, Err(Error::Store(_))));
+        assert!(!config.exists());
     }
 
     #[test]
@@ -1488,21 +1727,36 @@ mod config_issue_tests {
         // The wrapper exists so a config change does not need a relaunch. If it ever
         // builds its provider once and keeps it, the second call still goes to the old
         // address and this test is the only thing that says so.
-        let http = std::sync::Arc::new(RecordingHttp {
-            urls: std::sync::Mutex::new(Vec::new()),
-        });
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(dir.path()));
+        let path = paths.config_file();
+        let http = Arc::new(RecordingHttp::default());
         let mut first = usable();
         first.provider.base_url = "http://one.test".into();
-        let config = std::sync::Arc::new(std::sync::RwLock::new(first));
-        let chat = ReloadableChat {
+        first.save(&path).unwrap();
+        let config = Arc::new(RwLock::new(first));
+        let secrets = Arc::new(AnyKey::default());
+        let marker = SecretString::new(std::process::id().to_string());
+        secrets.set(providers::KEY_NAME, &marker).unwrap();
+        let chat = ReloadableProvider {
+            paths: paths.clone(),
             http: http.clone(),
-            secrets: std::sync::Arc::new(AnyKey),
+            secrets,
             config: config.clone(),
         };
 
-        let req = openclicky_core::ports::ChatRequest::simple("m", "s", "u");
+        // A task runner built before onboarding still has the empty startup model.
+        let req = openclicky_core::ports::ChatRequest::simple("", "s", "u");
         chat.complete(&req).unwrap();
-        config.write().unwrap().provider.base_url = "http://two.test".into();
+        {
+            let _writer = paths.lock_provider().unwrap();
+            assert!(chat.complete(&req).is_err());
+            let mut next = config.read().unwrap().clone();
+            next.provider.base_url = "http://two.test".into();
+            next.provider.deep_model = "chosen-deep".into();
+            next.save(&path).unwrap();
+            *config.write().unwrap() = next;
+        }
         chat.complete(&req).unwrap();
 
         let urls = http.urls.lock().unwrap().clone();
@@ -1521,6 +1775,21 @@ mod config_issue_tests {
             "the second call must use the saved address, got: {}",
             urls[1]
         );
+        assert_eq!(
+            *http.models.lock().unwrap(),
+            vec![
+                serde_json::json!("gpt-4o-mini"),
+                serde_json::json!("chosen-deep"),
+            ]
+        );
+        let empty = Config::default();
+        empty.save(&path).unwrap();
+        *config.write().unwrap() = empty;
+        assert!(matches!(
+            chat.complete(&req),
+            Err(openclicky_core::error::Error::NoModel)
+        ));
+        assert_eq!(http.urls.lock().unwrap().len(), 2);
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -1554,6 +1823,24 @@ mod config_issue_tests {
             "the unreadable file has to survive so it can be repaired"
         );
         cleanup(&path);
+    }
+
+    #[test]
+    fn repairing_the_config_clears_the_startup_warning_and_keeps_the_session_notice() {
+        use openclicky_platform::session::{notice, Session};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "provider = [oops\n").unwrap();
+        let (mut config, mut issues, mut previous) = startup_config_and_issues(&path);
+        assert!(issues.iter().any(|line| line.contains("配置读不了")));
+
+        let session = notice(Session::Wayland).unwrap();
+        issues.push(session.to_string());
+        usable().save(&path).unwrap();
+        assert!(reload_from_disk(&path, &mut config).is_empty());
+        refresh_issues(&mut issues, &mut previous, &path, &config);
+        assert_eq!(issues, [session]);
     }
 
     #[test]
@@ -1725,16 +2012,13 @@ mod shortcut_tests {
         assert_eq!(rebinder.release(false), None, "nothing was deferred");
     }
 
-    #[test]
-    fn a_task_whose_checkpoint_is_unreadable_says_so() {
-        // `unwrap_or_default()` turned a corrupt checkpoint into an empty card, which reads
-        // exactly like a task with nothing waiting.
-        let row = openclicky_core::store::TaskRow {
+    fn card_row(state: &str, checkpoint_json: String) -> TaskRow {
+        TaskRow {
             id: "t1".into(),
             name: "name".into(),
             goal: "goal".into(),
-            state: "running".into(),
-            checkpoint_json: "not json".into(),
+            state: state.into(),
+            checkpoint_json,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
             heartbeat_at: None,
@@ -1748,7 +2032,14 @@ mod shortcut_tests {
             prompt_version: None,
             tool_schema_version: None,
             waiting_since: None,
-        };
+        }
+    }
+
+    #[test]
+    fn a_task_whose_checkpoint_is_unreadable_says_so() {
+        // `unwrap_or_default()` turned a corrupt checkpoint into an empty card, which reads
+        // exactly like a task with nothing waiting.
+        let row = card_row("running", "not json".into());
         let view = task_view(&row, &openclicky_core::tools::Registry::default_set());
         assert!(
             view.checkpoint_error
@@ -1759,6 +2050,30 @@ mod shortcut_tests {
             view.checkpoint_error
         );
         assert!(view.pending.is_none(), "and show nothing it cannot know");
+    }
+
+    #[test]
+    fn only_a_waiting_card_offers_a_decision() {
+        let checkpoint = Checkpoint {
+            pending_call: Some(openclicky_core::agent::PendingCall {
+                name: "fs_write".into(),
+                args: serde_json::json!({"path": "notes.txt"}),
+            }),
+            ..Default::default()
+        };
+        let tools = Registry::default_set();
+        let mut row = card_row(
+            "waiting_approval",
+            serde_json::to_string(&checkpoint).unwrap(),
+        );
+        assert_eq!(task_view(&row, &tools).pending.unwrap().kind, "approval");
+        row.state = "canceled".into();
+        assert!(task_view(&row, &tools).pending.is_none());
+        row.state = "failed".into();
+        row.error_code = Some("E_AUTH".into());
+        let failure = serde_json::json!(task_view(&row, &tools));
+        assert_eq!(failure["error_code"], "E_AUTH");
+        assert!(failure["pending"].is_null());
     }
 
     #[test]
@@ -1897,6 +2212,108 @@ mod provider_target_tests {
     }
 
     #[test]
+    fn a_cli_provider_change_invalidates_the_open_settings_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        stale().save(&path).unwrap();
+        let loaded = Config::load(&path).unwrap();
+        let mut changed = loaded.clone();
+        changed.provider.base_url = "https://next.example/v1".into();
+        changed.provider.chat_model = "next".into();
+        changed.save(&path).unwrap();
+
+        for key in [None, Some("fixture")] {
+            let draft = provider_draft(
+                &path,
+                &loaded.provider,
+                Some(&loaded.provider.base_url),
+                key,
+            );
+            assert!(draft.is_err(), "accepted a stale destination");
+        }
+        let current = Config::load(&path).unwrap();
+        assert_eq!(current, changed);
+        assert!(provider_draft(&path, &current.provider, None, None).is_ok());
+    }
+
+    #[test]
+    fn a_provider_edit_preserves_unrelated_config_changes_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let loaded = Config::load(&path).unwrap();
+        let mut edited = loaded.clone();
+        edited.voice.speech_speed = 1.25;
+        edited.save(&path).unwrap();
+
+        let (draft, _) = provider_draft(
+            &path,
+            &loaded.provider,
+            Some("https://next.example/v1"),
+            Some("fixture"),
+        )
+        .unwrap();
+        assert_eq!(draft.voice, edited.voice);
+        assert_eq!(draft.provider.base_url, "https://next.example/v1");
+    }
+
+    #[test]
+    fn a_missing_config_allows_setup_but_a_broken_one_blocks_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let loaded = Config::default();
+        assert!(provider_draft(&path, &loaded.provider, None, None).is_ok());
+        std::fs::write(&path, "[provider").unwrap();
+        let error = Config::load(&path).unwrap_err().user_message();
+        assert_eq!(
+            provider_draft(&path, &loaded.provider, None, None).err(),
+            Some(error)
+        );
+    }
+
+    #[test]
+    fn only_a_blank_setup_address_selects_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let loaded = Config::default().provider;
+        let draft = |url| provider_draft(&path, &loaded, Some(url), Some("fixture"));
+
+        for address in ["/", " /// "] {
+            if let Ok((config, _)) = draft(address) {
+                panic!(
+                    "unexpected destination for {address:?}: {}",
+                    config.provider.base_url
+                );
+            }
+        }
+        let (blank, _) = draft("   ").unwrap();
+        assert_eq!(blank.provider.base_url, loaded.kind.default_base_url());
+        let (custom, _) = draft(" https://gateway.example/v1/// ").unwrap();
+        assert_eq!(custom.provider.base_url, "https://gateway.example/v1");
+    }
+
+    #[test]
+    fn changing_the_destination_requires_an_explicit_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let loaded = stale();
+        loaded.save(&path).unwrap();
+        let here = "http://127.0.0.1:8787/v1/";
+        let there = "https://gateway.example/v1";
+        let prompt =
+            openclicky_core::ui::label("key_for_address", openclicky_core::error::Lang::from_env());
+        for target in [there, ""] {
+            let result = provider_draft(&path, &loaded.provider, Some(target), Some("  "));
+            assert_eq!(result.err().as_deref(), Some(prompt));
+        }
+        let (_, key) = provider_draft(&path, &loaded.provider, Some(here), None).unwrap();
+        assert!(key.is_none());
+        let (cfg, key) =
+            provider_draft(&path, &loaded.provider, Some(there), Some(" fixture ")).unwrap();
+        assert_eq!(cfg.provider.base_url, there);
+        assert_eq!(key.unwrap().expose(), "fixture");
+    }
+
+    #[test]
     fn a_typed_address_replaces_the_stale_one() {
         let mut cfg = stale();
         apply_provider_target(&mut cfg, Some(" https://gateway.example/v1/ "));
@@ -1980,21 +2397,20 @@ mod data_root_tests {
 mod memory_tests {
     use super::*;
 
-    /// What the settings card renders: two lists and whether the first one is over
-    /// its budget. The text is the same text the prompt gets, so a person can see
-    /// exactly what the model was told.
     #[test]
-    fn the_report_shows_the_text_the_prompt_gets() {
+    fn the_card_shows_the_stored_preferences_and_project_facts() {
         let dir = tempfile::tempdir().unwrap();
         let memory = openclicky_core::memory::Memory::load(&dir.path().join("memory")).unwrap();
         memory.add_preference("说话短一点").unwrap();
         memory.add_project_fact("播客第三期在剪").unwrap();
 
         let view = memory_view(&memory);
+        assert_eq!(view["preferences"], memory.profile_text().trim());
+        assert_eq!(view["projects"], memory.projects_text().trim());
         assert_eq!(
             view["preferences"].as_str().unwrap().trim(),
             "说话短一点",
-            "the card and the prompt must not be two different strings"
+            "the card must show the saved preference"
         );
         // Project facts carry the day they were learned, so the assertion is on the
         // fact rather than on the whole line.
@@ -2084,6 +2500,10 @@ mod dictate_tests {
     #[test]
     fn an_empty_transcript_says_so() {
         assert!(dictate_text("   ").is_err());
+    }
+
+    #[test]
+    fn a_nonempty_transcript_is_trimmed() {
         assert_eq!(
             dictate_text(" 把截图整理成清单 ").unwrap(),
             "把截图整理成清单"
@@ -2173,6 +2593,21 @@ mod health_tests {
 #[cfg(test)]
 mod wipe_tests {
     use super::*;
+
+    #[test]
+    fn a_second_wipe_reports_the_wipe_and_a_busy_provider_releases_the_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(dir.path()));
+        let wiping = Arc::new(AtomicBool::new(false));
+        let (_write, guard) = begin_wipe(&paths, &wiping).unwrap();
+        assert_eq!(
+            begin_wipe(&paths, &wiping).err().as_deref(),
+            Some("a wipe is already running")
+        );
+        drop(guard);
+        assert!(begin_wipe(&paths, &wiping).is_err());
+        assert!(!wiping.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn a_wipe_without_a_second_decision_is_refused() {

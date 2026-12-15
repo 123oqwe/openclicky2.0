@@ -4,6 +4,7 @@
 use openclicky_core::error::{Error, Permission, Result};
 use openclicky_core::ports::{DisplayInfo, DisplayShot, ScreenSource};
 
+/// This adapter supplies JPEG bytes through the legacy `DisplayShot.png` field.
 pub struct XcapScreen;
 
 impl XcapScreen {
@@ -84,11 +85,7 @@ impl ScreenSource for XcapScreen {
             let (w, h) = (image.width(), image.height());
             let dynimg = image::DynamicImage::ImageRgba8(image);
             let scaled = downscale(&dynimg, 1280);
-            let mut cursor_out = std::io::Cursor::default();
-            scaled
-                .write_to(&mut cursor_out, image::ImageFormat::Jpeg)
-                .map_err(map_err)?;
-            let png = cursor_out.into_inner();
+            let jpeg = encode_jpeg(&scaled)?;
 
             let origin_x = m.x().unwrap_or(0) as f64;
             let origin_y = m.y().unwrap_or(0) as f64;
@@ -110,7 +107,7 @@ impl ScreenSource for XcapScreen {
                 },
                 width_px: w,
                 height_px: h,
-                png,
+                png: jpeg,
             });
         }
         if shots.is_empty() {
@@ -125,6 +122,19 @@ impl ScreenSource for XcapScreen {
         }
         Ok(shots)
     }
+}
+
+fn encode_jpeg(img: &image::DynamicImage) -> Result<Vec<u8>> {
+    let mut out = std::io::Cursor::default();
+    img.write_to(&mut out, image::ImageFormat::Jpeg)
+        .map_err(map_err)?;
+    Ok(out.into_inner())
+}
+
+/// Synthetic blue tile for the opt-in online check, encoded like a real question.
+pub fn vision_probe_jpeg() -> Result<Vec<u8>> {
+    let square = image::RgbImage::from_pixel(32, 32, image::Rgb([0, 0, 255]));
+    encode_jpeg(&image::DynamicImage::ImageRgb8(square))
 }
 
 fn downscale(img: &image::DynamicImage, max_edge: u32) -> image::DynamicImage {
@@ -171,6 +181,16 @@ pub fn cursor_position() -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_probe_decodes_as_a_blue_jpeg() {
+        let bytes = vision_probe_jpeg().unwrap();
+        let square = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(square.dimensions(), (32, 32));
+        assert!(square.pixels().all(|p| p[0] < 8 && p[1] < 8 && p[2] > 245));
+    }
 
     fn display(index: usize, x: f64, y: f64, w: f64, h: f64, primary: bool) -> DisplayInfo {
         DisplayInfo {

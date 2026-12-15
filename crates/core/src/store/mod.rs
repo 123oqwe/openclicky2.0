@@ -424,7 +424,9 @@ impl Store {
                 .execute(
                     "UPDATE tasks SET state=?2, checkpoint_json=?3, heartbeat_at=?4,
                         units=COALESCE(?5, units), steps_done=COALESCE(?6, steps_done),
-                        result=?7, error_code=?8, updated_at=?9
+                        result=?7, error_code=?8, updated_at=?9,
+                        waiting_since=CASE WHEN ?2 IN ('waiting_user','waiting_approval')
+                                           THEN COALESCE(?4, ?9) END
                      WHERE id=?1 AND epoch=?10",
                     params![
                         t.task_id,
@@ -821,15 +823,7 @@ impl Store {
         now: DateTime<Utc>,
     ) -> Result<bool> {
         let conn = self.write_guard()?;
-        let decision = if allowed { "allowed" } else { "denied" };
-        let changed = conn
-            .execute(
-                "UPDATE approvals SET decision=?1, decided_at=?2
-                 WHERE task_id=?3 AND step=?4 AND decision='pending'",
-                params![decision, now.to_rfc3339(), task_id, step],
-            )
-            .map_err(map_err)?;
-        Ok(changed == 1)
+        exec_approval_decision(&conn, task_id, step, allowed, now)
     }
 
     /// An approval is good for one call. Consuming it twice is a no-op, so a
@@ -946,6 +940,71 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn claim_task(
+        &self,
+        task: &TaskRow,
+        next: &str,
+        owner: &str,
+        epoch: i64,
+        error_code: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut conn = self.write_guard()?;
+        let tx = conn.transaction().map_err(map_err)?;
+        let changed = tx
+            .execute(
+                "UPDATE tasks
+                    SET state=?1, owner=?2, epoch=?3,
+                        checkpoint_json=CASE WHEN state IN ('waiting_approval','waiting_user')
+                                             THEN ?4 ELSE checkpoint_json END,
+                        error_code=?5, result=NULL,
+                        updated_at=?6, heartbeat_at=?6, waiting_since=NULL
+                  WHERE id=?7 AND state=?8 AND owner=?9 AND epoch=?10 AND steps_done=?11",
+                params![
+                    next,
+                    owner,
+                    epoch,
+                    task.checkpoint_json,
+                    error_code,
+                    now.to_rfc3339(),
+                    task.id,
+                    task.state,
+                    task.owner,
+                    task.epoch,
+                    task.steps_done
+                ],
+            )
+            .map_err(map_err)?;
+        if changed == 1 && error_code == Some(crate::error::TaskCode::Denied.as_str()) {
+            exec_approval_decision(&tx, &task.id, task.steps_done, false, now)?;
+        }
+        tx.commit().map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
+    pub(crate) fn cancel_if_owned(
+        &self,
+        task_id: &str,
+        epoch: i64,
+        allow_failed: bool,
+        result: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let conn = self.write_guard()?;
+        let changed = conn
+            .execute(
+                "UPDATE tasks
+                    SET state='canceled', result=?1, error_code=NULL, epoch=epoch+1, waiting_since=NULL,
+                        heartbeat_at=?2, updated_at=?2
+                  WHERE id=?3 AND epoch=?4
+                    AND (state IN ('queued','running','waiting_user','waiting_approval','paused')
+                         OR (state='failed' AND ?5))",
+                params![result, now.to_rfc3339(), task_id, epoch, allow_failed],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
     /// Park a queue row, but only if it is still the row we looked at.
     ///
     /// Reading and writing separately let a worker that had just moved the task to
@@ -987,7 +1046,7 @@ impl Store {
             .execute(
                 "UPDATE tasks
                     SET state='running', retries=retries+1, epoch=epoch+1, owner=?1,
-                        error_code=NULL, updated_at=?2
+                        error_code=NULL, result=NULL, updated_at=?2
                   WHERE id=?3 AND state='failed' AND epoch=?4",
                 params![owner, now.to_rfc3339(), task_id, epoch],
             )
@@ -1079,6 +1138,24 @@ fn exec_message(conn: &Connection, m: &MessageRow) -> Result<()> {
     )
     .map_err(map_err)?;
     Ok(())
+}
+
+fn exec_approval_decision(
+    conn: &Connection,
+    task_id: &str,
+    step: i64,
+    allowed: bool,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let decision = if allowed { "allowed" } else { "denied" };
+    let changed = conn
+        .execute(
+            "UPDATE approvals SET decision=?1, decided_at=?2
+             WHERE task_id=?3 AND step=?4 AND decision='pending'",
+            params![decision, now.to_rfc3339(), task_id, step],
+        )
+        .map_err(map_err)?;
+    Ok(changed == 1)
 }
 
 fn row_to_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRow> {
@@ -1548,6 +1625,43 @@ mod tests {
             !s.consume_approval("t1", 1, now).unwrap(),
             "a spent approval cannot be spent twice"
         );
+    }
+
+    #[test]
+    fn a_denial_commits_the_task_and_decision_together() {
+        let s = mem();
+        let mut row = task_row("t1");
+        row.state = "waiting_approval".into();
+        row.steps_done = 1;
+        s.upsert_task(&row).unwrap();
+        s.insert_approval(&approval("t1", 1)).unwrap();
+        let before = s.task("t1").unwrap().unwrap();
+        let deny = |task: &TaskRow| {
+            s.claim_task(
+                task,
+                "paused",
+                &task.owner,
+                task.epoch,
+                Some("denied"),
+                Utc::now(),
+            )
+        };
+
+        let mut stale = before.clone();
+        stale.epoch += 1;
+        assert!(!deny(&stale).unwrap());
+        assert_eq!(s.pending_approvals().unwrap().len(), 1);
+
+        s.write_guard()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_decision BEFORE UPDATE ON approvals
+                 BEGIN SELECT RAISE(ABORT, 'cannot record decision'); END;",
+            )
+            .unwrap();
+        assert!(deny(&before).is_err());
+        assert_eq!(s.task("t1").unwrap().unwrap(), before);
+        assert_eq!(s.pending_approvals().unwrap().len(), 1);
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{Local, Utc};
 
+use crate::agent::runner::TaskInput;
 use crate::annotations::{self, ParsedReply};
 use crate::deps::Deps;
 use crate::error::{Error, Reason, Result};
@@ -55,6 +56,8 @@ pub struct Timings {
 pub struct AskOutcome {
     pub session_id: String,
     pub transcript: String,
+    /// Only the desktop's spoken handoff carries the already captured frame.
+    pub task_input: TaskInput,
     pub answer_text: String,
     pub parsed: ParsedReply,
     pub model: String,
@@ -427,13 +430,14 @@ impl VoiceEngine {
         };
         let system = prompt::system_prompt(&ctx);
 
+        let answer_is_shown = shows_task_answers || !router::looks_like_task(&transcript.text);
         let tier = router::route(RouteInput {
             text: &transcript.text,
             has_screen: !shots.is_empty(),
             // The typed path decides `is_task` from the sentence; here the caller has
             // already said whether it wants the task path at all.
             is_task: false,
-            answer_is_shown: shows_task_answers || !router::looks_like_task(&transcript.text),
+            answer_is_shown,
         });
         let model = config.effective_model(tier);
         if model.is_empty() {
@@ -446,10 +450,10 @@ impl VoiceEngine {
             .map(|d| format!("screen{} {}x{}", d.index, d.width_px(), d.height_px()))
             .collect();
         let images = shots
-            .iter()
+            .into_iter()
             .map(|s| crate::ports::ImageInput {
                 screen_index: s.display.index,
-                jpeg: s.png.clone(),
+                jpeg: s.png,
             })
             .collect();
 
@@ -706,6 +710,11 @@ impl VoiceEngine {
         Ok(AskOutcome {
             session_id,
             transcript: transcript.text,
+            task_input: if answer_is_shown {
+                TaskInput::NoScreen
+            } else {
+                TaskInput::Spoken(request.images)
+            },
             answer_text: parsed.plain_text.clone(),
             parsed,
             model,
@@ -726,7 +735,7 @@ impl VoiceEngine {
         Ok(())
     }
 
-    /// Text question path (double-tap Control). No audio, no capture.
+    /// Typed questions skip audio and include screens only with recording permission.
     pub fn ask_typed(&self, text: &str) -> Result<AskOutcome> {
         if text.trim().is_empty() {
             return Err(Error::BadRequest(Reason::new(
@@ -954,6 +963,7 @@ impl VoiceEngine {
         Ok(AskOutcome {
             session_id,
             transcript: text.to_string(),
+            task_input: TaskInput::NoScreen,
             answer_text: parsed.plain_text.clone(),
             parsed,
             model,

@@ -261,12 +261,57 @@ fn typed_question_captures_once_and_can_point() {
     let outcome = engine.ask_typed("这个东西在哪").unwrap();
     assert_eq!(outcome.answer_text, "在左边。");
     // A typed question still goes through the gate, once (SRC-PRD C4).
+    assert_eq!(*h.audio.starts.lock().unwrap(), 0);
     assert_eq!(h.screen.capture_count(), 1);
+    let images = h.chat.last_request().unwrap().images;
+    assert_eq!(images.len(), 2);
+    for (index, image) in images.iter().enumerate() {
+        assert_eq!(image.screen_index, index);
+        assert_eq!(image.jpeg, screen_marker(index));
+    }
     assert!(
         !h.overlay.shown.lock().unwrap().is_empty(),
         "a typed answer with a POINT tag must draw"
     );
     assert!(!h.audio.is_recording());
+}
+
+#[test]
+fn first_typed_question_works_after_a_spoken_question_is_denied_screen_access() {
+    use openclicky_core::ports::ChatMessage;
+    use openclicky_core::{Error, Permission};
+    use std::sync::atomic::Ordering;
+
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("在左边。[POINT:100,100:left:0]")],
+        ..Default::default()
+    });
+    h.probe.screen.store(false, Ordering::SeqCst);
+    let engine = VoiceEngine::new(h.deps.clone());
+
+    engine.on_hotkey_down().unwrap();
+    assert!(matches!(
+        engine.on_hotkey_up(),
+        Err(Error::NoPermission(Permission::ScreenRecording))
+    ));
+    assert_eq!(engine.state(), State::Idle);
+    assert!(h.chat.last_request().is_none());
+    assert!(!h.audio.is_recording());
+    let starts_before_typing = *h.audio.starts.lock().unwrap();
+
+    let question = "这个东西在哪";
+    let outcome = engine.ask_typed(question).unwrap();
+    assert_eq!(outcome.answer_text, "在左边。");
+    assert_eq!(engine.state(), State::Idle);
+    assert_eq!(*h.audio.starts.lock().unwrap(), starts_before_typing);
+    assert_eq!(h.deps.gate.opens(), 0);
+    assert_eq!(h.screen.capture_count(), 0);
+    assert!(h.overlay.shown.lock().unwrap().is_empty());
+
+    let requests = h.chat.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].messages, [ChatMessage::user(question)]);
+    assert!(requests[0].images.is_empty());
 }
 
 #[test]
@@ -443,6 +488,12 @@ fn a_spoken_answer_nobody_reads_never_buys_the_deep_tier() {
         outcome.model, "fast-model-marker",
         "an unread answer must leave at the cheap tier however it is worded"
     );
+    let openclicky_core::agent::runner::TaskInput::Spoken(images) = outcome.task_input else {
+        panic!("the handoff needs the frame from the hotkey");
+    };
+    assert_eq!(h.screen.capture_count(), 1);
+    assert!(!images.is_empty());
+    assert_eq!(images, h.chat.last_request().unwrap().images);
 }
 
 #[test]
@@ -463,6 +514,10 @@ fn a_spoken_question_keeps_the_tier_its_words_earned() {
     let engine = VoiceEngine::new(h.deps.clone());
     engine.on_hotkey_down().unwrap();
     let spoken = engine.on_hotkey_up().unwrap();
+    assert!(matches!(
+        spoken.task_input,
+        openclicky_core::agent::runner::TaskInput::NoScreen
+    ));
     assert_eq!(
         spoken.model, "deep-model-marker",
         "a spoken question is shown, so the word that earned the deep tier still counts"
