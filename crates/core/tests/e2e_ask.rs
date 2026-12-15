@@ -277,6 +277,48 @@ fn typed_question_captures_once_and_can_point() {
 }
 
 #[test]
+fn spoken_and_typed_prompts_skip_credential_lines_without_rewriting_memory() {
+    use openclicky_core::memory::Memory;
+    use std::{fs, sync::Arc};
+
+    let mut h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("好。"), ScriptedChat::text("好的。")],
+        ..Default::default()
+    });
+    let dir = h._dir.path().join("memory");
+    let long = "详".repeat(1201);
+    let profile =
+        format!("{long}\nprefer short Authorization: Bearer fixture-marker\nUse metric units");
+    let projects = "- 2026-01-01 token=project-marker project-tail\n- 2026-01-02 Export as PDF";
+    fs::write(dir.join("profile.md"), &profile).unwrap();
+    fs::write(dir.join("projects.md"), projects).unwrap();
+    Arc::get_mut(&mut h.deps).unwrap().memory = Arc::new(Memory::load(&dir).unwrap());
+
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    engine.on_hotkey_up().unwrap();
+    engine.ask_typed("Which format?").unwrap();
+
+    let requests = h.chat.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for req in requests.iter() {
+        assert!(req.system.contains(&long));
+        assert!(req.system.contains("Use metric units"));
+        assert!(req.system.contains("Export as PDF"));
+        assert!(!req.system.contains("fixture-marker"));
+        assert!(!req.system.contains("prefer short"));
+        assert!(!req.system.contains("2026-01-01"));
+        assert!(!req.system.contains("project-marker"));
+        assert!(!req.system.contains("project-tail"));
+    }
+    assert_eq!(fs::read_to_string(dir.join("profile.md")).unwrap(), profile);
+    assert_eq!(
+        fs::read_to_string(dir.join("projects.md")).unwrap(),
+        projects
+    );
+}
+
+#[test]
 fn first_typed_question_works_after_a_spoken_question_is_denied_screen_access() {
     use openclicky_core::ports::ChatMessage;
     use openclicky_core::{Error, Permission};
