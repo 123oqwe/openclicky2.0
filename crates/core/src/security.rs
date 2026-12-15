@@ -279,6 +279,14 @@ mod approval_tests {
     }
 
     #[test]
+    fn invisible_path_characters_are_visible_in_a_review() {
+        let args = serde_json::json!({ "path": "项目/a\u{200b}b\u{202e}.txt" });
+        let (shown, _) = approval_fields(&args, 200);
+        assert_eq!(shown, r"path: 项目/a\u{200b}b\u{202e}.txt");
+        assert_eq!(render_review_text("a\u{2028}b"), r"a\u{2028}b");
+    }
+
+    #[test]
     fn an_escape_marker_in_the_input_is_not_an_escape() {
         // A literal backslash-n in a command is two characters the shell does not
         // interpret; a real newline is where the shell starts a new command.
