@@ -578,13 +578,14 @@ fn a_task_belongs_to_the_runner_that_made_it() {
 fn a_different_runner_must_resume_before_it_can_start_a_queued_task() {
     let first = script(vec![]);
     let task = first.runner.create("write a note").unwrap();
-    let next = script_with(
+    let next = script_configured(
         first.store.clone(),
         tempfile::tempdir().unwrap(),
         vec![
             tool_call("fs_write", json!({"path":"note.txt","content":"once"})),
             tool_call("finish", json!({"artifacts":["note.txt"]})),
         ],
+        |deps| deps.workspace = first.runner.tool_ctx(&task).workspace,
     );
     let file = next.runner.tool_ctx(&task).workspace.join("note.txt");
     let now = next.clock.now_utc();
@@ -622,6 +623,39 @@ fn a_different_runner_must_resume_before_it_can_start_a_queued_task() {
             .count(),
         1
     );
+}
+
+#[test]
+fn a_resume_alone_cannot_decide_a_waiting_task() {
+    for (request, waiting) in [
+        (
+            tool_call("ask_user", json!({"question":"Which one?"})),
+            TaskState::WaitingUser,
+        ),
+        (
+            tool_call("fs_delete", json!({"path":"note.txt"})),
+            TaskState::WaitingApproval,
+        ),
+    ] {
+        let c = script(vec![request]);
+        let task = c.runner.create("wait for me").unwrap();
+        c.runner.step(&task.id).unwrap();
+        let before = c.store.task(&task.id).unwrap().unwrap();
+
+        assert_eq!(c.runner.resume(&task.id).unwrap().state, waiting);
+        assert_eq!(
+            c.runner.run(&task.id, &Default::default()).unwrap().state,
+            waiting
+        );
+        assert_eq!(c.store.task(&task.id).unwrap().unwrap(), before);
+        assert_eq!(c.chat.requests.lock().unwrap().len(), 1);
+        if waiting == TaskState::WaitingApproval {
+            c.runner.approve(&task.id).unwrap();
+        } else {
+            c.runner.answer_question(&task.id, "one").unwrap();
+        }
+        assert_eq!(c.runner.get(&task.id).unwrap().state, TaskState::Running);
+    }
 }
 
 #[test]
@@ -1673,6 +1707,18 @@ fn stale_waiting_tasks_are_paused_by_the_watchdog() {
         .unwrap()
         .waiting_since
         .is_none());
+
+    c.runner.resume(&task.id).unwrap();
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    assert_eq!(c.chat.requests.lock().unwrap().len(), 2);
+    c.runner.approve(&task.id).unwrap();
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().tool.as_deref(),
+        Some("fs_delete")
+    );
 }
 
 #[test]
