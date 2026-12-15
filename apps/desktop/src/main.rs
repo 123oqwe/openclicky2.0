@@ -806,21 +806,22 @@ impl Rebinder {
             return None;
         }
         self.key_up()?;
-        self.release(false)
+        self.release()
     }
 
-    fn request(&mut self, spec: String, busy: bool) -> Option<String> {
+    fn request(&mut self, spec: String) -> Option<String> {
         // A save back to A must survive a replacement of A by B already in flight.
         if !matches!(self.phase, BindingPhase::Replacing) && already_bound(self.bound, &spec) {
             self.forget();
             return None;
         }
         self.pending = Some(spec);
-        self.release(busy)
+        self.release()
     }
 
-    fn release(&mut self, busy: bool) -> Option<String> {
-        if busy || !matches!(self.phase, BindingPhase::Idle) {
+    fn release(&mut self) -> Option<String> {
+        let busy = !matches!(self.phase, BindingPhase::Idle);
+        if busy {
             return None;
         }
         let spec = self.pending.take()?;
@@ -831,7 +832,7 @@ impl Rebinder {
     fn applied(&mut self, bound: Option<Shortcut>) -> Option<String> {
         self.bound = bound;
         self.phase = BindingPhase::Idle;
-        self.release(false)
+        self.release()
     }
 
     fn forget(&mut self) {
@@ -854,7 +855,7 @@ impl ShortcutKind {
     }
 
     fn request(self, state: &AppState, requested: String) {
-        let pending = self.binding(state).lock().unwrap().request(requested, false);
+        let pending = self.binding(state).lock().unwrap().request(requested);
         if let Some(spec) = pending {
             self.apply(state, spec);
         }
@@ -906,7 +907,10 @@ impl ShortcutKind {
             }
         }
         if fell_back {
-            let _ = app.emit("error", format!("{label} {spec} 系统不认，已改用 {fallback}。"));
+            let _ = app.emit(
+                "error",
+                format!("{label} {spec} 系统不认，已改用 {fallback}。"),
+            );
         }
         Some(next)
     }
@@ -1843,18 +1847,18 @@ mod shortcut_tests {
         let mut key = Rebinder::default();
         let press = key.press().unwrap();
         assert!(key.press().is_none());
-        assert_eq!(key.request("ctrl+alt+n".into(), false), None);
-        assert_eq!(key.release(false), None);
+        assert_eq!(key.request("ctrl+alt+n".into()), None);
+        assert_eq!(key.release(), None);
         assert!(Arc::ptr_eq(&key.key_up().unwrap(), &press));
         assert!(!press.held.load(Ordering::SeqCst));
         assert!(key.key_up().is_none());
-        assert_eq!(key.release(false).as_deref(), Some("ctrl+alt+n"));
+        assert_eq!(key.release().as_deref(), Some("ctrl+alt+n"));
     }
 
     #[test]
     fn a_press_cannot_start_between_a_rebind_decision_and_unregister() {
         let mut key = Rebinder::default();
-        assert_eq!(key.request("next".into(), false).as_deref(), Some("next"));
+        assert_eq!(key.request("next".into()).as_deref(), Some("next"));
         assert!(key.press().is_none());
     }
 
@@ -1890,7 +1894,7 @@ mod shortcut_tests {
         assert!(binding.finish_press(&released).is_none());
 
         let second = binding.event(key, ShortcutState::Pressed).unwrap();
-        assert!(binding.request("ctrl+alt+j".into(), false).is_none());
+        assert!(binding.request("ctrl+alt+j".into()).is_none());
         assert!(binding.finish_press(&first).is_none());
         assert!(second.held.load(Ordering::SeqCst));
         let released = binding.event(key, ShortcutState::Released).unwrap();
@@ -1911,10 +1915,10 @@ mod shortcut_tests {
             ..Default::default()
         };
 
-        let requested = binding.request("ctrl+alt+j".into(), false);
+        let requested = binding.request("ctrl+alt+j".into());
         assert_eq!(requested.as_deref(), Some("ctrl+alt+j"));
-        assert!(binding.request("ctrl+alt+t".into(), false).is_none());
-        assert!(binding.request("ctrl+alt+d".into(), false).is_none());
+        assert!(binding.request("ctrl+alt+t".into()).is_none());
+        assert!(binding.request("ctrl+alt+d".into()).is_none());
         let pending = binding.applied(Some(new));
         assert_eq!(pending.as_deref(), Some("ctrl+alt+d"));
         assert!(binding.applied(Some(old)).is_none());
@@ -1927,46 +1931,55 @@ mod shortcut_tests {
         // microphone never stops. The change waits instead, and the end of the turn
         // applies it -- the deferral is the whole point, so it is what gets tested.
         let mut rebinder = Rebinder::default();
+        rebinder.press().unwrap();
         assert_eq!(
-            rebinder.request("ctrl+alt+y".into(), true),
+            rebinder.request("ctrl+alt+y".into()),
             None,
             "a busy engine must not be re-bound under the user's finger"
         );
-        assert_eq!(rebinder.release(true), None, "another key is still held");
+        assert_eq!(rebinder.release(), None, "the key is still held");
+        rebinder.key_up().unwrap();
         assert_eq!(
-            rebinder.release(false),
+            rebinder.release(),
             Some("ctrl+alt+y".into()),
             "the pending change applies once the turn is over"
         );
-        assert_eq!(rebinder.release(false), None, "and only once");
+        assert_eq!(rebinder.release(), None, "and only once");
     }
 
     #[test]
     fn a_later_save_replaces_the_earlier_pending_one() {
         let mut rebinder = Rebinder::default();
-        rebinder.request("ctrl+alt+y".into(), true);
-        rebinder.request("ctrl+alt+u".into(), true);
-        assert_eq!(rebinder.release(false), Some("ctrl+alt+u".into()));
+        rebinder.press().unwrap();
+        assert!(rebinder.request("ctrl+alt+y".into()).is_none());
+        assert!(rebinder.request("ctrl+alt+u".into()).is_none());
+        rebinder.key_up().unwrap();
+        assert_eq!(rebinder.release(), Some("ctrl+alt+u".into()));
     }
 
     #[test]
     fn a_save_that_ends_at_the_bound_key_drops_the_queued_one() {
         // A→B→A during one turn: B was queued, then the user went back to A, which is
         // already installed. Applying B would undo the user's last decision.
-        let mut rebinder = Rebinder::default();
-        rebinder.request("ctrl+alt+y".into(), true);
-        rebinder.forget();
-        assert_eq!(rebinder.release(false), None);
+        let mut rebinder = Rebinder {
+            bound: Some("ctrl+alt+d".parse().unwrap()),
+            ..Default::default()
+        };
+        rebinder.press().unwrap();
+        assert!(rebinder.request("ctrl+alt+y".into()).is_none());
+        assert!(rebinder.request("ctrl+alt+d".into()).is_none());
+        rebinder.key_up().unwrap();
+        assert_eq!(rebinder.release(), None);
     }
 
     #[test]
     fn an_idle_engine_takes_the_change_immediately() {
         let mut rebinder = Rebinder::default();
         assert_eq!(
-            rebinder.request("ctrl+alt+y".into(), false),
+            rebinder.request("ctrl+alt+y".into()),
             Some("ctrl+alt+y".into())
         );
-        assert_eq!(rebinder.release(false), None, "nothing was deferred");
+        assert_eq!(rebinder.release(), None, "nothing was deferred");
     }
 
     fn card_row(state: &str, checkpoint_json: String) -> TaskRow {
