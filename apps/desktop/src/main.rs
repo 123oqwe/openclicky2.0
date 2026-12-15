@@ -2142,12 +2142,17 @@ mod provider_target_tests {
         changed.save(&path).unwrap();
 
         for key in [None, Some("fixture")] {
-            let draft = provider_draft(loaded.clone(), Some(&loaded.provider.base_url), key);
+            let draft = provider_draft(
+                &path,
+                &loaded.provider,
+                Some(&loaded.provider.base_url),
+                key,
+            );
             assert!(draft.is_err(), "accepted a stale destination");
         }
         let current = Config::load(&path).unwrap();
         assert_eq!(current, changed);
-        assert!(provider_draft(current, None, None).is_ok());
+        assert!(provider_draft(&path, &current.provider, None, None).is_ok());
     }
 
     #[test]
@@ -2159,25 +2164,49 @@ mod provider_target_tests {
         edited.voice.speech_speed = 1.25;
         edited.save(&path).unwrap();
 
-        let (draft, _) =
-            provider_draft(loaded, Some("https://next.example/v1"), Some("fixture")).unwrap();
+        let (draft, _) = provider_draft(
+            &path,
+            &loaded.provider,
+            Some("https://next.example/v1"),
+            Some("fixture"),
+        )
+        .unwrap();
         assert_eq!(draft.voice, edited.voice);
         assert_eq!(draft.provider.base_url, "https://next.example/v1");
     }
 
     #[test]
+    fn a_missing_config_allows_setup_but_a_broken_one_blocks_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let loaded = Config::default();
+        assert!(provider_draft(&path, &loaded.provider, None, None).is_ok());
+        std::fs::write(&path, "[provider").unwrap();
+        let error = Config::load(&path).unwrap_err().user_message();
+        assert_eq!(
+            provider_draft(&path, &loaded.provider, None, None).err(),
+            Some(error)
+        );
+    }
+
+    #[test]
     fn changing_the_destination_requires_an_explicit_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let loaded = stale();
+        loaded.save(&path).unwrap();
         let here = "http://127.0.0.1:8787/v1/";
         let there = "https://gateway.example/v1";
         let prompt =
             openclicky_core::ui::label("key_for_address", openclicky_core::error::Lang::from_env());
         for target in [there, ""] {
-            let result = provider_draft(stale(), Some(target), Some("  "));
+            let result = provider_draft(&path, &loaded.provider, Some(target), Some("  "));
             assert_eq!(result.err().as_deref(), Some(prompt));
         }
-        let (_, key) = provider_draft(stale(), Some(here), None).unwrap();
+        let (_, key) = provider_draft(&path, &loaded.provider, Some(here), None).unwrap();
         assert!(key.is_none());
-        let (cfg, key) = provider_draft(stale(), Some(there), Some(" fixture ")).unwrap();
+        let (cfg, key) =
+            provider_draft(&path, &loaded.provider, Some(there), Some(" fixture ")).unwrap();
         assert_eq!(cfg.provider.base_url, there);
         assert_eq!(key.unwrap().expose(), "fixture");
     }

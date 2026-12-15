@@ -11,7 +11,8 @@
 
 use std::path::Path;
 
-use openclicky_core::config::Config;
+use openclicky_core::config::{Config, ProviderConfig};
+use openclicky_core::error::{Lang, Reason};
 use openclicky_core::memory::Memory;
 use openclicky_core::ports::SecretString;
 
@@ -118,18 +119,27 @@ pub(crate) fn apply_provider_target(config: &mut Config, typed: Option<&str>) {
 
 /// Listing and saving must agree on both the address and which key to use.
 /// A blank key can reuse the stored one only at the existing destination.
+/// The caller holds the provider lock while reading the file and the key.
 pub(crate) fn provider_draft(
-    mut config: Config,
+    path: &Path,
+    loaded: &ProviderConfig,
     address: Option<&str>,
     key: Option<&str>,
 ) -> Result<(Config, Option<SecretString>), String> {
-    let saved = config.provider.base_url.clone();
+    let mut config = Config::load(path).map_err(|e| e.user_message())?;
+    if &config.provider != loaded {
+        let reason = Reason::new(
+            "服务商设置已更改。请在系统托盘菜单中选择「退出」，重新打开 OpenClicky，核对服务地址和模型。",
+            "Provider settings changed. Choose Quit (退出) in the tray menu, reopen OpenClicky and verify the service address and model.",
+        );
+        return Err(reason.in_lang(Lang::from_env()).into());
+    }
     apply_provider_target(&mut config, address);
     let key = key.map(str::trim).filter(|k| !k.is_empty());
-    let changed = config.provider.base_url.trim_end_matches('/') != saved.trim_end_matches('/');
+    let changed =
+        config.provider.base_url.trim_end_matches('/') != loaded.base_url.trim_end_matches('/');
     if key.is_none() && changed {
-        let lang = openclicky_core::error::Lang::from_env();
-        return Err(openclicky_core::ui::label("key_for_address", lang).into());
+        return Err(openclicky_core::ui::label("key_for_address", Lang::from_env()).into());
     }
     Ok((config, key.map(SecretString::from)))
 }

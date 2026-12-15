@@ -44,8 +44,11 @@ pub(crate) fn list_models(
     key: Option<String>,
     base_url: Option<String>,
 ) -> Result<Vec<String>, String> {
+    let lock = state.paths.lock_provider().map_err(|e| e.user_message())?;
+    let loaded = state.config.read().unwrap().provider.clone();
     let (cfg, candidate) = provider_draft(
-        state.config.read().unwrap().clone(),
+        &state.paths.config_file(),
+        &loaded,
         base_url.as_deref(),
         key.as_deref(),
     )?;
@@ -58,6 +61,7 @@ pub(crate) fn list_models(
         Some(k) => providers::build_with_key(&cfg, state.http.clone(), &k),
         None => providers::build(&cfg, state.http.clone(), state.secrets.clone()),
     };
+    drop(lock);
     provider
         .and_then(|p| p.list_models())
         .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))
@@ -71,17 +75,15 @@ pub(crate) fn save_provider(
     base_url: Option<String>,
 ) -> Result<(), String> {
     let _write = state.paths.lock_provider().map_err(|e| e.user_message())?;
-    let (mut cfg, candidate) = provider_draft(
-        state.config.read().unwrap().clone(),
-        base_url.as_deref(),
-        key.as_deref(),
-    )?;
+    let loaded = state.config.read().unwrap().provider.clone();
+    let path = state.paths.config_file();
+    let (mut cfg, candidate) = provider_draft(&path, &loaded, base_url.as_deref(), key.as_deref())?;
     // After the address has been applied: a refusal has to name the endpoint that
     // refused, not the one that was in the file before.
     let target = providers::describe_target(&cfg);
     providers::save_provider(
         &mut cfg,
-        &state.paths.config_file(),
+        &path,
         state.http.clone(),
         state.secrets.as_ref(),
         candidate.as_ref(),
@@ -95,12 +97,7 @@ pub(crate) fn save_provider(
         let config = state.config.read().unwrap();
         let mut issues = state.issues.write().unwrap();
         let mut previous = state.config_issues.lock().unwrap();
-        refresh_issues(
-            &mut issues,
-            &mut previous,
-            &state.paths.config_file(),
-            &config,
-        );
+        refresh_issues(&mut issues, &mut previous, &path, &config);
     }
     reregister_dictation(&state, &model);
     reregister_talk(&state);
