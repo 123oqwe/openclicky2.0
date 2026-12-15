@@ -97,6 +97,29 @@ const MAX_RETRIES: i64 = 3;
 // this owner, which no live runner uses as its instance ID.
 const ROUTINE_REPLY: &str = "routine-reply";
 
+fn screen_read_image(outcome: &ToolOutcome) -> Option<(usize, crate::ports::ImageInput)> {
+    let ToolOutcome::Ok { data, .. } = outcome else {
+        return None;
+    };
+    let display = data.get("screen_index")?.as_u64()? as usize;
+    let jpeg: Vec<u8> = data
+        .get("jpeg")?
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_u64().and_then(|b| u8::try_from(b).ok()))
+        .collect();
+    if jpeg.is_empty() {
+        return None;
+    }
+    Some((
+        display,
+        crate::ports::ImageInput {
+            screen_index: display,
+            jpeg,
+        },
+    ))
+}
+
 fn awaiting_dispatch(row: &TaskRow) -> bool {
     row.owner == ROUTINE_REPLY
         && serde_json::from_str::<Checkpoint>(&row.checkpoint_json)
@@ -111,6 +134,9 @@ pub struct TaskRunner {
     /// One token per running task. A single runner-wide flag meant cancelling one task
     /// cancelled the commands of every other task, and stayed set forever.
     cancels: Mutex<HashMap<String, (i64, Arc<CancelToken>)>>,
+    /// The last screen a task read, waiting for its next request. In memory only:
+    /// pixels never enter the checkpoint.
+    pending_screen: Mutex<HashMap<String, crate::ports::ImageInput>>,
 }
 
 pub struct CancelToken {
@@ -142,6 +168,7 @@ impl TaskRunner {
         Self {
             deps,
             instance: format!("instance-{}", &uuid::Uuid::new_v4().to_string()[..8]),
+            pending_screen: Mutex::new(HashMap::new()),
             cancels: Mutex::new(HashMap::new()),
         }
     }
@@ -288,6 +315,10 @@ impl TaskRunner {
             // The token this task's run registered, so cancelling the task reaches the
             // command it is waiting on. A task with no run gets a fresh, unset one.
             cancel: self.cancel_token(task).unwrap_or_default(),
+            screen: Some(crate::privacy::ScreenAccess {
+                gate: self.deps.capture_gate.clone(),
+                source: self.deps.screen.clone(),
+            }),
         }
     }
 
@@ -1011,7 +1042,23 @@ impl TaskRunner {
         if !ok {
             crate::agent::push_fact(&mut task.checkpoint, format!("{name} 失败：{fenced}"));
         } else {
-            crate::agent::push_fact(&mut task.checkpoint, format!("{name} 成功：{fenced}"));
+            let mut kept_image = false;
+            if name == "screen_read" {
+                if let Some((display, image)) = screen_read_image(&outcome) {
+                    self.pending_screen
+                        .lock()
+                        .unwrap()
+                        .insert(task.id.clone(), image);
+                    crate::agent::push_fact(
+                        &mut task.checkpoint,
+                        format!("读过屏幕,第 {display} 屏"),
+                    );
+                    kept_image = true;
+                }
+            }
+            if !kept_image {
+                crate::agent::push_fact(&mut task.checkpoint, format!("{name} 成功：{fenced}"));
+            }
             if name == "fs_delete" || name == "shell" {
                 task.checkpoint.actions.push(name.clone());
             }
@@ -1133,6 +1180,14 @@ impl TaskRunner {
 
     fn build_request(&self, task: &Task, input: &mut TaskInput) -> Result<ChatRequest> {
         let system = self.agent_system();
+        let mut images = match input {
+            TaskInput::NoScreen => Vec::new(),
+            TaskInput::Manual => self.first_look(),
+            TaskInput::Spoken(images) => std::mem::take(images),
+        };
+        if let Some(image) = self.pending_screen.lock().unwrap().remove(&task.id) {
+            images.push(image);
+        }
         let facts = crate::agent::facts_block(&task.checkpoint);
         let pending = task
             .checkpoint
@@ -1158,11 +1213,7 @@ impl TaskRunner {
                 role: Role::User,
                 content: user,
             }],
-            images: match input {
-                TaskInput::NoScreen => Vec::new(),
-                TaskInput::Manual => self.first_look(),
-                TaskInput::Spoken(images) => std::mem::take(images),
-            },
+            images,
             tools: self.deps.tools.specs(),
             max_tokens: 1500,
             temperature: 0.2,

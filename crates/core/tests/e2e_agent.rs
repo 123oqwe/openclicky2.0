@@ -1506,6 +1506,107 @@ fn a_task_looks_at_the_screen_once() {
 }
 
 #[test]
+fn a_task_reads_the_screen_and_the_next_request_carries_the_image() {
+    let c = script(vec![
+        tool_call("screen_read", json!({})),
+        tool_call("finish", json!({"result":"done"})),
+    ]);
+    let task = c.runner.create("看看屏幕上写了什么").unwrap();
+    let opened = c.gate.opens();
+    c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(c.gate.opens(), opened + 1);
+    assert_eq!(c.screen.capture_count(), 1);
+    let sent = c.chat.requests.lock().unwrap();
+    assert_eq!(sent.len(), 2, "two steps, two requests");
+    assert!(
+        sent[0].images.is_empty(),
+        "the tool reads the screen on demand"
+    );
+    assert!(
+        !sent[1].images.is_empty(),
+        "the next request carries the image screen_read took"
+    );
+    assert_eq!(sent[1].images[0].screen_index, 0);
+    assert_eq!(sent[1].images[0].jpeg, screen_marker(0));
+    let names: Vec<&str> = sent[1].tools.iter().map(|t| t.name.as_str()).collect();
+    for expected in [
+        "fetch_url",
+        "http_get_json",
+        "fs_list",
+        "fs_read",
+        "fs_write",
+        "fs_delete",
+        "shell",
+        "remember",
+        "remember_project",
+        "ask_user",
+        "finish",
+        "screen_read",
+    ] {
+        assert!(
+            names.contains(&expected),
+            "missing tool {expected}: {names:?}"
+        );
+    }
+    assert_eq!(names.len(), 12);
+    let stored = c.runner.get(&task.id).unwrap();
+    assert!(
+        stored
+            .checkpoint
+            .facts
+            .iter()
+            .any(|f| f.contains("读过屏幕,第 0 屏")),
+        "the fact is text, not pixels: {:?}",
+        stored.checkpoint.facts
+    );
+}
+
+#[test]
+fn screen_read_without_a_gate_is_refused_not_silently_captured() {
+    let c = script(vec![]);
+    let task = c.runner.create("读屏").unwrap();
+    let mut ctx = c.runner.tool_ctx(&task);
+    ctx.screen = None;
+    let registry = Registry::default_set();
+    let outcome = registry
+        .get("screen_read")
+        .expect("screen_read is registered")
+        .run(&ctx, &json!({}))
+        .unwrap();
+    assert!(
+        matches!(outcome, openclicky_core::tools::ToolOutcome::Failed { .. }),
+        "a call with no gate must fail, got {outcome:?}"
+    );
+    assert_eq!(c.screen.capture_count(), 0);
+}
+
+#[test]
+fn a_fact_from_a_long_tool_result_is_cut_at_8kb_with_a_mark() {
+    let c = script(vec![tool_call("fs_read", json!({"path": "big.txt"}))]);
+    let task = c.runner.create("读大文件").unwrap();
+    let workspace = c
+        .runner
+        .tool_ctx(&c.runner.get(&task.id).unwrap())
+        .workspace;
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("big.txt"), "x".repeat(200_000)).unwrap();
+    c.runner.step(&task.id).unwrap();
+    let stored = c.runner.get(&task.id).unwrap();
+    let fact = stored
+        .checkpoint
+        .facts
+        .iter()
+        .find(|f| f.starts_with("fs_read 成功"))
+        .expect("the read result is in the facts");
+    assert!(
+        fact.len() <= 8192,
+        "one fact stays within 8KB, got {} bytes",
+        fact.len()
+    );
+    assert!(fact.contains("truncated"), "the cut is marked: {fact:.80}");
+}
+
+#[test]
 fn a_spoken_task_consumes_the_original_frame_once() {
     let c = script(vec![
         tool_call("fs_list", json!({"path":"."})),
@@ -2402,6 +2503,7 @@ fn an_approved_outside_write_still_cannot_touch_the_apps_own_files() {
             secrets.clone(),
         ],
         task_id: "t1".into(),
+        screen: None,
         http: ScriptedHttp::new(vec![]),
         clock: FakeClock::new(),
         commands: FakeCommands::new(),
@@ -2571,4 +2673,17 @@ fn a_second_tool_past_max_steps_does_not_run() {
         c.runner.get(&task.id).unwrap().error_code.as_deref(),
         Some(openclicky_core::error::TaskCode::TooManySteps.as_str())
     );
+}
+
+#[test]
+fn a_fact_over_the_byte_ceiling_is_cut_and_says_so() {
+    let mut cp = openclicky_core::agent::Checkpoint::default();
+    openclicky_core::agent::push_fact(&mut cp, "y".repeat(20_000));
+    let fact = &cp.facts[0];
+    assert!(
+        fact.len() <= openclicky_core::agent::MAX_FACT_BYTES,
+        "a fact is cut at the byte ceiling, got {} bytes",
+        fact.len()
+    );
+    assert!(fact.contains("truncated"), "and it says it was cut");
 }

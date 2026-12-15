@@ -190,6 +190,7 @@ python3 scripts/check-transitions.py --self-test >/dev/null \
       # A task looks once, at the step the person handed over, and says so in the
       # audit trail with its own reason (#73). One call site, guarded, not per step.
       *'crates/core/src/agent/runner.rs'*) ;;
+      *'crates/core/src/tools/screen.rs'*) ;;                          # the task tool's single guarded read (#73)
       *'apps/cli/src/main.rs'*|*'apps/desktop/src/main.rs'*) ;;          # selftest: user-initiated Calibration
       *'apps/desktop/src/lifecycle.rs'*) ;;                             # the same selftest, moved in #33
       *) echo "VIOLATION: capture outside the allowed call sites: $line"; fail=1 ;;

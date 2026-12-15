@@ -7,6 +7,7 @@ pub mod html;
 pub mod memory;
 pub mod net;
 pub mod policy;
+pub mod screen;
 
 use std::sync::Arc;
 
@@ -100,6 +101,8 @@ pub struct ToolCtx {
     pub shell_enabled: bool,
     /// What stops a long command when the user cancels the task.
     pub cancel: Arc<crate::agent::CancelToken>,
+    /// The screen and its gate, when the caller has one. No screen means no capture.
+    pub screen: Option<crate::privacy::ScreenAccess>,
 }
 
 pub trait Tool: Send + Sync {
@@ -130,6 +133,7 @@ impl Registry {
                 Box::new(Shell),
                 Box::new(memory::Remember),
                 Box::new(memory::RememberProject),
+                Box::new(screen::ScreenRead),
                 Box::new(AskUser),
                 Box::new(Finish),
             ],
@@ -238,6 +242,7 @@ mod tests_support {
             allow_private_network: false,
             shell_enabled: false,
             cancel: Arc::new(crate::agent::CancelToken::new()),
+            screen: None,
         }
     }
 }
