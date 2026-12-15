@@ -107,7 +107,8 @@ image to check vision support. It does not need a screenshot for that check.
 
 **Questions.** Chat receives your typed or transcribed question. The prompt can
 include the active app's name, teaching notes, memory entries, your language
-setting and display information. Voice follow-ups can include earlier turns.
+setting and display information. Voice follow-ups can include the roles
+and text of up to ten earlier messages from the same session in `app.db`.
 When capture succeeds, the request includes one JPEG per display. A typed
 question can proceed with no images if permission is missing or capture fails.
 
@@ -118,7 +119,8 @@ correction dictionary as a transcription hint.
 **Tasks.** A manually started task can send one JPEG per display in its first
 model request. A spoken handoff sends the talk-key images again to the task
 model. The task model also receives the goal, memory entries, available tools
-and recent progress. Progress can include file contents or your answers.
+and recent progress from the task checkpoint. That progress can include
+file contents or your answers.
 Scheduled runs and continuations do not capture another screen.
 
 Web tools can send requests to sites outside your model service. Check the
@@ -127,7 +129,7 @@ without another prompt. A screenshot or tool result can include private text
 even if you did not type it into OpenClicky.
 
 **What stays local.** Chat and transcription requests do not automatically
-attach your database, raw keystrokes, clipboard contents or whole files.
+attach the database file, raw keystrokes, clipboard contents or whole files.
 Text you paste, information visible in a screenshot, memory excerpts and
 file contents returned by tools can still reach the model.
 
