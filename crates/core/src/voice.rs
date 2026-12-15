@@ -560,7 +560,10 @@ impl VoiceEngine {
     ) -> Result<AskOutcome> {
         let started = self.deps.clock.monotonic_ms();
         let started_at = self.deps.clock.now();
-        let turn = VoiceRequest { engine: self, cancel };
+        let turn = VoiceRequest {
+            engine: self,
+            cancel,
+        };
         let clip = self.open_turn(&turn)?;
 
         let config = self.deps.config_snapshot();
