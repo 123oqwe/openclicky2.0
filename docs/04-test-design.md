@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 191 条：已实现 178、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 192 条：已实现 179、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -167,6 +167,7 @@
 | TC-RTN-039 | 终端问题中紧邻控制字符的凭据样式文本也被遮盖 | TC-RTN-039 | **已实现** | `apps/cli/tests/first_question.rs::a_cli_review_masks_a_token_after_a_control_in_a_question` | Linux 下核对显示内容并直接检查 render_review_text 的单次转义 |
 | TC-RTN-040 | 纯空白的待回答问题仍可查看步号 | TC-RTN-040 | **已实现** | `apps/cli/tests/first_question.rs::a_whitespace_only_question_still_has_a_review_step` | Linux 下核对空白问题的占位提示与显示步号 |
 | TC-RTN-041 | 终端能查看非对象参数的调用 | TC-RTN-041 | **已实现** | `apps/cli/tests/first_question.rs::a_cli_review_shows_non_object_arguments_with_the_tool` | Linux 下核对工具、步号以及数组中的字符串与布尔值 |
+| TC-RTN-042 | 批准详情区分控制显示方向的字符与普通文件名 | TC-RTN-042 | **已实现** | `crates/core/src/security.rs::invisible_path_characters_are_visible_in_a_review` | 核对零宽空格、双向控制符与行分隔符的可见表示，保留中文路径 |
 | TC-DICT-007 | 窗口听写只把文字交给调用方，不往焦点窗口打字；并发的第二次录音被拒 | TC-DICT-007 | **已实现** | `crates/core/tests/e2e_dictation.rs::a_caller_finish_returns_the_text_and_types_nothing` | FinishTarget::Caller + start 拒绝重叠；桌面只做守卫 |
 | TC-DICT-008 | 窗口只允许录制 1 到 30 秒的听写 | TC-DICT-008 | **已实现** | `apps/desktop/src/main.rs::the_seconds_are_bounded` | 同时断言上下界与越界值 |
 | TC-DICT-013 | 转写结果只有空白时返回错误 | TC-DICT-013 | **已实现** | `apps/desktop/src/main.rs::an_empty_transcript_says_so` | 输入三个空格，断言 dictate_text 返回错误 |
