@@ -332,10 +332,10 @@ CLI 的 `ask` 无需转写服务，见 `apps/cli/src/main.rs::a_typed_command_ne
 | `save_provider` | 通过的保存写模型并存入 key | `::an_accepted_save_writes_the_model_and_stores_the_key` |
 | `load_for_provider` | 服务商设置有变时拒绝旧配置，保留磁盘上其他设置的改动 | `crates/platform/src/paths.rs::clients_can_read_together_but_must_match_the_saved_provider`、`apps/desktop/src/main.rs::a_provider_edit_preserves_unrelated_config_changes_on_disk` |
 | `read_provider` | 首次保存中或终端更新后，旧窗口不发出转写请求。配置生效后只请求所选服务 | `apps/desktop/src/main.rs::a_hotkey_during_first_save_keeps_audio_off_the_default_provider`、`apps/desktop/src/main.rs::a_hotkey_after_terminal_setup_keeps_audio_off_the_default_provider` |
-| `lock_provider` | 同一配置写入期间，命令行不能改模型、存密钥、清除数据或创建请求，离线诊断仍可用 | `apps/cli/tests/first_question.rs::concurrent_provider_writes_are_refused_while_doctor_still_works` |
+| `lock_provider` | Linux 写入同一配置期间，命令行不能改模型、存密钥、清除数据或创建在线请求，离线诊断仍可用 | `apps/cli/tests/first_question.rs::concurrent_provider_writes_are_refused_while_doctor_still_works` |
 | `respond` | 连续等待两次，旧步骤不能批准、拒绝或回答新请求。当前步骤可以继续，取消后迟到的拒绝不能改写任务 | `crates/core/tests/e2e_agent.rs::a_stale_decision_cannot_approve_or_deny_the_next_write`、`::a_stale_answer_cannot_answer_the_next_question`、`::a_late_denial_cannot_change_a_canceled_task` |
 | `approve` | 撤权后不发许可。恢复执行前重查权限和预算。等待授权不写文件，额度用尽则暂停 | `crates/core/tests/e2e_agent.rs::approval_requires_accessibility_to_be_restored`、`::revocation_after_approval_requires_a_fresh_grant`、`::budget_spent_while_waiting_pauses_the_approved_write` |
-| `lock_provider` | 保存设置时，终端仍可记录批准、拒绝和回答，并用 `task --dry-run` 创建任务。`task` 和 `daemon` 在读取服务商设置前停止 | `apps/cli/tests/first_question.rs::local_task_decisions_work_during_a_provider_save`、`::concurrent_provider_writes_are_refused_while_doctor_still_works` |
+| `lock_provider` | Linux 保存设置时，终端仍可记录批准、拒绝和回答，并用 `task --dry-run` 创建任务。在线 `task` 和 `daemon` 在创建客户端前停止 | `apps/cli/tests/first_question.rs::local_task_decisions_work_during_a_provider_save`、`::concurrent_provider_writes_are_refused_while_doctor_still_works` |
 | `plan_injection` | 终端永不逐字敲，只粘贴压平后的文本 | `crates/core/src/text.rs::a_terminal_never_receives_typed_text` |
 | `plan_injection` | 有意的听写才走键盘 | `crates/core/src/text.rs::an_editor_receives_keystrokes_when_the_text_was_asked_for` |
 | `plan_injection` | 兜底回答只复制，永不敲 | `crates/core/src/text.rs::a_fallback_answer_is_copied_and_never_typed` |
