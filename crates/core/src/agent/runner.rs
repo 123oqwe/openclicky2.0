@@ -509,9 +509,9 @@ impl TaskRunner {
         });
         task.units += units;
         let mut persisted_steps = task.steps_done;
-        task.steps_done += 1;
 
         if response.tool_calls.is_empty() {
+            task.steps_done += 1;
             let text = if response.text.trim().is_empty() {
                 "模型没有给出结果".to_string()
             } else {
@@ -546,11 +546,30 @@ impl TaskRunner {
         }
 
         let mut last_tool = None;
+        let mut charge = Some(charge);
         for call in response.tool_calls {
             if !self.owns_step(&task, persisted_steps)? {
                 return Ok(None);
             }
-            let Some(outcome) = self.execute(&mut task, call, &charge, persisted_steps)? else {
+            if task.steps_done as u32 >= self.deps.max_steps {
+                let msg = format!("步数超过上限 {}", self.deps.max_steps);
+                self.persist(
+                    &mut task,
+                    TaskState::Failed,
+                    Some(msg.clone()),
+                    Some(crate::error::TaskCode::TooManySteps.as_str().into()),
+                )?;
+                return Ok(Some(StepOutcome {
+                    state: task.state,
+                    tool: None,
+                    message: msg,
+                }));
+            }
+            task.steps_done += 1;
+            // One charge per reply: it rides on the first tool that records a step.
+            let Some(outcome) =
+                self.execute(&mut task, call, charge.take().as_ref(), persisted_steps)?
+            else {
                 return Ok(None);
             };
             persisted_steps = task.steps_done;
@@ -744,7 +763,7 @@ impl TaskRunner {
         &self,
         task: &mut Task,
         call: crate::ports::ToolCall,
-        charge: &crate::store::UsageRow,
+        charge: Option<&crate::store::UsageRow>,
         persisted_steps: i64,
     ) -> Result<Option<StepOutcome>> {
         let name = call.name.clone();
@@ -753,7 +772,9 @@ impl TaskRunner {
         if name == "finish" {
             // No step record on this path, so the charge goes on its own; the pair it
             // would otherwise join does not exist (#38).
-            self.deps.store.insert_usage(charge)?;
+            if let Some(charge) = charge {
+                self.deps.store.insert_usage(charge)?;
+            }
             return self.finish(task, &args).map(Some);
         }
         if name == "ask_user" {
@@ -803,7 +824,6 @@ impl TaskRunner {
             Approval::Deny => {
                 // A denied attempt still consumed a turn: number it so the step
                 // log stays unique, and skip the call without running it.
-                task.steps_done += 1;
                 task.checkpoint.step = task.steps_done as u32;
                 let reason = "用户之前选择了不要再问（30 分钟内）";
                 self.deps.store.record_step(&StepRecord {
@@ -902,7 +922,7 @@ impl TaskRunner {
         else {
             return Ok(None);
         };
-        self.after_tool_with(task, name, outcome, Some(digest), Some(charge))
+        self.after_tool_with(task, name, outcome, Some(digest), charge)
             .map(Some)
     }
 
