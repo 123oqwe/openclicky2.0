@@ -12,4 +12,4 @@ crates/core/src/store/mod.rs 1706 36
 crates/core/src/voice.rs 1114 0
 crates/core/src/agent/runner.rs 1669 0
 apps/desktop/src/main.rs 2676 0
-apps/cli/src/main.rs 1631 0
+apps/cli/src/main.rs 1638 0

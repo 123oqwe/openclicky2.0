@@ -528,6 +528,22 @@ test('a paused routine says why it stopped', async () => {
   assert.match($('routineList').textContent, /paused: three failures in a row/);
 });
 
+test('the_usage_card_says_when_no_provider_reported_tokens', async () => {
+  const { $ } = await openWindow({
+    ui_strings: () => ({ today_tokens_none: 'Tokens today: not reported' }),
+    usage: () => ({ daily_used: 0, percent: 0, daily_limit: 10, about_questions: 10 }),
+  });
+  assert.match($('usage').textContent, /Tokens today: not reported/);
+});
+
+test('the_usage_card_shows_the_reported_tokens', async () => {
+  const { $ } = await openWindow({
+    ui_strings: () => ({ today_tokens: 'Tokens today: {input} in, {output} out' }),
+    usage: () => ({ daily_used: 0, percent: 0, daily_limit: 10, about_questions: 10, input_tokens: 1200, output_tokens: 300 }),
+  });
+  assert.match($('usage').textContent, /Tokens today: 1200 in, 300 out/);
+});
+
 test('dictation lands in the goal box, not in the focused app', async () => {
   const { $, calls } = await openWindow({ dictate: () => ({ text: '把截图整理成清单' }) });
   await $('dictate').onclick();

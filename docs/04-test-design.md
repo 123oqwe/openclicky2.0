@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 193 条：已实现 180、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 194 条：已实现 181、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -117,6 +117,7 @@
 | TC-USE-004 | 每日重置 | TC-USE-004 | **已实现** | `crates/core/src/usage.rs::daily_reset_clears_usage` | — |
 | TC-USE-005 | 当日提额解除阻断 | TC-USE-005 | **已实现** | `crates/core/src/usage.rs::temporary_grant_unblocks_today` | 月度提额待 F3 |
 | TC-USE-006 | 长任务只计一次 | TC-USE-006 | **已实现** | `crates/core/src/usage.rs::agent_steps_are_always_metered_even_after_twenty_minutes` | 20 分钟后步数仍如实计量 |
+| TC-USE-007 | 厂商未上报 token 时报告为无，而不是 0 | TC-USE-007 | **已实现** | `crates/core/src/usage.rs::a_silent_provider_is_not_a_zero_token_report` | 无上报返回 None；上报 1000/250 时如实相加。不改变预算权重 |
 | TC-AGT-001 | 写文件后带证据完成 | TC-AGT-001 | **已实现** | `crates/core/tests/e2e_agent.rs::writes_a_file_then_finishes_with_evidence` | — |
 | TC-AGT-002 | 拒绝后不执行且 30 分钟内不问 | TC-AGT-002 | **已实现** | `crates/core/src/tools/policy.rs::destructive_asks_then_respects_not_now` | 拒绝路径见 e2e_agent |
 | TC-AGT-003 | 无证据完成标 unverified | TC-AGT-003 | **已实现** | `crates/core/tests/e2e_agent.rs::claim_without_artifact_is_unverified` | — |
