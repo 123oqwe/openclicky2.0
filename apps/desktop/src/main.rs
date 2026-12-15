@@ -34,6 +34,7 @@ use openclicky_platform::singleton::Singleton;
 use openclicky_platform::speech::SystemSpeech;
 mod app_state;
 mod memory;
+mod overlay_cmds;
 mod permissions;
 mod routines;
 mod settings;
@@ -482,7 +483,7 @@ pub(crate) fn has_key(state: &AppState) -> bool {
 /// message nobody reads. Silence was the whole bug: the pointer drew 33 points low
 /// and nothing said a word. So the line goes into the banner the main window
 /// already polls.
-fn note_overlay_origin_problem(issues: &mut Vec<String>, reason: &str) -> bool {
+pub(crate) fn note_overlay_origin_problem(issues: &mut Vec<String>, reason: &str) -> bool {
     let line = format!("覆盖层读不到窗口位置，指针可能不在目标上：{reason}");
     if issues.contains(&line) {
         return false;
@@ -544,27 +545,6 @@ fn origin_disagreement(actual: (i32, i32), wanted: (i32, i32)) -> Option<String>
         "窗口在 ({},{}), 请求的是 ({},{})",
         actual.0, actual.1, wanted.0, wanted.1
     ))
-}
-
-/// A stroke in the plan belongs to a display this overlay does not cover.
-///
-/// Nothing is drawn for it, which without a word looks like the app ignored the
-/// question. The overlay has no surface of its own, so the line goes to the banner
-/// the main window polls.
-#[tauri::command]
-fn overlay_target_elsewhere(state: TauriState<'_, AppState>) -> bool {
-    note_overlay_origin_problem(
-        &mut state.issues.write().unwrap(),
-        "目标在另一块屏幕上，这块屏上没有画",
-    )
-}
-
-/// `resize` fires on every window change, so this has to stay idempotent or the
-/// banner grows a copy per event.
-#[tauri::command]
-fn overlay_origin_unavailable(state: TauriState<'_, AppState>, reason: String) -> bool {
-    let mut issues = state.issues.write().unwrap();
-    note_overlay_origin_problem(&mut issues, &reason)
 }
 
 /// The config file is the source of truth for shortcuts, so a save has to take
@@ -1193,8 +1173,8 @@ fn main() {
             voice_cmds::cancel_voice,
             voice_cmds::dictate,
             selftest,
-            overlay_origin_unavailable,
-            overlay_target_elsewhere
+            overlay_cmds::overlay_origin_unavailable,
+            overlay_cmds::overlay_target_elsewhere
         ])
         .setup(move |app| {
             if let Some(overlay) = app.get_webview_window("overlay") {
