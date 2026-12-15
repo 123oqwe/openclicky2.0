@@ -2127,6 +2127,41 @@ mod provider_target_tests {
     }
 
     #[test]
+    fn a_cli_provider_change_invalidates_the_open_settings_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        stale().save(&path).unwrap();
+        let loaded = Config::load(&path).unwrap();
+        let mut changed = loaded.clone();
+        changed.provider.base_url = "https://next.example/v1".into();
+        changed.provider.chat_model = "next".into();
+        changed.save(&path).unwrap();
+
+        for key in [None, Some("fixture")] {
+            let draft = provider_draft(loaded.clone(), Some(&loaded.provider.base_url), key);
+            assert!(draft.is_err(), "accepted a stale destination");
+        }
+        let current = Config::load(&path).unwrap();
+        assert_eq!(current, changed);
+        assert!(provider_draft(current, None, None).is_ok());
+    }
+
+    #[test]
+    fn a_provider_edit_preserves_unrelated_config_changes_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let loaded = Config::load(&path).unwrap();
+        let mut edited = loaded.clone();
+        edited.voice.speech_speed = 1.25;
+        edited.save(&path).unwrap();
+
+        let (draft, _) =
+            provider_draft(loaded, Some("https://next.example/v1"), Some("fixture")).unwrap();
+        assert_eq!(draft.voice, edited.voice);
+        assert_eq!(draft.provider.base_url, "https://next.example/v1");
+    }
+
+    #[test]
     fn changing_the_destination_requires_an_explicit_key() {
         let here = "http://127.0.0.1:8787/v1/";
         let there = "https://gateway.example/v1";
