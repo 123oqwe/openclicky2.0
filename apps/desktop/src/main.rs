@@ -801,7 +801,6 @@ async fn wipe_all_data(
 }
 
 fn begin_wipe(paths: &Paths, wiping: &Arc<AtomicBool>) -> Result<(Singleton, WipingGuard), String> {
-    let write = paths.lock_provider().map_err(|e| e.user_message())?;
     if wiping
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -809,6 +808,7 @@ fn begin_wipe(paths: &Paths, wiping: &Arc<AtomicBool>) -> Result<(Singleton, Wip
         return Err("a wipe is already running".into());
     }
     let guard = WipingGuard(wiping.clone());
+    let write = paths.lock_provider().map_err(|e| e.user_message())?;
     Ok((write, guard))
 }
 
