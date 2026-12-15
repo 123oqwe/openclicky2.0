@@ -63,7 +63,7 @@ impl Memory {
     }
 
     pub fn add_project_fact(&self, line: &str) -> Result<()> {
-        let line = line.trim();
+        let line = check_line(line)?;
         if line.is_empty() {
             return Ok(());
         }
