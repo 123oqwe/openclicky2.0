@@ -2674,3 +2674,16 @@ fn a_second_tool_past_max_steps_does_not_run() {
         Some(openclicky_core::error::TaskCode::TooManySteps.as_str())
     );
 }
+
+#[test]
+fn a_fact_over_the_byte_ceiling_is_cut_and_says_so() {
+    let mut cp = openclicky_core::agent::Checkpoint::default();
+    openclicky_core::agent::push_fact(&mut cp, "y".repeat(20_000));
+    let fact = &cp.facts[0];
+    assert!(
+        fact.len() <= openclicky_core::agent::MAX_FACT_BYTES,
+        "a fact is cut at the byte ceiling, got {} bytes",
+        fact.len()
+    );
+    assert!(fact.contains("truncated"), "and it says it was cut");
+}
