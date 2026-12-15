@@ -3,7 +3,7 @@
 
 mod support;
 
-use openclicky_core::agent::runner::{AgentDeps, TaskInput};
+use openclicky_core::agent::runner::{AgentDeps, TaskInput, WaitingResponse};
 use openclicky_core::agent::{TaskRunner, TaskState};
 use openclicky_core::ports::{ChatResponse, FinishReason, Spend, ToolCall};
 use openclicky_core::store::Store;
@@ -665,6 +665,8 @@ fn a_resume_alone_cannot_decide_a_waiting_task() {
 
 #[test]
 fn a_stale_decision_cannot_approve_or_deny_the_next_write() {
+    use WaitingResponse::{Approve, Deny};
+
     let c = script(vec![
         tool_call("fs_write", json!({"path":"../one.txt","content":"one"})),
         tool_call("fs_write", json!({"path":"../two.txt","content":"two"})),
@@ -672,27 +674,22 @@ fn a_stale_decision_cannot_approve_or_deny_the_next_write() {
     let id = c.runner.create("write two files").unwrap().id;
     let first = c.runner.run(&id, &Default::default()).unwrap();
     assert_eq!(first.state, TaskState::WaitingApproval);
-    c.runner.approve(&id).unwrap();
+    c.runner.respond(&id, first.steps_done, Approve).unwrap();
     let second = c.runner.run(&id, &Default::default()).unwrap();
     assert_eq!(second.state, TaskState::WaitingApproval);
     let dir = c.runner.tool_ctx(&second).workspace.join("..");
     assert_eq!(std::fs::read_to_string(dir.join("one.txt")).unwrap(), "one");
 
-    // A lagging window still shows the first write. Both commands send just the task id.
-    for approve in [true, false] {
+    for stale in [Approve, Deny] {
         assert!(matches!(
-            if approve {
-                c.runner.approve(&id)
-            } else {
-                c.runner.deny(&id)
-            },
+            c.runner.respond(&id, first.steps_done, stale),
             Err(openclicky_core::Error::State(_))
         ));
         assert_eq!(c.runner.get(&id).unwrap(), second);
         assert!(!dir.join("two.txt").exists());
     }
 
-    c.runner.deny(&id).unwrap();
+    c.runner.respond(&id, second.steps_done, Deny).unwrap();
     let paused = c.runner.get(&id).unwrap();
     assert_eq!(paused.state, TaskState::Paused);
     assert_eq!(paused.error_code.as_deref(), Some("denied"));
@@ -702,6 +699,8 @@ fn a_stale_decision_cannot_approve_or_deny_the_next_write() {
 
 #[test]
 fn a_stale_answer_cannot_answer_the_next_question() {
+    use WaitingResponse::Answer;
+
     let c = script(vec![
         tool_call("ask_user", json!({"question":"Which file?"})),
         tool_call("ask_user", json!({"question":"Which folder?"})),
@@ -710,16 +709,20 @@ fn a_stale_answer_cannot_answer_the_next_question() {
     let id = c.runner.create("choose a destination").unwrap().id;
     let first = c.runner.run(&id, &Default::default()).unwrap();
     assert_eq!(first.state, TaskState::WaitingUser);
-    c.runner.answer_question(&id, "one.txt").unwrap();
+    c.runner
+        .respond(&id, first.steps_done, Answer("one.txt"))
+        .unwrap();
     let second = c.runner.run(&id, &Default::default()).unwrap();
     assert_eq!(second.state, TaskState::WaitingUser);
     assert!(matches!(
-        c.runner.answer_question(&id, "one.txt"),
+        c.runner.respond(&id, first.steps_done, Answer("one.txt")),
         Err(openclicky_core::Error::State(_))
     ));
     assert_eq!(c.runner.get(&id).unwrap(), second);
 
-    c.runner.answer_question(&id, "project-archive").unwrap();
+    c.runner
+        .respond(&id, second.steps_done, Answer("project-archive"))
+        .unwrap();
     let done = c.runner.run(&id, &Default::default()).unwrap();
     assert_eq!(done.state, TaskState::CompletedUnverified);
     let request = c.chat.last_request().unwrap();

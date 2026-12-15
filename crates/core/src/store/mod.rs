@@ -954,6 +954,7 @@ impl Store {
         next: &str,
         owner: &str,
         epoch: i64,
+        error_code: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<bool> {
         let conn = self.write_guard()?;
@@ -963,14 +964,15 @@ impl Store {
                     SET state=?1, owner=?2, epoch=?3,
                         checkpoint_json=CASE WHEN state IN ('waiting_approval','waiting_user')
                                              THEN ?4 ELSE checkpoint_json END,
-                        error_code=NULL, result=NULL,
-                        updated_at=?5, heartbeat_at=?5, waiting_since=NULL
-                  WHERE id=?6 AND state=?7 AND owner=?8 AND epoch=?9 AND steps_done=?10",
+                        error_code=?5, result=NULL,
+                        updated_at=?6, heartbeat_at=?6, waiting_since=NULL
+                  WHERE id=?7 AND state=?8 AND owner=?9 AND epoch=?10 AND steps_done=?11",
                 params![
                     next,
                     owner,
                     epoch,
                     task.checkpoint_json,
+                    error_code,
                     now.to_rfc3339(),
                     task.id,
                     task.state,

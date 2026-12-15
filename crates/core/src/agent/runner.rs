@@ -27,6 +27,12 @@ pub enum TaskInput {
     Spoken(Vec<crate::ports::ImageInput>),
 }
 
+pub enum WaitingResponse<'a> {
+    Approve,
+    Deny,
+    Answer(&'a str),
+}
+
 // AskOutcome is debuggable. Keep the pixels out of its debug representation.
 impl std::fmt::Debug for TaskInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1125,13 +1131,32 @@ impl TaskRunner {
         s
     }
 
-    /// Approve exactly the call that is waiting. The grant is keyed by tool and
-    /// argument digest and removed once that call has run.
+    /// Apply a response only to the step the user saw.
+    pub fn respond(&self, task_id: &str, step: i64, response: WaitingResponse<'_>) -> Result<()> {
+        let task = self.get(task_id)?;
+        if task.steps_done != step {
+            return Err(Error::State("任务状态已更改，请刷新后重试".into()));
+        }
+        self.apply_response(task, response)
+    }
+
     pub fn approve(&self, task_id: &str) -> Result<()> {
-        let mut task = self.get(task_id)?;
+        self.apply_response(self.get(task_id)?, WaitingResponse::Approve)
+    }
+
+    pub fn deny(&self, task_id: &str) -> Result<()> {
+        self.apply_response(self.get(task_id)?, WaitingResponse::Deny)
+    }
+
+    pub fn answer_question(&self, task_id: &str, answer: &str) -> Result<()> {
+        self.apply_response(self.get(task_id)?, WaitingResponse::Answer(answer))
+    }
+
+    /// The grant is keyed by tool and argument digest and removed once the call runs.
+    fn grant_pending(&self, task: &mut Task) -> Result<()> {
         if let Some(pending) = &task.checkpoint.pending_call {
             let risk = self.deps.tools.risk_of(&pending.name, &pending.args);
-            if task.state == TaskState::WaitingApproval && self.missing_accessibility(risk) {
+            if self.missing_accessibility(risk) {
                 return Err(Error::NoPermission(crate::Permission::Accessibility));
             }
             let key = grant_key(&pending.name, &pending.args);
@@ -1140,27 +1165,59 @@ impl TaskRunner {
             }
         }
         task.checkpoint.denied_until = None;
-        self.continue_waiting(&task, TaskState::WaitingApproval)
+        Ok(())
     }
 
-    /// `Not now`: never ask again for 30 minutes; the pending call is dropped.
-    pub fn deny(&self, task_id: &str) -> Result<()> {
-        let mut task = self.get(task_id)?;
-        task.checkpoint.pending_call = None;
-        task.checkpoint.denied_until = Some(self.deps.clock.now() + Duration::minutes(30));
-        crate::agent::push_fact(
-            &mut task.checkpoint,
-            "用户选择了 Not now（30 分钟内不再询问）".into(),
-        );
-        // Denying stops the turn: the task goes to Paused and no runner is
-        // spawned, so the UI shows an honest "已拒绝" instead of a task that
-        // claims to be Running with nothing behind it.
-        if task.state == TaskState::WaitingApproval {
-            task.state = TaskState::Paused;
-            task.error_code = Some(crate::error::TaskCode::Denied.as_str().into());
+    fn apply_response(&self, mut task: Task, response: WaitingResponse<'_>) -> Result<()> {
+        let next = match (task.state, response) {
+            (TaskState::WaitingApproval, WaitingResponse::Approve) => {
+                self.grant_pending(&mut task)?;
+                transition(task.state, TaskState::Running)?
+            }
+            (TaskState::WaitingApproval, WaitingResponse::Deny) => {
+                task.checkpoint.pending_call = None;
+                task.checkpoint.denied_until = Some(self.deps.clock.now() + Duration::minutes(30));
+                crate::agent::push_fact(
+                    &mut task.checkpoint,
+                    "用户选择了 Not now（30 分钟内不再询问）".into(),
+                );
+                TaskState::Paused
+            }
+            (TaskState::WaitingUser, WaitingResponse::Answer(answer)) => {
+                // Strip controls that break the fence, but preserve the user's own text.
+                let answer: String = answer.chars().filter(|c| !c.is_control()).collect();
+                crate::agent::push_fact(
+                    &mut task.checkpoint,
+                    format!("用户回答：{}", crate::prompt::wrap_user_answer(&answer)),
+                );
+                task.checkpoint.pending_question = None;
+                transition(task.state, TaskState::Running)?
+            }
+            _ => return Err(Error::State("任务已不再等待此操作".into())),
+        };
+        let (owner, epoch, code) = if next == TaskState::Paused {
+            (
+                &task.owner,
+                task.epoch,
+                Some(crate::error::TaskCode::Denied.as_str()),
+            )
+        } else {
+            (
+                &self.instance,
+                task.epoch + i64::from(task.owner != self.instance),
+                None,
+            )
+        };
+        if !self.deps.store.claim_task(
+            &to_row(&task)?,
+            next.as_str(),
+            owner,
+            epoch,
+            code,
+            self.deps.clock.now(),
+        )? {
+            return Err(Error::State("任务状态已更改，请刷新后重试".into()));
         }
-        task.updated_at = self.deps.clock.now();
-        self.deps.store.upsert_task(&to_row(&task)?)?;
         Ok(())
     }
 
@@ -1240,6 +1297,7 @@ impl TaskRunner {
             next.as_str(),
             &self.instance,
             task.epoch + 1,
+            None,
             self.deps.clock.now(),
         )?;
         self.get(task_id)
@@ -1423,38 +1481,6 @@ impl TaskRunner {
                 return Ok(task);
             }
         }
-    }
-
-    pub fn answer_question(&self, task_id: &str, answer: &str) -> Result<()> {
-        let mut task = self.get(task_id)?;
-        // Control characters are stripped because they break the fence's shape, and the
-        // text is not redacted: it is the user's own answer to the model, and masking a
-        // key they typed on purpose would change what they said.
-        let answer: String = answer.chars().filter(|c| !c.is_control()).collect();
-        crate::agent::push_fact(
-            &mut task.checkpoint,
-            format!("用户回答：{}", crate::prompt::wrap_user_answer(&answer)),
-        );
-        task.checkpoint.pending_question = None;
-        self.continue_waiting(&task, TaskState::WaitingUser)
-    }
-
-    fn continue_waiting(&self, task: &Task, waiting: TaskState) -> Result<()> {
-        if task.state != waiting {
-            return Err(Error::State("任务已不再等待此操作".into()));
-        }
-        let next = transition(task.state, TaskState::Running)?;
-        let epoch = task.epoch + i64::from(task.owner != self.instance);
-        if !self.deps.store.claim_task(
-            &to_row(task)?,
-            next.as_str(),
-            &self.instance,
-            epoch,
-            self.deps.clock.now(),
-        )? {
-            return Err(Error::State("任务状态已更改，请刷新后重试".into()));
-        }
-        Ok(())
     }
 }
 
