@@ -1183,6 +1183,46 @@ mod tests {
     }
 
     #[test]
+    fn only_the_observed_owner_and_state_can_settle_a_routine() {
+        let store = mem();
+        let now = chrono::Local::now();
+        let routine = crate::routines::draft("every 1 minute", "notes", None, now).unwrap();
+        store.upsert_routine(&routine).unwrap();
+        let mut row = task_row("one");
+        row.state = "waiting_approval".into();
+        row.checkpoint_json = serde_json::json!({"routine_id": routine.id}).to_string();
+        store.upsert_task(&row).unwrap();
+
+        let finish = |owner: &str, state: &str| {
+            store.commit_turn(&Turn {
+                task_update: Some(TaskStateUpdate {
+                    task_id: row.id.clone(),
+                    state: "failed".into(),
+                    checkpoint_json: "{}".into(),
+                    heartbeat_at: Some(row.updated_at),
+                    units: None,
+                    steps_done: None,
+                    result: Some(Error::AuthFailed.user_message()),
+                    error_code: Some(Error::AuthFailed.code().into()),
+                    expected_epoch: row.epoch,
+                    expected_state: state.into(),
+                    expected_owner: owner.into(),
+                }),
+                ..Turn::default()
+            })
+        };
+        assert!(matches!(finish("other", &row.state), Err(Error::State(_))));
+        assert!(matches!(finish(&row.owner, "running"), Err(Error::State(_))));
+        assert_eq!(store.task(&row.id).unwrap().unwrap(), row);
+        assert_eq!(store.routines().unwrap()[0], routine);
+        finish(&row.owner, &row.state).unwrap();
+        assert!(finish(&row.owner, &row.state).is_err());
+        let after = &store.routines().unwrap()[0];
+        assert_eq!(after.failures, 1);
+        assert_eq!(after.last_result, Some(Error::AuthFailed.user_message()));
+    }
+
+    #[test]
     fn a_stale_sweep_cannot_restore_a_finished_routine_link() {
         let store = mem();
         for state in ["running", "waiting_approval", "waiting_user"] {

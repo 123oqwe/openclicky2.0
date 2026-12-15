@@ -1252,7 +1252,10 @@ fn a_waiting_routine_skips_the_next_slot_and_finishes_on_another_runner() {
     assert_eq!(skipped.next_run_at, Some(next.clock.now_utc() + interval));
 
     next.runner.answer_question(&id, "one.txt").unwrap();
-    assert!(tick_routines(&next).is_empty(), "desktop owns this response");
+    assert!(
+        tick_routines(&next).is_empty(),
+        "desktop owns this response"
+    );
     let done = next.runner.run(&id, &Default::default()).unwrap();
     assert_eq!(done.state, TaskState::CompletedUnverified);
     assert_eq!(next.store.routines().unwrap()[0].failures, 0);
@@ -1297,6 +1300,18 @@ fn the_routine_verdict_survives_a_failed_read_after_commit() {
     let row = &c.store.routines().unwrap()[0];
     assert_eq!(row.failures, 2);
     assert_eq!(row.last_result.as_deref(), Some("E_INTERNAL"));
+}
+
+#[test]
+fn canceling_a_waiting_routine_preserves_its_last_failure() {
+    let c = script(vec![tool_call("ask_user", json!({"question":"which?"}))]);
+    let id = enqueue_due_routine(&c, 2);
+    let wait = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(wait.state, TaskState::WaitingUser);
+    let before = c.store.routines().unwrap();
+    c.runner.cancel(&id).unwrap();
+    assert_eq!(c.runner.get(&id).unwrap().state, TaskState::Canceled);
+    assert_eq!(c.store.routines().unwrap(), before);
 }
 
 #[test]
