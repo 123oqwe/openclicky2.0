@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 175 条：已实现 162、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 182 条：已实现 169、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -147,10 +147,17 @@
 | TC-RTN-019 | 先前读到的任务不能在已完成后再被恢复流程暂停 | TC-RTN-019 | **已实现** | `crates/core/src/store/mod.rs::a_stale_sweep_cannot_restore_a_finished_routine_link` | 对三种旧状态尝试暂停，核对完成后的整行数据 |
 | TC-RTN-020 | 两个定时任务准备完成后只能占用一个剩余名额 | TC-RTN-020 | **已实现** | `crates/core/src/store/mod.rs::two_prepared_slots_share_the_last_queue_place` | 在已有两项任务时依次提交两次认领，队列只有三项 |
 | TC-RTN-021 | 终端留下的定时任务回答只能被一个调度方认领 | TC-RTN-021 | **已实现** | `crates/core/tests/e2e_agent.rs::a_scheduler_claims_a_local_reply_once_and_finishes_the_same_task` | reply_for_dispatch 后推进时钟，额度不足时等待，补足后同一任务只交接一次 |
-| TC-RTN-022 | 拒绝暂停本次运行，下一时段入队后旧任务不能再改定时记录 | TC-RTN-022 | **已实现** | `crates/core/tests/e2e_agent.rs::a_denied_run_does_not_block_the_next_slot_or_count_on_manual_resume` | 恢复旧任务后核对其已与定时任务解除关联 |
-| TC-RTN-023 | 保存设置时终端仍可交接定时任务的批准和回答 | TC-RTN-023 | **已实现** | `apps/cli/tests/first_question.rs::local_task_decisions_work_during_a_provider_save` | Linux 下持有设置锁并调用 CLI，核对交接标记与批准记录 |
+| TC-RTN-022 | 拒绝定时任务只暂停本次运行 | TC-RTN-022 | **已实现** | `crates/core/tests/e2e_agent.rs::denying_a_routine_pauses_it_without_a_strike` | 核对暂停状态，原时段不重复调度，失败计数不变 |
+| TC-RTN-023 | 批准定时任务时保留交接所需的关联 | TC-RTN-023 | **已实现** | `apps/cli/tests/first_question.rs::a_cli_approval_hands_the_linked_routine_to_the_scheduler` | Linux 下持有设置锁，核对批准记录、运行状态、所有者和定时任务标识 |
 | TC-RTN-024 | 取消当前任务后，下一时段可以重新入队 | TC-RTN-024 | **已实现** | `crates/core/tests/e2e_agent.rs::canceling_a_routine_frees_its_next_slot_without_a_strike` | 推进测试时钟并核对新任务标识 |
-| TC-RTN-025 | 已被其他运行器接手或已进入等待的任务不能被旧写入结算 | TC-RTN-025 | **已实现** | `crates/core/src/store/mod.rs::only_the_observed_owner_and_state_can_settle_a_routine` | 同一 epoch 下分别改变所有者和状态，拒绝旧写入和重复结算，核对合法失败原因 |
+| TC-RTN-025 | 任务所有者不一致时不能结算定时任务 | TC-RTN-025 | **已实现** | `crates/core/src/store/mod.rs::a_different_owner_cannot_settle_a_routine` | 只改变预期所有者，核对拒绝写入后两行都不变 |
+| TC-RTN-026 | 被拒绝的定时任务在下一时段仍能入队 | TC-RTN-026 | **已实现** | `crates/core/tests/e2e_agent.rs::a_denied_routine_can_run_at_the_next_slot` | 推进测试时钟，核对新任务标识与计数 |
+| TC-RTN-027 | 新一轮入队后手动恢复上次被拒绝的任务不再关联定时任务 | TC-RTN-027 | **已实现** | `crates/core/tests/e2e_agent.rs::resuming_a_denied_task_after_a_new_slot_keeps_it_detached` | 核对旧任务没有定时标识，定时任务计数不变 |
+| TC-RTN-028 | 回答定时任务的问题时保留交接所需的关联 | TC-RTN-028 | **已实现** | `apps/cli/tests/first_question.rs::a_cli_answer_hands_the_linked_routine_to_the_scheduler` | Linux 下持有设置锁，核对回答内容、运行状态、所有者和定时任务标识 |
+| TC-RTN-029 | 运行中的旧写入不能结算已转为等待的定时任务 | TC-RTN-029 | **已实现** | `crates/core/src/store/mod.rs::a_stale_running_turn_cannot_settle_a_waiting_routine` | 只改变预期状态，核对拒绝写入后两行都不变 |
+| TC-RTN-030 | 重复提交定时任务的失败结果只记一次 | TC-RTN-030 | **已实现** | `crates/core/src/store/mod.rs::replaying_a_routine_failure_does_not_add_a_second_strike` | 第二次提交被拒绝，失败计数为一，保留面向用户的错误提示 |
+| TC-RTN-031 | 终端列出等待中的任务时显示回复所需的步号 | TC-RTN-031 | **已实现** | `apps/cli/tests/first_question.rs::tasks_shows_the_step_for_each_waiting_decision` | Linux 下检查等待批准和等待回答时 tasks 列出的 --step |
+| TC-RTN-032 | 终端未指定步号或使用旧步号时不能替用户回复新的请求 | TC-RTN-032 | **已实现** | `apps/cli/tests/first_question.rs::a_missing_or_stale_cli_step_cannot_change_the_next_prompt` | Linux 下逐一调用 approve、deny 和 answer，核对失败后任务整行不变 |
 | TC-DICT-007 | 窗口听写只把文字交给调用方，不往焦点窗口打字；并发的第二次录音被拒 | TC-DICT-007 | **已实现** | `crates/core/tests/e2e_dictation.rs::a_caller_finish_returns_the_text_and_types_nothing` | FinishTarget::Caller + start 拒绝重叠；桌面只做守卫 |
 | TC-DICT-008 | 窗口只允许录制 1 到 30 秒的听写 | TC-DICT-008 | **已实现** | `apps/desktop/src/main.rs::the_seconds_are_bounded` | 同时断言上下界与越界值 |
 | TC-DICT-013 | 转写结果只有空白时返回错误 | TC-DICT-013 | **已实现** | `apps/desktop/src/main.rs::an_empty_transcript_says_so` | 输入三个空格，断言 dictate_text 返回错误 |
