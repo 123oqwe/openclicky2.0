@@ -520,6 +520,50 @@ fn messages_and_usage_are_persisted_together() {
 }
 
 #[test]
+fn a_turn_and_its_charge_are_one_call() {
+    // `commit_turn` moved into store/conversation.rs and the surface check asks the
+    // cited tests to call it by name, not only through the engine. It is the one write
+    // that puts messages, the charge and a task state change in a single transaction.
+    let h = harness(HarnessOpts::default());
+    let session = h.store.insert_session("ask", chrono::Utc::now()).unwrap();
+    let now = chrono::Utc::now();
+    h.store
+        .commit_turn(&openclicky_core::store::Turn {
+            session_id: session.clone(),
+            messages: vec![openclicky_core::store::MessageRow {
+                id: "m1".into(),
+                session_id: session.clone(),
+                role: "user".into(),
+                content: "你好".into(),
+                model: None,
+                created_at: now,
+                meta_json: None,
+            }],
+            usage: Some(openclicky_core::store::UsageRow {
+                kind: "voice".into(),
+                units: 1.0,
+                task_id: None,
+                session_id: Some(session.clone()),
+                waived: false,
+                created_at: now,
+                meta_json: None,
+                step: None,
+            }),
+            task_update: None,
+        })
+        .unwrap();
+    assert_eq!(h.store.recent_messages(&session, 10).unwrap().len(), 1);
+    let usage = h
+        .store
+        .usage_between(
+            now - chrono::Duration::hours(1),
+            now + chrono::Duration::hours(1),
+        )
+        .unwrap();
+    assert_eq!(usage.len(), 1, "the charge committed with the message");
+}
+
+#[test]
 fn typed_question_captures_once_and_can_point() {
     let h = harness(HarnessOpts {
         chat: vec![ScriptedChat::text("在左边。[POINT:100,100:left:0]")],
