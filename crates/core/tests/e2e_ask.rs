@@ -1128,6 +1128,44 @@ fn the_ledger_keeps_the_tokens_the_provider_reported() {
 }
 
 #[test]
+fn a_typed_answer_cancelled_after_generation_keeps_the_reported_tokens() {
+    use std::sync::{Arc, Weak};
+
+    let mut h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::priced("already generated", 800, 90)],
+        ..Default::default()
+    });
+    let engine = Arc::new_cyclic(|weak: &Weak<VoiceEngine>| {
+        let engine = weak.clone();
+        let deps = Arc::get_mut(&mut h.deps).unwrap();
+        let deliver = deps.events.clone();
+        deps.events = Arc::new(move |event| {
+            if matches!(event, AppEvent::Answer { .. }) {
+                engine.upgrade().unwrap().cancel().unwrap();
+            }
+            deliver(event);
+        });
+        VoiceEngine::new(h.deps.clone())
+    });
+
+    assert_eq!(engine.ask_typed("first").unwrap_err().code(), "E_STATE");
+    let now = h.clock.now();
+    let rows = h
+        .store
+        .usage_between(
+            now - chrono::Duration::hours(1),
+            now + chrono::Duration::hours(1),
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let meta: serde_json::Value =
+        serde_json::from_str(rows[0].meta_json.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["outcome"], "cancelled");
+    assert_eq!(meta["input_tokens"], 800);
+    assert_eq!(meta["output_tokens"], 90);
+}
+
+#[test]
 fn a_press_during_playback_keeps_the_tokens_it_cost() {
     // The answer was generated and spoken before it was interrupted, so the provider
     // billed those tokens. The cancelled row has to carry the count or the cost vanishes.
