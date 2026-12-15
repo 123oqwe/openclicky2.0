@@ -229,13 +229,18 @@ fn local_task_decisions_work_during_a_provider_save() {
     assert_eq!(approved.state, TaskState::Running);
     assert_eq!(approved.checkpoint.actions.len(), 1);
     assert_ne!(approved.owner, "routine-reply");
-    let denied = TaskCli::waiting(TaskState::WaitingApproval, None)
-        .decide(&["deny", "one", "--step", "1"]);
+    let denied =
+        TaskCli::waiting(TaskState::WaitingApproval, None).decide(&["deny", "one", "--step", "1"]);
     assert_eq!(denied.state, TaskState::Paused);
     assert!(denied.checkpoint.pending_call.is_none());
 
-    let answered = TaskCli::waiting(TaskState::WaitingUser, None)
-        .decide(&["answer", "one", "notes.txt", "--step", "1"]);
+    let answered = TaskCli::waiting(TaskState::WaitingUser, None).decide(&[
+        "answer",
+        "one",
+        "notes.txt",
+        "--step",
+        "1",
+    ]);
     assert_eq!(answered.state, TaskState::Running);
     assert_ne!(answered.owner, "routine-reply");
     assert!(answered.checkpoint.pending_question.is_none());
@@ -259,8 +264,13 @@ fn a_cli_approval_hands_the_linked_routine_to_the_scheduler() {
 
 #[test]
 fn a_cli_answer_hands_the_linked_routine_to_the_scheduler() {
-    let task = TaskCli::waiting(TaskState::WaitingUser, Some("daily"))
-        .decide(&["answer", "one", "notes.txt", "--step", "1"]);
+    let task = TaskCli::waiting(TaskState::WaitingUser, Some("daily")).decide(&[
+        "answer",
+        "one",
+        "notes.txt",
+        "--step",
+        "1",
+    ]);
     assert_eq!(task.state, TaskState::Running);
     assert_eq!(task.owner, "routine-reply");
     assert_eq!(task.checkpoint.routine_id.as_deref(), Some("daily"));
@@ -273,6 +283,44 @@ fn a_cli_answer_hands_the_linked_routine_to_the_scheduler() {
 fn tasks_shows_the_step_for_each_waiting_decision() {
     for state in [TaskState::WaitingApproval, TaskState::WaitingUser] {
         assert_eq!(TaskCli::waiting(state, None).displayed_step(), "1");
+    }
+}
+
+#[test]
+fn an_explicit_review_pairs_the_request_with_its_step() {
+    for (state, detail) in [
+        (TaskState::WaitingApproval, "notes.txt"),
+        (TaskState::WaitingUser, "Where?"),
+    ] {
+        let cli = TaskCli::waiting(state, Some("daily"));
+        let list = cli.run(&["tasks"]);
+        assert!(list.status.success());
+        assert!(!String::from_utf8_lossy(&list.stdout).contains(detail));
+        let before = cli.store.task("one").unwrap().unwrap();
+        let out = cli.run(&["tasks", "--review", "one"]);
+        assert!(out.status.success(), "{out:?}");
+        let review = String::from_utf8(out.stdout).unwrap();
+        assert!(review.contains(detail), "{review}");
+        assert!(review.contains("--step 1"), "{review}");
+        if state == TaskState::WaitingApproval {
+            assert!(review.contains("fs_write"), "{review}");
+        }
+        assert_eq!(cli.store.task("one").unwrap().unwrap(), before);
+    }
+}
+
+#[test]
+fn an_unreadable_request_does_not_offer_a_review_step() {
+    let cli = TaskCli::waiting(TaskState::WaitingUser, None);
+    let mut row = cli.store.task("one").unwrap().unwrap();
+    row.checkpoint_json = "unreadable-fixture".into();
+    cli.store.upsert_task(&row).unwrap();
+    let out = cli.run(&["tasks", "--review", "one"]);
+    assert!(!out.status.success());
+    for stream in [&out.stdout, &out.stderr] {
+        let message = String::from_utf8_lossy(stream);
+        assert!(!message.contains("unreadable-fixture"), "{message}");
+        assert!(!message.contains("--step"), "{message}");
     }
 }
 
