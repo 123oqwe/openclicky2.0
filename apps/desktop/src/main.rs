@@ -1552,12 +1552,16 @@ mod config_issue_tests {
         }
         fn post_multipart(
             &self,
-            _url: &str,
+            url: &str,
             _h: &[(String, String)],
             _f: &openclicky_core::ports::MultipartForm,
             _t: std::time::Duration,
         ) -> openclicky_core::Result<openclicky_core::ports::HttpResponse> {
-            Ok(reply())
+            self.urls.lock().unwrap().push(url.to_string());
+            Ok(HttpResponse {
+                body: br#"{"text":"hello"}"#.to_vec(),
+                ..reply()
+            })
         }
         fn post_json_stream(
             &self,
@@ -1587,25 +1591,104 @@ mod config_issue_tests {
         }
     }
 
-    struct AnyKey;
+    #[derive(Default)]
+    struct AnyKey(Mutex<HashMap<String, SecretString>>);
 
-    impl openclicky_core::ports::Secrets for AnyKey {
-        fn get(
-            &self,
-            _k: &str,
-        ) -> openclicky_core::Result<Option<openclicky_core::ports::SecretString>> {
-            Ok(Some(openclicky_core::ports::SecretString::from("k")))
+    impl Secrets for AnyKey {
+        fn get(&self, key: &str) -> openclicky_core::Result<Option<SecretString>> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
         }
-        fn set(
-            &self,
-            _k: &str,
-            _v: &openclicky_core::ports::SecretString,
-        ) -> openclicky_core::Result<()> {
+        fn set(&self, key: &str, value: &SecretString) -> openclicky_core::Result<()> {
+            self.0.lock().unwrap().insert(key.into(), value.clone());
             Ok(())
         }
-        fn delete(&self, _k: &str) -> openclicky_core::Result<()> {
+        fn delete(&self, key: &str) -> openclicky_core::Result<()> {
+            self.0.lock().unwrap().remove(key);
             Ok(())
         }
+    }
+
+    fn first_run_stt(paths: &Paths) -> (ReloadableStt, Arc<RecordingHttp>, AudioClip) {
+        let http = Arc::new(RecordingHttp::default());
+        let stt = ReloadableStt {
+            http: http.clone(),
+            secrets: Arc::new(AnyKey::default()),
+            config: Arc::new(RwLock::new(Config::load(&paths.config_file()).unwrap())),
+        };
+        let clip = AudioClip {
+            pcm: vec![0; 8000],
+            sample_rate: 16000,
+            channels: 1,
+            truncated: false,
+        };
+        (stt, http, clip)
+    }
+
+    #[test]
+    fn a_hotkey_during_first_save_keeps_audio_off_the_default_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(dir.path()));
+        let path = paths.config_file();
+        let (stt, http, clip) = first_run_stt(&paths);
+        let writer = paths.lock_provider().unwrap();
+        let (mut next, candidate) = provider_draft(
+            &path,
+            &stt.config.read().unwrap().provider,
+            Some("https://chosen.test/v1"),
+            Some(&std::process::id().to_string()),
+        )
+        .unwrap();
+        providers::save_provider(
+            &mut next,
+            &path,
+            http.clone(),
+            stt.secrets.as_ref(),
+            candidate.as_ref(),
+            "test-model",
+        )
+        .unwrap();
+
+        let during_save = stt.transcribe(&clip, None);
+        *stt.config.write().unwrap() = next;
+        drop(writer);
+        assert_eq!(stt.transcribe(&clip, None).unwrap().text, "hello");
+        assert_eq!(
+            http.urls.lock().unwrap().as_slice(),
+            [
+                "https://chosen.test/v1/models",
+                "https://chosen.test/v1/audio/transcriptions",
+            ]
+        );
+        assert!(during_save.is_err());
+    }
+
+    #[test]
+    fn a_hotkey_after_terminal_setup_keeps_audio_off_the_default_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(dir.path()));
+        let path = paths.config_file();
+        let (stt, http, clip) = first_run_stt(&paths);
+        {
+            let _writer = paths.lock_provider().unwrap();
+            let mut next = Config::load(&path).unwrap();
+            next.provider.base_url = "https://chosen.test/v1".into();
+            next.provider.chat_model = "test-model".into();
+            next.save(&path).unwrap();
+        }
+        {
+            let _writer = paths.lock_provider().unwrap();
+            let marker = SecretString::new(std::process::id().to_string());
+            stt.secrets.set(providers::KEY_NAME, &marker).unwrap();
+        }
+
+        let before_reload = stt.transcribe(&clip, None);
+        *stt.config.write().unwrap() = Config::load(&path).unwrap();
+        assert_eq!(stt.transcribe(&clip, None).unwrap().text, "hello");
+        assert_eq!(
+            http.urls.lock().unwrap().as_slice(),
+            ["https://chosen.test/v1/audio/transcriptions"]
+        );
+        assert!(before_reload.is_err());
     }
 
     #[cfg(target_os = "linux")]
@@ -1664,9 +1747,12 @@ mod config_issue_tests {
         let mut first = usable();
         first.provider.base_url = "http://one.test".into();
         let config = std::sync::Arc::new(std::sync::RwLock::new(first));
+        let secrets = Arc::new(AnyKey::default());
+        let marker = SecretString::new(std::process::id().to_string());
+        secrets.set(providers::KEY_NAME, &marker).unwrap();
         let chat = ReloadableChat {
             http: http.clone(),
-            secrets: std::sync::Arc::new(AnyKey),
+            secrets,
             config: config.clone(),
         };
 
