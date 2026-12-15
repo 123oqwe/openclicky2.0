@@ -801,6 +801,26 @@ fn releasing_a_new_press_does_not_revive_an_interrupted_stream() {
         assert_eq!(previous.unwrap_err().code(), "E_STATE");
         assert_eq!(h.speech.said(), ["new"]);
         assert_eq!(engine.state(), State::Idle);
+        drop(events);
+
+        let now = h.clock.now();
+        let rows = h
+            .store
+            .usage_between(
+                now - chrono::Duration::hours(1),
+                now + chrono::Duration::hours(1),
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        let cancelled = rows
+            .iter()
+            .filter(|row| {
+                row.meta_json
+                    .as_deref()
+                    .is_some_and(|meta| meta.contains("cancelled"))
+            })
+            .count();
+        assert_eq!(cancelled, 1);
     }
 }
 
@@ -1086,6 +1106,32 @@ fn a_long_gap_starts_a_new_conversation() {
         first.session_id, second.session_id,
         "two hours later is a different conversation, not a follow-up"
     );
+}
+
+#[test]
+fn a_typed_question_retires_the_pointer_of_the_speech_it_stopped() {
+    let h = harness(HarnessOpts {
+        chat: vec![
+            ScriptedChat::text("Here.[POINT:100,100:left:0]"),
+            ScriptedChat::text("No pointer needed."),
+        ],
+        ..Default::default()
+    });
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    std::thread::scope(|scope| {
+        let speaking = scope.spawn(|| engine.on_hotkey_up());
+        h.speech.wait_until_speaking();
+        assert_eq!(h.overlay.shown.lock().unwrap().len(), 1);
+        assert_eq!(*h.overlay.clears.lock().unwrap(), 0);
+        let answer = engine.ask_typed("another question").unwrap();
+        assert_eq!(answer.answer_text, "No pointer needed.");
+        assert!(speaking.join().unwrap().is_err());
+    });
+    assert_eq!(h.speech.cancels(), 1);
+    assert_eq!(h.overlay.shown.lock().unwrap().len(), 1);
+    assert_eq!(*h.overlay.clears.lock().unwrap(), 1);
+    assert_eq!(engine.state(), State::Idle);
 }
 
 #[test]
