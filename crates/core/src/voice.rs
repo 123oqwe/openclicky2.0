@@ -135,7 +135,7 @@ impl Drop for VoiceRequest<'_> {
         if Arc::ptr_eq(&state.cancel, &self.cancel) {
             *state = VoiceState::idle();
             drop(state);
-            self.engine.deps.emit(AppEvent::State(State::Idle));
+            self.engine.publish_state();
         }
     }
 }
@@ -159,7 +159,7 @@ impl VoiceRequest<'_> {
         }
         state.phase = phase;
         drop(state);
-        self.engine.deps.emit(AppEvent::State(phase));
+        self.engine.publish_state();
         self.check()
     }
 
@@ -256,28 +256,53 @@ impl VoiceEngine {
         self.state.lock().unwrap().phase
     }
 
-    fn begin_request(&self, state: &mut VoiceState) {
-        if state.phase != State::Idle {
+    fn publish_state(&self) {
+        let mut phase = self.state();
+        loop {
+            self.deps.emit(AppEvent::State(phase));
+            // A callback can start another turn before delivering this event.
+            let current = self.state();
+            if current == phase {
+                return;
+            }
+            phase = current;
+        }
+    }
+
+    fn begin_request(&self, phase: State) -> Result<Arc<AtomicBool>> {
+        let mut state = self.state.lock().unwrap();
+        let previous = state.phase;
+        if phase == State::Listening && previous == State::Listening {
+            return Ok(state.cancel.clone());
+        }
+        if previous != State::Idle {
             state.interrupt();
         }
+        // Cut the audio off before the microphone opens.
         stop_live(&self.speech);
+        let started = if phase == State::Listening {
+            self.deps.audio.start()
+        } else {
+            Ok(())
+        };
+        if started.is_ok() {
+            state.phase = phase;
+        }
+        let cancel = state.cancel.clone();
+        drop(state);
+
+        if previous == State::Speaking && !cancel.load(Ordering::SeqCst) {
+            self.deps.overlay.clear().ok();
+        }
+        if started.is_ok() || previous != State::Idle {
+            self.publish_state();
+        }
+        started.map(|()| cancel)
     }
 
     /// Start a session. Called from the global hotkey handler.
     pub fn on_hotkey_down(&self) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
-        if state.phase == State::Listening {
-            return Ok(());
-        }
-        // Cut the audio off before the microphone opens. The cancel flag stops the next
-        // step, but `say` is a subprocess that keeps talking, and whatever it says next
-        // is what this recording captures.
-        self.begin_request(&mut state);
-        self.deps.audio.start()?;
-        state.phase = State::Listening;
-        drop(state);
-        self.deps.emit(AppEvent::State(State::Listening));
-        Ok(())
+        self.begin_request(State::Listening).map(|_| ())
     }
 
     /// The session a turn belongs to. Reusing one for a while is what makes a
@@ -778,8 +803,8 @@ impl VoiceEngine {
         stop_live(&self.speech);
         drop(state);
         self.deps.overlay.clear().ok();
-        if was_active && self.state() == State::Idle {
-            self.deps.emit(AppEvent::State(State::Idle));
+        if was_active {
+            self.publish_state();
         }
         Ok(())
     }
@@ -799,16 +824,10 @@ impl VoiceEngine {
         }
         let started = self.deps.clock.monotonic_ms();
         let started_at = self.deps.clock.now();
-        let turn = {
-            let mut state = self.state.lock().unwrap();
-            self.begin_request(&mut state);
-            state.phase = State::Thinking;
-            VoiceRequest {
-                engine: self,
-                cancel: state.cancel.clone(),
-            }
+        let turn = VoiceRequest {
+            engine: self,
+            cancel: self.begin_request(State::Thinking)?,
         };
-        self.deps.emit(AppEvent::State(State::Thinking));
         turn.check()?;
         let config = self.deps.config_snapshot();
         let session_id = self.conversation_session("typed")?;
