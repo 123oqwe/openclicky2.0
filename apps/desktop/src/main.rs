@@ -2271,6 +2271,27 @@ mod provider_target_tests {
     }
 
     #[test]
+    fn only_a_blank_setup_address_selects_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let loaded = Config::default().provider;
+        let draft = |url| provider_draft(&path, &loaded, Some(url), Some("fixture"));
+
+        for address in ["/", " /// "] {
+            if let Ok((config, _)) = draft(address) {
+                panic!(
+                    "unexpected destination for {address:?}: {}",
+                    config.provider.base_url
+                );
+            }
+        }
+        let (blank, _) = draft("   ").unwrap();
+        assert_eq!(blank.provider.base_url, loaded.kind.default_base_url());
+        let (custom, _) = draft(" https://gateway.example/v1/// ").unwrap();
+        assert_eq!(custom.provider.base_url, "https://gateway.example/v1");
+    }
+
+    #[test]
     fn changing_the_destination_requires_an_explicit_key() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
