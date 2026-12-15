@@ -412,7 +412,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Answer { id, text } => {
-            let runner = runner_for(&app, app.paths.workspace_dir())?;
+            let runner = runner_for(&app, app.paths.workspace_dir(), Arc::new(NoChat))?;
             runner.answer_question(&id, &text)?;
             println!("answered: {id}");
             Ok(())
@@ -1056,17 +1056,45 @@ fn model_candidate(
     Ok(config)
 }
 
+struct NoChat;
+
+impl ChatProvider for NoChat {
+    fn complete(&self, _: &ChatRequest) -> openclicky_core::Result<ChatResponse> {
+        Err(openclicky_core::Error::State(
+            "local task commands cannot call a model".into(),
+        ))
+    }
+
+    fn complete_stream(
+        &self,
+        req: &ChatRequest,
+        _: &mut dyn FnMut(&str),
+        _: &dyn Fn() -> bool,
+    ) -> openclicky_core::Result<ChatResponse> {
+        self.complete(req)
+    }
+
+    fn list_models(&self) -> openclicky_core::Result<Vec<String>> {
+        Err(openclicky_core::Error::State(
+            "local task commands cannot list models".into(),
+        ))
+    }
+}
+
 /// The runner, with the workspace the agent may see.
 ///
 /// `task` is a command the person runs in a directory and asks a question about;
 /// answering "list the files here" from an empty app folder is not a narrower
 /// answer, it is a wrong one. The daemon keeps the app folder, because it has no
 /// directory of its own to inherit.
-fn runner_for(app: &App, workspace: std::path::PathBuf) -> anyhow::Result<TaskRunner> {
+fn runner_for(
+    app: &App,
+    workspace: PathBuf,
+    chat: Arc<dyn ChatProvider>,
+) -> anyhow::Result<TaskRunner> {
     // The task path never transcribes, so building the speech stack here would
     // demand an STT key a local-only or dry-run user does not have.
     let memory = Arc::new(Memory::load(&app.paths.memory_dir())?);
-    let chat = app.provider()?;
     let clock: Arc<dyn Clock> = Arc::new(openclicky_core::clock::SystemClock);
     let usage = Arc::new(UsageMeter::new(
         app.store.clone(),
@@ -1118,7 +1146,7 @@ fn runner_for(app: &App, workspace: std::path::PathBuf) -> anyhow::Result<TaskRu
 /// had nobody to answer it, because only the window could (#57). The work is the
 /// runner's; this is the door.
 fn verdict(app: &App, id: &str, approve: bool) -> anyhow::Result<()> {
-    let runner = runner_for(app, app.paths.workspace_dir())?;
+    let runner = runner_for(app, app.paths.workspace_dir(), Arc::new(NoChat))?;
     if approve {
         runner.approve(id)?;
         println!("approved: {id}");
@@ -1134,7 +1162,12 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
     // and the app folder is the fallback then: a task that runs somewhere is
     // better than a task that refuses.
     let workspace = std::env::current_dir().unwrap_or_else(|_| app.paths.workspace_dir());
-    let runner = runner_for(app, workspace)?;
+    let chat: Arc<dyn ChatProvider> = if dry_run {
+        Arc::new(NoChat)
+    } else {
+        app.provider()?
+    };
+    let runner = runner_for(app, workspace, chat)?;
     let t = runner.create(goal)?;
     println!("task {} ({})", t.id, t.name);
     if dry_run {
@@ -1163,7 +1196,7 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
 /// daemon has nothing else to do, and running it inline means the routine's outcome is
 /// recorded before the next tick asks what is due.
 fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
-    let runner = runner_for(app, app.paths.workspace_dir())?;
+    let runner = runner_for(app, app.paths.workspace_dir(), app.provider()?)?;
     let cancel = std::sync::Arc::new(CancelToken::new());
     let interval = std::time::Duration::from_secs(interval_secs.max(1));
     // Parks rows whose checkpoint will not parse -- queued ones included, and that is
