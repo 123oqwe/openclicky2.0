@@ -128,24 +128,9 @@ pub fn log_safe(input: &str, max: usize) -> String {
 // that will be written into every later prompt, whatever else the model sent.
 const DECIDING_KEYS: [&str; 6] = ["path", "command", "url", "target", "mode", "text"];
 
-/// Render tool arguments for the approval card.
-///
-/// `log_safe(args.to_string(), 200)` cut whatever came last, and for `fs_write` that is
-/// the `path`: the card showed 160 characters of harmless `content` and the user approved
-/// a path they never saw. The deciding fields are kept whole and anything left over is
-/// reported rather than dropped, so nothing is silently hidden from the person approving.
-/// Render a value as the shell will read it, without ever deleting a byte.
-///
-/// Controls become `\n`, `\t`, `\x08` — the notation a debugger uses, because a glyph
-/// like ⏎ in the input would be indistinguishable from an escaped newline — and a literal
-/// backslash is doubled for the same reason.
-///
-/// A token is a run of non-whitespace, controls included, because that is what the shell
-/// sees. It is masked whole when *any* reading of it looks like a secret: joined, with
-/// controls as spaces, or as its pieces. Each reading alone misses a case — joined misses
-/// `echo\x08sk-...` because the token starts with `echo`, and pieces miss a key an
-/// attacker split with a control character.
-fn render_value(raw: &str) -> String {
+/// Mask likely credentials and escape controls and literal backslashes for display.
+/// Pass raw text once so a real newline stays distinct from a literal `\n`.
+pub fn render_review_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut token = String::new();
     for c in raw.chars() {
@@ -190,27 +175,56 @@ fn render_token(token: &str) -> String {
     out
 }
 
+fn quoted_text(raw: &str) -> String {
+    let text = render_review_text(raw).replace('"', "\\\"");
+    format!("\"{text}\"")
+}
+
+/// Render strings before enclosing them in JSON punctuation so a leading
+/// bracket or quote cannot hide a credential from the token check.
+fn render_argument(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => quoted_text(text),
+        Value::Array(items) => {
+            let items: Vec<_> = items.iter().map(render_argument).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Object(fields) => {
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|(k, v)| format!("{}: {}", quoted_text(k), render_argument(v)))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// Keep deciding fields visible and count the characters omitted from the review.
 pub fn approval_fields(args: &serde_json::Value, budget: usize) -> (String, usize) {
     let mut lines: Vec<String> = Vec::new();
     let mut spent = 0usize;
     let mut hidden = 0usize;
     if let Some(map) = args.as_object() {
         for (key, value) in map {
-            let raw = match value.as_str() {
-                Some(s) => s.to_string(),
-                None => value.to_string(),
+            let label = render_review_text(key);
+            let cleaned = match value.as_str() {
+                Some(text) => render_review_text(text),
+                None => render_argument(value),
             };
-            let cleaned = render_value(&raw);
             let width = cleaned.chars().count();
             // What the reader loses is the whole line, key and separator included.
-            let line_width = key.chars().count() + 2 + width;
+            let line_width = label.chars().count() + 2 + width;
             if DECIDING_KEYS.contains(&key.as_str()) || spent + width <= budget {
                 spent += width;
-                lines.push(format!("{key}: {cleaned}"));
+                lines.push(format!("{label}: {cleaned}"));
             } else {
                 hidden += line_width;
             }
         }
+    } else {
+        return (render_argument(args), 0);
     }
     (lines.join("\n"), hidden)
 }

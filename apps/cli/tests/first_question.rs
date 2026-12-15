@@ -421,6 +421,8 @@ fn a_cli_review_masks_a_token_after_a_control_in_a_question() {
     assert!(!review.contains('\u{8}'));
     assert!(review.contains("***"));
     assert!(review.contains("Where?"));
+    let escaped = openclicky_core::security::render_review_text("a\tb");
+    assert_eq!(escaped, r"a\tb");
 }
 
 #[test]
@@ -433,9 +435,8 @@ fn a_whitespace_only_question_still_has_a_review_step() {
 #[test]
 fn a_cli_review_shows_non_object_arguments_with_the_tool() {
     let cli = TaskCli::waiting(TaskState::WaitingApproval, None);
-    let review = cli.review_with(|cp| {
-        cp.pending_call.as_mut().unwrap().args = serde_json::json!(["visible-fixture"]);
-    });
+    let args = serde_json::json!(["visible-fixture", "true", true]);
+    let review = cli.review_with(|cp| cp.pending_call.as_mut().unwrap().args = args);
     assert!(review.contains("fs_write"));
-    assert!(review.contains("visible-fixture"));
+    assert!(review.contains(r#"["visible-fixture", "true", true]"#));
 }

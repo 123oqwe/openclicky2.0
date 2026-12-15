@@ -424,7 +424,8 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             for t in rows {
-                let goal: String = terminal_text(&t.goal).chars().take(60).collect();
+                let goal = security::render_review_text(&t.goal);
+                let goal: String = goal.chars().take(60).collect();
                 let step = reply_step(&t.state, t.steps_done);
                 let id = t.id.escape_debug();
                 let state = t.state.escape_debug();
@@ -1161,10 +1162,6 @@ fn runner_for(
     Ok(TaskRunner::new(agent_deps))
 }
 
-fn terminal_text(value: &str) -> String {
-    security::redact(value).escape_debug().to_string()
-}
-
 fn review_task(app: &App, id: &str) -> anyhow::Result<()> {
     let row = app
         .store
@@ -1177,16 +1174,18 @@ fn review_task(app: &App, id: &str) -> anyhow::Result<()> {
         task.checkpoint.pending_question,
         task.checkpoint.pending_call,
     ) {
-        (TaskState::WaitingUser, Some(question), None) if !question.trim().is_empty() => {
-            format!("question: {}", terminal_text(&question))
+        (TaskState::WaitingUser, Some(question), _) => {
+            let question = if question.trim().is_empty() {
+                "(blank question)".to_string()
+            } else {
+                security::render_review_text(&question)
+            };
+            format!("question: {question}")
         }
-        (TaskState::WaitingApproval, None, Some(call))
-            if !call.name.trim().is_empty() && call.args.is_object() =>
-        {
+        (TaskState::WaitingApproval, _, Some(call)) => {
             let (fields, hidden) = security::approval_fields(&call.args, 200);
-            let tool = terminal_text(&call.name);
-            // Argument keys can contain controls even after the values are escaped.
-            let mut summary = format!("tool: {tool}\narguments: {}", terminal_text(&fields));
+            let tool = security::render_review_text(&call.name);
+            let mut summary = format!("tool: {tool}\narguments: {fields}");
             if hidden > 0 {
                 let lang = openclicky_core::error::Lang::from_env();
                 let notice = openclicky_core::ui::label("approval_hidden", lang);
