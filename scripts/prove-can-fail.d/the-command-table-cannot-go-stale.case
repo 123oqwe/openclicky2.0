@@ -1,0 +1,2 @@
+platform: any
+the-command-table-cannot-go-stale|python3 scripts/break-one.py apps/desktop/COMMANDS.md '- `ask_text`' '- `ask_text_stale`'|python3 scripts/command-surface.py --check

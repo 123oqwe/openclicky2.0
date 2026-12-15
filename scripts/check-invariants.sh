@@ -94,6 +94,20 @@ python3 scripts/check-unwired-claims.py >/dev/null \
   || bad "the matrix calls a capability implemented while its file says nothing reaches it (scripts/check-unwired-claims.py)"
 python3 scripts/check-error-reasons.py \
   || bad "a refusal reason is Chinese at the call site, so the English UI shows Chinese (scripts/check-error-reasons.py)"
+# #402: the watcher compared a state with `done` and `cancelled`; neither is a name the
+# database writes, so a finished run never cleared the streak. The closed set is read
+# from TaskState::as_str, and every state literal has to be one of them.
+python3 scripts/check-state-strings.py \
+  || bad "a state is compared with a name the database never writes (scripts/check-state-strings.py)"
+# The generator existed and the check existed; nothing ran it on a clean tree, so the
+# capability table could go stale without a red job. Eight commands moved file this
+# month. One line here, seconds to run.
+python3 scripts/command-surface.py --check >/dev/null \
+  || bad "apps/desktop/COMMANDS.md is out of date; run scripts/command-surface.py"
+# #32/#30: the files being split grew back after their first cuts. A ceiling per file
+# in scripts/file-budgets, lowered by hand, raised on purpose.
+python3 scripts/check-file-budgets.py \
+  || bad "a file is over its line or pub fn ceiling (scripts/check-file-budgets.py)"
 python3 scripts/check-doc-debt.py \
   || bad "documentation debt changed: new debt appeared, a recorded entry went stale, or the record grew (scripts/check-doc-debt.py)"
 python3 scripts/ref-check.py >/dev/null || bad "broken cross-reference (section, ADR id or path)"
