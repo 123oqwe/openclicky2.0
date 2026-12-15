@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 157 条：已实现 144、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 161 条：已实现 148、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -133,6 +133,10 @@
 | TC-RTN-005 | 窗口里能加一条定时任务，并显示它的下次运行时间 | TC-RTN-005 | **已实现** | `apps/desktop/ui/app.test.js::a routine is added with its schedule and goal, and listed back` | routines::draft 一个门（CLI 共用） |
 | TC-RTN-006 | 定时任务可以在窗口里关掉和删除 | TC-RTN-006 | **已实现** | `apps/desktop/ui/app.test.js::a routine can be turned off and deleted from its row` | set_routine_enabled(id,false) 与 delete_routine(id) |
 | TC-RTN-007 | 暂停的定时任务在卡片上说出原因 | TC-RTN-007 | **已实现** | `apps/desktop/ui/app.test.js::a paused routine says why it stopped` | paused 时显示 routine_paused 那句 |
+| TC-RTN-008 | 两种完成状态都算成功，只有失败计一次，其余六种状态不影响失败记录 | TC-RTN-008 | **已实现** | `crates/core/src/routines.rs::every_stored_task_state_has_one_outcome` | 用九种状态核对 outcome_of 以及数据库中的名称 |
+| TC-RTN-009 | 等待不增加失败次数，成功清零 | TC-RTN-009 | **已实现** | `crates/core/src/routines.rs::a_successful_completion_clears_the_streak_and_a_waiting_turn_adds_no_strike` | record_outcome 保存第二次失败；六种中性状态保留两次失败和上一次原因 |
+| TC-RTN-010 | 两次调度争用同一个到期时段只入队一次 | TC-RTN-010 | **已实现** | `crates/core/src/routines.rs::two_dispatchers_reading_one_due_row_enqueue_it_once` | 第一次入队尚未返回就调用第二次 tick，共用内存数据库和固定时刻，入队计数为一 |
+| TC-RTN-011 | 后续认领失败时保留已入队的任务 | TC-RTN-011 | **已实现** | `crates/core/src/routines.rs::a_later_claim_error_keeps_the_task_already_enqueued` | 第二次认领报错时 tick_into 仍把第一项任务标识留给调用方 |
 | TC-DICT-007 | 窗口听写只把文字交给调用方，不往焦点窗口打字；并发的第二次录音被拒 | TC-DICT-007 | **已实现** | `crates/core/tests/e2e_dictation.rs::a_caller_finish_returns_the_text_and_types_nothing` | FinishTarget::Caller + start 拒绝重叠；桌面只做守卫 |
 | TC-DICT-008 | 窗口只允许录制 1 到 30 秒的听写 | TC-DICT-008 | **已实现** | `apps/desktop/src/main.rs::the_seconds_are_bounded` | 同时断言上下界与越界值 |
 | TC-DICT-013 | 转写结果只有空白时返回错误 | TC-DICT-013 | **已实现** | `apps/desktop/src/main.rs::an_empty_transcript_says_so` | 输入三个空格，断言 dictate_text 返回错误 |
