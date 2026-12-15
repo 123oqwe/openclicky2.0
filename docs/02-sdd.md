@@ -736,7 +736,7 @@ pub enum AppEvent {
 ```
 hotkey_down → audio.start() → state=Listening
           → emit(State::Listening)
-hotkey_up   → audio.stop() → open_turn → capture_for_hotkey → stt → prompt.build
+hotkey_up   → open_turn (audio.stop, 时长与预算检查) → capture_for_hotkey → stt → prompt.build
           → chat.complete_stream → emit(Delta)*
           → annotations.parse → emit(Answer) → emit(Annotations)
           → speech.speak (失败→OsfFallback→剪贴板) → state=Speaking
