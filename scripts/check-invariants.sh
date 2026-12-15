@@ -251,7 +251,7 @@ python3 scripts/check-transitions.py --self-test >/dev/null \
       bad "the mutation harness reported no cases, so it checked nothing"
     fi
   else
-    note "   skipped here (needs cargo); the rust jobs run it with RUN_INVARIANT_MUTATIONS=1"
+    note "   skipped here (needs cargo); the linux rust job runs it with RUN_INVARIANT_MUTATIONS=1"
   fi
 
   # The scope gate used to sit here (`scripts/check-scope.py` + `docs/.scope-allow`)
