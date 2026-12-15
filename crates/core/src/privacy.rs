@@ -92,6 +92,15 @@ impl CaptureGate {
     }
 }
 
+/// A screen paired with the gate that must open before it may be read.
+///
+/// Both halves are required fields, so a call context that carries one always has
+/// the gate that authorises the capture.
+pub struct ScreenAccess {
+    pub gate: std::sync::Arc<CaptureGate>,
+    pub source: std::sync::Arc<dyn crate::ports::ScreenSource>,
+}
+
 impl<'a> CaptureGuard<'a> {
     /// Closes the gate; afterwards capture must not be attempted.
     pub fn close(self) -> u64 {

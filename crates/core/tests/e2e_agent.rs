@@ -2402,6 +2402,7 @@ fn an_approved_outside_write_still_cannot_touch_the_apps_own_files() {
             secrets.clone(),
         ],
         task_id: "t1".into(),
+        screen: None,
         http: ScriptedHttp::new(vec![]),
         clock: FakeClock::new(),
         commands: FakeCommands::new(),

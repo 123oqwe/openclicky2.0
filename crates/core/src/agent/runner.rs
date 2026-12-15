@@ -288,6 +288,10 @@ impl TaskRunner {
             // The token this task's run registered, so cancelling the task reaches the
             // command it is waiting on. A task with no run gets a fresh, unset one.
             cancel: self.cancel_token(task).unwrap_or_default(),
+            screen: Some(crate::privacy::ScreenAccess {
+                gate: self.deps.capture_gate.clone(),
+                source: self.deps.screen.clone(),
+            }),
         }
     }
 
