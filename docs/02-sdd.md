@@ -338,6 +338,8 @@ impl VoiceEngine {
 
 #### 4.6 `dictation.rs`
 
+桌面提问与听写共用录音源。同时开始两段录音时，只有先获得麦克风的一方可以取样或停止录音。另一方收到 `E_STATE`，松键或取消不会取走正在录制的内容。窗口听写通过 `finish_with(FinishTarget::Caller)` 返回文字，不向前台程序输入。见 TC-AUDIO-005 至 TC-AUDIO-007。
+
 ```rust
 pub struct DictationEngine { /* deps, buffer, stable_prefix, last_partial */ }
 
