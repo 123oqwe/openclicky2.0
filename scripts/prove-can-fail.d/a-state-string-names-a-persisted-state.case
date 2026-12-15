@@ -1,0 +1,2 @@
+platform: any
+a-state-string-names-a-persisted-state|python3 scripts/break-one.py apps/desktop/src/view.rs "row.state == \"completed\"" "row.state == \"done\""|python3 scripts/check-state-strings.py

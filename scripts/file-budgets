@@ -1,0 +1,15 @@
+# Line and public-method budgets for the files being split (#32, #30).
+#
+# The three Store cuts (#425, #426, #428) moved code out of `store/mod.rs` and the
+# file still grew: 1295 lines to 1536 on main, 1706 on the routines branch. Nothing
+# stopped the next cut from adding it back, and #32's own acceptance says
+# `store/mod.rs` <= 300 lines with <= 15 `pub fn` per facade.
+#
+# One line per file: path, max lines, max pub fn (0 = not counted).
+# Lower a number when the file shrinks; a number that goes up is a decision, and it
+# has to be written here on purpose rather than arrive as a side effect.
+crates/core/src/store/mod.rs 1706 36
+crates/core/src/voice.rs 1114 0
+crates/core/src/agent/runner.rs 1669 0
+apps/desktop/src/main.rs 2676 0
+apps/cli/src/main.rs 1631 0
