@@ -191,6 +191,59 @@ fn short_press_is_rejected_and_not_charged() {
     assert!(usage.is_empty(), "a 199ms press costs nothing");
 }
 
+fn last_voice_state(h: &Harness) -> Option<State> {
+    let events = h.events.lock().unwrap();
+    events.iter().rev().find_map(|e| match e {
+        AppEvent::State(state) => Some(*state),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_delayed_state_notification_cannot_hide_the_next_recording() {
+    use std::sync::{Arc, Weak};
+
+    let mut h = harness(HarnessOpts::default());
+    let engine = Arc::new_cyclic(|weak: &Weak<VoiceEngine>| {
+        let engine = weak.clone();
+        let deps = Arc::get_mut(&mut h.deps).unwrap();
+        let deliver = deps.events.clone();
+        deps.events = Arc::new(move |event| {
+            if matches!(event, AppEvent::State(State::Thinking)) {
+                engine.upgrade().unwrap().on_hotkey_down().unwrap();
+            }
+            deliver(event);
+        });
+        VoiceEngine::new(h.deps.clone())
+    });
+
+    assert!(engine.ask_typed("first").is_err());
+    assert!(h.audio.is_recording());
+    assert_eq!(engine.state(), State::Listening);
+    assert_eq!(last_voice_state(&h), Some(State::Listening));
+}
+
+#[test]
+fn a_failed_microphone_start_after_interrupting_an_answer_announces_idle() {
+    use std::sync::Arc;
+
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("first")],
+        ..Default::default()
+    });
+    let engine = Arc::new(VoiceEngine::new(h.deps.clone()));
+    let weak = Arc::downgrade(&engine);
+    *h.audio.fail_start.lock().unwrap() = true;
+    *h.chat.on_delta.lock().unwrap() = Some(Arc::new(move |_| {
+        assert!(weak.upgrade().unwrap().on_hotkey_down().is_err());
+    }));
+
+    assert!(engine.ask_typed("first").is_err());
+    assert!(!h.audio.is_recording());
+    assert_eq!(engine.state(), State::Idle);
+    assert_eq!(last_voice_state(&h), Some(State::Idle));
+}
+
 #[test]
 fn releasing_a_canceled_recording_sends_nothing() {
     let h = harness(HarnessOpts::default());

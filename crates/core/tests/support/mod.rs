@@ -97,6 +97,7 @@ impl ScreenSource for FakeScreen {
 #[derive(Default)]
 pub struct FakeAudio {
     pub starts: Mutex<u32>,
+    pub fail_start: Mutex<bool>,
     recording: Mutex<bool>,
     pcm: Mutex<Vec<i16>>,
     /// What the fixture was asked to produce, so `truncated` can reflect the ceiling.
@@ -108,6 +109,7 @@ impl FakeAudio {
         let samples = 16_000 / 1000 * ms;
         Arc::new(Self {
             starts: Mutex::new(0),
+            fail_start: Mutex::new(false),
             recording: Mutex::new(false),
             pcm: Mutex::new(vec![120i16; samples]),
             ms,
@@ -118,6 +120,9 @@ impl FakeAudio {
 impl AudioSource for FakeAudio {
     fn start(&self) -> Result<()> {
         *self.starts.lock().unwrap() += 1;
+        if *self.fail_start.lock().unwrap() {
+            return Err(openclicky_core::Error::Internal("no microphone".into()));
+        }
         *self.recording.lock().unwrap() = true;
         Ok(())
     }
