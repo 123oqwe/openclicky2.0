@@ -933,7 +933,7 @@ Wayland 下启动时必须检测并显示"需要 X11 会话（或改用剪贴板
 | 实现策略 | 提问时先检查 `PermissionProbe::screen_recording()`。检查通过后，`voice` 调用 `CaptureGate::authorize(reason)` 取得守卫，采集一次后立即关闭。语音用 `Hotkey`，打字用 `TypedQuestion`。手动任务和自检分别用 `Task`、`Calibration`。`OnboardingDemo` 和 `UserRetry` 目前没有调用方。 |
 | 保证边界 | 不阻止 OS 自身截图；不检测其他软件截屏行为；不阻止用户在会话中切屏（只保证"那一刻"） |
 | 责任归属 | `privacy` 所有人；任何新增采集调用需评审 |
-| 验证与证据 | TC-PRIV-001（未开门禁时零采集）、TC-PRIV-002（一次语音提问开启一次门禁）、TC-CAP-001（仅录音不截屏）、TC-E2E-ASK-005 和 TC-E2E-ASK-009（打字提问与录屏权限） |
+| 验证与证据 | TC-PRIV-001（未开门禁时零采集）、TC-PRIV-002（一次语音提问开启一次门禁）、TC-CAP-001（仅录音不截屏）、TC-E2E-ASK-005 和 TC-E2E-ASK-009（打字提问与录屏权限）、TC-E2E-ASK-010 和 TC-E2E-ASK-011（采集失败与新录音） |
 | 关联 | TR-11、SDD §09 和 A-02 INV-D1、TDS §02 和 §12 |
 | 状态与风险 | 实现与 ADR-0003 的触发范围和图片上限仍有差异。现行请求可包含所有显示器的图片，不能依赖最多三张的设计上限。离线用例仅覆盖门禁与请求内容，真机授权与截屏仍待 [#67](https://github.com/123oqwe/openclicky2.0/issues/67) 验收。 |
 
