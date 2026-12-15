@@ -324,32 +324,60 @@ fn an_unreadable_request_does_not_offer_a_review_step() {
     }
 }
 
-#[test]
-fn a_missing_or_stale_cli_step_cannot_change_the_next_prompt() {
-    for (state, args) in [
-        (TaskState::WaitingApproval, &["approve", "one"][..]),
-        (TaskState::WaitingApproval, &["deny", "one"][..]),
-        (TaskState::WaitingUser, &["answer", "one", "notes.txt"][..]),
-    ] {
-        let cli = TaskCli::waiting(state, Some("daily"));
-        let step = cli.displayed_step();
-        assert_eq!(step, "1");
-        let mut next = from_row(cli.store.task("one").unwrap().unwrap()).unwrap();
-        next.steps_done = 2;
-        next.checkpoint.step = 2;
-        if let Some(call) = &mut next.checkpoint.pending_call {
-            call.args["path"] = "other.txt".into();
-        } else {
-            next.checkpoint.pending_question = Some("Which folder?".into());
-        }
-        cli.store.upsert_task(&to_row(&next).unwrap()).unwrap();
-        let before = cli.store.task("one").unwrap().unwrap();
-        let mut stale = args.to_vec();
-        stale.extend(["--step", step.as_str()]);
-        for attempt in [args, stale.as_slice()] {
-            let out = cli.run(attempt);
-            assert!(!out.status.success(), "{attempt:?}: {out:?}");
-            assert_eq!(cli.store.task("one").unwrap().unwrap(), before);
-        }
+fn assert_step_required(state: TaskState, args: &[&str]) {
+    let cli = TaskCli::waiting(state, Some("daily"));
+    let step = cli.displayed_step();
+    assert_eq!(step, "1");
+    let mut next = from_row(cli.store.task("one").unwrap().unwrap()).unwrap();
+    next.steps_done = 2;
+    next.checkpoint.step = 2;
+    if let Some(call) = &mut next.checkpoint.pending_call {
+        call.args["path"] = "other.txt".into();
+    } else {
+        next.checkpoint.pending_question = Some("Which folder?".into());
     }
+    cli.store.upsert_task(&to_row(&next).unwrap()).unwrap();
+    let before = cli.store.task("one").unwrap().unwrap();
+    let mut stale = args.to_vec();
+    stale.extend(["--step", step.as_str()]);
+    for attempt in [args, stale.as_slice()] {
+        let out = cli.run(attempt);
+        assert!(!out.status.success(), "{attempt:?}: {out:?}");
+        assert_eq!(cli.store.task("one").unwrap().unwrap(), before);
+    }
+}
+
+#[test]
+fn approving_requires_the_displayed_step() {
+    assert_step_required(TaskState::WaitingApproval, &["approve", "one"]);
+}
+
+#[test]
+fn denying_requires_the_displayed_step() {
+    assert_step_required(TaskState::WaitingApproval, &["deny", "one"]);
+}
+
+#[test]
+fn answering_requires_the_displayed_step() {
+    assert_step_required(TaskState::WaitingUser, &["answer", "one", "notes.txt"]);
+}
+
+#[test]
+fn a_cli_review_shows_the_path_and_warns_about_omitted_content() {
+    let cli = TaskCli::waiting(TaskState::WaitingApproval, None);
+    let mut task = from_row(cli.store.task("one").unwrap().unwrap()).unwrap();
+    let call = task.checkpoint.pending_call.as_mut().unwrap();
+    call.args = serde_json::json!({
+        "path": "notes.txt",
+        "content": "long filler ".repeat(22),
+        "mode": "overwrite\u{1b}",
+    });
+    cli.store.upsert_task(&to_row(&task).unwrap()).unwrap();
+    let out = cli.run(&["tasks", "--review", "one"]);
+    assert!(out.status.success(), "{out:?}");
+    let review = String::from_utf8(out.stdout).unwrap();
+    assert!(review.contains("notes.txt"), "{review}");
+    assert!(review.contains("characters not shown"), "{review}");
+    assert!(!review.contains("long filler"));
+    assert!(!review.contains('\u{1b}'));
 }
