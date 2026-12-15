@@ -1,0 +1,2 @@
+platform: any
+routine-wait-is-neutral|python3 scripts/break-one.py crates/core/src/routines.rs "        RunOutcome::Neutral => {}" "        RunOutcome::Neutral => mark_failed(store, routine, why)?,"|cargo test -q -p openclicky-core --lib a_successful_completion_clears_the_streak_and_a_waiting_turn_adds_no_strike

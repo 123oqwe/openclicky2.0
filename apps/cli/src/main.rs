@@ -1186,15 +1186,7 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The scheduler without a window.
-///
-/// Everything this needs already existed: `routines::tick` decides what is due and
-/// queues it, `TaskRunner` runs a task to its end. What was missing was a process that
-/// keeps doing it — the desktop shell did, and only while its window was open.
-///
-/// Each fired task is run to completion here rather than watched from a thread. A
-/// daemon has nothing else to do, and running it inline means the routine's outcome is
-/// recorded before the next tick asks what is due.
+/// Run queued routine tasks inline before checking which routines are due again.
 fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
     let runner = runner_for(app, app.paths.workspace_dir(), app.provider()?)?;
     let cancel = std::sync::Arc::new(CancelToken::new());
@@ -1229,50 +1221,41 @@ fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
             app.config.budget.monthly_units,
         );
         let budget_ok = meter.can_start(chrono::Utc::now()).unwrap_or(false);
-        let fired = openclicky_core::routines::tick(
+        let mut fired = Vec::new();
+        let tick_result = openclicky_core::routines::tick_into(
             &app.store,
             now,
             true,
             true,
             budget_ok,
             &|goal: &str| runner.create(goal).map(|t| t.id),
-        )?;
+            &mut fired,
+        );
         for (routine, task_id) in fired {
             println!("routine {} fired as task {task_id}", routine.name);
             match runner.run(&task_id, &cancel) {
                 Ok(done) => {
-                    // TaskState has no `Done`: a verified success is `Completed` and an
-                    // unverified one is `CompletedUnverified`. Comparing the Debug
-                    // string against "Done" marked every success as a failure, and three
-                    // of those pause a healthy routine.
-                    let failed = !matches!(
-                        done.state,
-                        openclicky_core::agent::TaskState::Completed
-                            | openclicky_core::agent::TaskState::CompletedUnverified
-                    );
                     let outcome = done
                         .error_code
                         .clone()
                         .or_else(|| done.result.clone())
                         .unwrap_or_else(|| format!("{:?}", done.state));
-                    if failed {
-                        let _ =
-                            openclicky_core::routines::mark_failed(&app.store, &routine, &outcome);
-                    } else {
-                        let _ = openclicky_core::routines::mark_succeeded(&app.store, &routine);
+                    if let Err(e) = openclicky_core::routines::record_outcome(
+                        &app.store,
+                        &routine,
+                        done.state,
+                        &outcome,
+                    ) {
+                        eprintln!("could not save the routine outcome ({})", e.code());
                     }
                     println!("  {outcome}");
                 }
                 Err(e) => {
-                    let _ = openclicky_core::routines::mark_failed(
-                        &app.store,
-                        &routine,
-                        &e.user_message(),
-                    );
-                    println!("  failed: {}", e.user_message());
+                    eprintln!("could not read the routine task outcome ({})", e.code());
                 }
             }
         }
+        tick_result?;
         if once {
             return Ok(());
         }

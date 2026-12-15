@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput};
-use openclicky_core::agent::{Checkpoint, TaskRunner};
+use openclicky_core::agent::{Checkpoint, TaskRunner, TaskState};
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
 use openclicky_core::dictation::DictationEngine;
@@ -16,6 +16,7 @@ use openclicky_core::hotkey::{Binding, Gesture, Modifier};
 use openclicky_core::memory::Memory;
 use openclicky_core::ports::*;
 use openclicky_core::providers;
+use openclicky_core::routines::record_outcome;
 use openclicky_core::store::{Store, TaskRow};
 use openclicky_core::tools::{Registry, Risk};
 use openclicky_core::usage::UsageMeter;
@@ -230,11 +231,7 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
     }
 }
 
-/// Count a routine's run by how its task ended.
-///
-/// `create` only queues and `spawn_run` discards the result, so counting the enqueue as a
-/// success left `failures` at zero and made the three-strike pause unreachable. A task
-/// waiting for approval is not a failure, so only `failed` counts.
+/// Watch for up to an hour, including while a task is paused or waiting.
 fn watch_routine_run(
     store: Arc<Store>,
     task_id: String,
@@ -246,20 +243,16 @@ fn watch_routine_run(
             let Ok(Some(row)) = store.task(&task_id) else {
                 continue;
             };
-            match row.state.as_str() {
-                "failed" => {
-                    let _ = openclicky_core::routines::mark_failed(&store, &routine, "任务失败");
-                    return;
-                }
-                "done" => {
-                    let _ = openclicky_core::routines::mark_succeeded(&store, &routine);
-                    return;
-                }
-                "cancelled" => return,
-                // `waiting` is an approval wait and `paused` is a resumable one; both
-                // keep the routine's record untouched.
-                _ => {}
+            let Ok(state) = TaskState::parse(&row.state) else {
+                continue;
+            };
+            if !state.is_terminal() {
+                continue;
             }
+            if let Err(e) = record_outcome(&store, &routine, state, "任务失败") {
+                eprintln!("could not save the routine outcome ({})", e.code());
+            }
+            return;
         }
     });
 }
@@ -1209,10 +1202,6 @@ fn main() {
                 let _ = watchdog.expire_stale_queued(now);
             });
 
-            // The scheduler `routines.rs` was written for. Nothing called `decide()`
-            // before this, so a routine stored in the table never ran: "every Monday at
-            // 9" was a row, not a behaviour. Checks once a minute, which is the finest
-            // granularity the schedule syntax offers.
             let routine_handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(60));
@@ -1227,30 +1216,22 @@ fn main() {
                     .usage_meter()
                     .can_start(chrono::Utc::now())
                     .unwrap_or(false);
-                let due = openclicky_core::routines::due_now(&state.store, now, true, true, budget_ok)
-                    .unwrap_or_default();
-                for routine in due {
-                    match state.runner.create(&routine.task_template) {
-                        Ok(task) => {
-                            // Advance the slot now so the next tick does not enqueue the
-                            // same run; the outcome is counted when the task reaches a
-                            // terminal state, because `create` only queues.
-                            let _ = openclicky_core::routines::mark_ran(&state.store, &routine, now);
-                            spawn_run(&state, task.id.clone(), TaskInput::NoScreen);
-                            watch_routine_run(state.store.clone(), task.id, routine);
-                        }
-                        Err(e) if e.code() == "E_QUEUE" => {
-                            // A full queue is a wait, not a failed run: three ticks with
-                            // three tasks running used to pause the routine.
-                        }
-                        Err(e) => {
-                            let _ = openclicky_core::routines::mark_failed(
-                                &state.store,
-                                &routine,
-                                &e.user_message(),
-                            );
-                        }
-                    }
+                let mut fired = Vec::new();
+                let tick_result = openclicky_core::routines::tick_into(
+                    &state.store,
+                    now,
+                    true,
+                    true,
+                    budget_ok,
+                    &|goal: &str| state.runner.create(goal).map(|t| t.id),
+                    &mut fired,
+                );
+                for (routine, task_id) in fired {
+                    spawn_run(&state, task_id.clone(), TaskInput::NoScreen);
+                    watch_routine_run(state.store.clone(), task_id, routine);
+                }
+                if let Err(e) = tick_result {
+                    eprintln!("could not finish scheduling routines ({})", e.code());
                 }
             });
 
