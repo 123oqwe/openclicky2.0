@@ -80,6 +80,8 @@ pub enum Error {
     Protocol(String),
     #[error("io error: {0}")]
     Io(String),
+    #[error("{0}. Could not confirm the previous key.")]
+    ProviderRecoveryUnconfirmed(#[source] Box<Error>),
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -227,7 +229,7 @@ impl Error {
             Error::State(_) => "E_STATE",
             Error::Store(_) => "E_STORE",
             Error::Protocol(_) => "E_PROTOCOL",
-            Error::Io(_) => "E_IO",
+            Error::Io(_) | Error::ProviderRecoveryUnconfirmed(_) => "E_IO",
             Error::Internal(_) => "E_INTERNAL",
         }
     }
@@ -297,6 +299,14 @@ impl Error {
             Error::Protocol(m) => format!("The model returned something unreadable: {m}"),
             Error::Io(m) if zh => format!("文件读写失败：{m}"),
             Error::Io(m) => format!("File access failed: {m}"),
+            Error::ProviderRecoveryUnconfirmed(cause) if zh => format!(
+                "{}。无法确认是否已恢复原密钥。请在设置中核对服务商和密钥，然后重试。",
+                cause.user_message_in(lang)
+            ),
+            Error::ProviderRecoveryUnconfirmed(cause) => format!(
+                "{}. Could not confirm the previous key. Check the provider and key in Settings before retrying.",
+                cause.user_message_in(lang)
+            ),
             Error::Internal(m) if zh => format!("内部错误：{m}"),
             Error::Internal(m) => format!("Internal error: {m}"),
         }
@@ -388,6 +398,7 @@ mod lang_tests {
             Error::Store("disk".into()),
             Error::Protocol("garbage".into()),
             Error::Io("denied".into()),
+            Error::ProviderRecoveryUnconfirmed(Box::new(Error::Io("denied".into()))),
             Error::Internal("bug".into()),
         ]
     }

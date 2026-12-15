@@ -167,9 +167,7 @@ pub fn save_provider(
     match config.save(path) {
         Ok(()) => Ok(()),
         Err(err) if restore_key(secrets, &key, previous.as_ref()) => Err(err),
-        Err(err) => Err(Error::Io(format!(
-            "{err}. Could not confirm the previous key. Check the provider and key in Settings before retrying."
-        ))),
+        Err(err) => Err(Error::ProviderRecoveryUnconfirmed(Box::new(err))),
     }
 }
 
