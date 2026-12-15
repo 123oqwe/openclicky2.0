@@ -330,6 +330,9 @@ CLI 的 `ask` 无需转写服务，见 `apps/cli/src/main.rs::a_typed_command_ne
 | `describe_target` | 提示里有 provider 名与 base_url | `::the_target_is_named_so_a_refusal_points_at_one_endpoint` |
 | `save_provider` | 被拒的保存不改写还能用的配置文件，也不写钥匙串 | `::a_refused_save_leaves_the_working_config_file_alone` |
 | `save_provider` | 通过的保存写模型并存入 key | `::an_accepted_save_writes_the_model_and_stores_the_key` |
+| `load_for_provider` | 服务商设置有变时拒绝旧配置，保留磁盘上其他设置的改动 | `crates/platform/src/paths.rs::clients_can_read_together_but_must_match_the_saved_provider`、`apps/desktop/src/main.rs::a_provider_edit_preserves_unrelated_config_changes_on_disk` |
+| `read_provider` | 首次保存中或终端更新后，旧窗口不发出转写请求。配置生效后只请求所选服务 | `apps/desktop/src/main.rs::a_hotkey_during_first_save_keeps_audio_off_the_default_provider`、`apps/desktop/src/main.rs::a_hotkey_after_terminal_setup_keeps_audio_off_the_default_provider` |
+| `lock_provider` | 同一配置写入期间，命令行不能改模型、存密钥、清除数据或创建请求，离线诊断仍可用 | `apps/cli/tests/first_question.rs::concurrent_provider_writes_are_refused_while_doctor_still_works` |
 | `plan_injection` | 终端永不逐字敲，只粘贴压平后的文本 | `crates/core/src/text.rs::a_terminal_never_receives_typed_text` |
 | `plan_injection` | 有意的听写才走键盘 | `crates/core/src/text.rs::an_editor_receives_keystrokes_when_the_text_was_asked_for` |
 | `plan_injection` | 兜底回答只复制，永不敲 | `crates/core/src/text.rs::a_fallback_answer_is_copied_and_never_typed` |
