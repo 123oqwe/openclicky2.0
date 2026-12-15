@@ -135,13 +135,7 @@ pub fn check_save(
     Ok(models)
 }
 
-/// Names what a request was aimed at. A refusal from one endpoint says nothing
-/// about another, and a message that omits both leaves the user guessing which
-/// setting to change.
-/// The one save sequence. Two callers had their own copy of "check, then store
-/// the key, then write the file", and only the order separates a refused save
-/// from a clobbered working configuration. Keeping it here means a test can call
-/// the whole thing and observe both the error and the untouched file.
+/// The caller holds the profile's provider lock through validation, save and recovery.
 pub fn save_provider(
     config: &mut Config,
     path: &std::path::Path,
@@ -163,7 +157,7 @@ pub fn save_provider(
     }
 
     let previous = secrets.get(KEY_NAME)?;
-    store_checked_key(secrets, &key)?;
+    store_checked_key(secrets, &key, previous.as_ref())?;
     match config.save(path) {
         Ok(()) => Ok(()),
         Err(err) if restore_key(secrets, &key, previous.as_ref()) => Err(err),
@@ -186,14 +180,27 @@ fn restore_key(
         None if secrets.degraded_reason().is_none() => secrets.delete(KEY_NAME),
         None => return false,
     };
-    restored.is_ok()
-        && matches!(secrets.get(KEY_NAME), Ok(current) if current.as_ref() == previous)
+    restored.is_ok() && confirmed_key(secrets, previous)
+}
+
+fn confirmed_key(secrets: &dyn Secrets, expected: Option<&SecretString>) -> bool {
+    matches!(secrets.get(KEY_NAME), Ok(current) if current.as_ref() == expected)
         && secrets.is_durable()
         && secrets.degraded_reason().is_none()
 }
 
-fn store_checked_key(secrets: &dyn Secrets, key: &SecretString) -> Result<()> {
-    secrets.set(KEY_NAME, key)?;
+fn store_checked_key(
+    secrets: &dyn Secrets,
+    key: &SecretString,
+    previous: Option<&SecretString>,
+) -> Result<()> {
+    if let Err(err) = secrets.set(KEY_NAME, key) {
+        return Err(if confirmed_key(secrets, previous) {
+            err
+        } else {
+            Error::ProviderRecoveryUnconfirmed(Box::new(err))
+        });
+    }
     if !secrets.is_durable() {
         // Roll it back before refusing. A store that accepted the write and
         // lost it still answers a read from memory, so leaving the key there
