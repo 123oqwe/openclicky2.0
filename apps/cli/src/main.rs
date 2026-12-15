@@ -7,7 +7,9 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context};
 use clap::{Parser, Subcommand};
 
-use openclicky_core::agent::runner::{from_row, AgentDeps, CancelToken, TaskInput, WaitingResponse};
+use openclicky_core::agent::runner::{
+    from_row, AgentDeps, CancelToken, TaskInput, WaitingResponse,
+};
 use openclicky_core::agent::{TaskRunner, TaskState};
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
