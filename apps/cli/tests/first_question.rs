@@ -1,6 +1,8 @@
 //! A fresh Linux profile has no system keychain. Stop before any network or capture.
 #![cfg(target_os = "linux")]
 
+use openclicky_core::store::Store;
+use openclicky_platform::paths::Paths;
 use std::process::Command;
 
 #[test]
@@ -31,7 +33,7 @@ fn a_first_typed_question_explains_how_to_add_the_key() {
 
 #[test]
 fn concurrent_provider_writes_are_refused_while_doctor_still_works() {
-    use openclicky_platform::{paths::Paths, singleton::Singleton};
+    use openclicky_platform::singleton::Singleton;
     use std::fs;
 
     let root = tempfile::tempdir().unwrap();
@@ -39,7 +41,8 @@ fn concurrent_provider_writes_are_refused_while_doctor_still_works() {
     paths.ensure().unwrap();
     let run = |args: &[&str]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_openclicky"));
-        cmd.env("OPENCLICKY_LANG", "en")
+        cmd.current_dir(root.path())
+            .env("OPENCLICKY_LANG", "en")
             .arg("--data-dir")
             .arg(root.path())
             .args(args);
@@ -70,6 +73,8 @@ fn concurrent_provider_writes_are_refused_while_doctor_still_works() {
         &["voice"],
         &["dictate"],
         &["doctor", "--online"],
+        &["task", "run this"],
+        &["daemon", "--once"],
     ] {
         let out = run(args).output().unwrap();
         let message = String::from_utf8_lossy(&out.stderr);
@@ -78,4 +83,87 @@ fn concurrent_provider_writes_are_refused_while_doctor_still_works() {
             "{args:?} read the profile during a save: {message}"
         );
     }
+    let store = Store::open(&paths.db_file()).unwrap();
+    assert!(store.list_tasks(None).unwrap().is_empty());
+    let dry = run(&["task", "plan only", "--dry-run"]).output().unwrap();
+    assert!(dry.status.success(), "{dry:?}");
+    let tasks = store.list_tasks(None).unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].goal, "plan only");
+    assert_eq!(tasks[0].state, "queued");
+}
+
+#[test]
+fn local_task_decisions_work_during_a_provider_save() {
+    use openclicky_core::agent::runner::{from_row, to_row};
+    use openclicky_core::agent::{Checkpoint, PendingCall, Task, TaskState};
+
+    let decide = |state, checkpoint, args: &[&str]| {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(root.path()));
+        let store = Store::open(&paths.db_file()).unwrap();
+        let _save = paths.lock_provider().unwrap();
+        let now = chrono::Utc::now();
+        let task = Task {
+            id: "one".into(),
+            name: "notes".into(),
+            goal: "save notes".into(),
+            state,
+            checkpoint,
+            created_at: now,
+            updated_at: now,
+            epoch: 1,
+            units: 0.0,
+            steps_done: 1,
+            result: None,
+            error_code: None,
+            owner: "desktop".into(),
+            retries: 0,
+        };
+        store.upsert_task(&to_row(&task).unwrap()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_openclicky"))
+            .env("OPENCLICKY_LANG", "en")
+            .arg("--data-dir")
+            .arg(root.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        from_row(store.task(&task.id).unwrap().unwrap()).unwrap()
+    };
+
+    let call = Checkpoint {
+        pending_call: Some(PendingCall {
+            name: "fs_write".into(),
+            args: serde_json::json!({"path": "notes.txt", "content": "hello"}),
+        }),
+        ..Checkpoint::default()
+    };
+    let approved = decide(
+        TaskState::WaitingApproval,
+        call.clone(),
+        &["approve", "one"],
+    );
+    assert_eq!(approved.state, TaskState::Running);
+    assert_eq!(approved.checkpoint.actions.len(), 1);
+    let denied = decide(TaskState::WaitingApproval, call, &["deny", "one"]);
+    assert_eq!(denied.state, TaskState::Paused);
+    assert!(denied.checkpoint.pending_call.is_none());
+
+    let question = Checkpoint {
+        pending_question: Some("Where?".into()),
+        ..Checkpoint::default()
+    };
+    let answered = decide(
+        TaskState::WaitingUser,
+        question,
+        &["answer", "one", "notes.txt"],
+    );
+    assert_eq!(answered.state, TaskState::Running);
+    assert!(answered.checkpoint.pending_question.is_none());
+    assert!(answered
+        .checkpoint
+        .facts
+        .iter()
+        .any(|s| s.contains("notes.txt")));
 }
