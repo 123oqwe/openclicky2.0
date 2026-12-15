@@ -898,14 +898,23 @@ impl ShortcutKind {
         }
     }
 
-    fn replace(self, state: &AppState, previous: Option<Shortcut>, spec: &str) -> Option<Shortcut> {
-        let ((next, fell_back), label, fallback) = match self {
-            Self::Talk => (talk_shortcut(spec), "提问键", TALK_FALLBACK),
-            Self::Dictation => (dictation_shortcut(spec), "听写键", DICTATION_FALLBACK),
+    fn rebind_decision(self, previous: Option<Shortcut>, spec: &str) -> (Option<Shortcut>, bool) {
+        let (next, fell_back) = match self {
+            Self::Talk => talk_shortcut(spec),
+            Self::Dictation => dictation_shortcut(spec),
         };
-        let Some(next) = next else { return previous };
+        let change = next.filter(|key| previous.as_ref() != Some(key));
+        (change, fell_back && next.is_some())
+    }
+
+    fn replace(self, state: &AppState, previous: Option<Shortcut>, spec: &str) -> Option<Shortcut> {
+        let (change, notify_fallback) = self.rebind_decision(previous, spec);
+        let (label, fallback) = match self {
+            Self::Talk => ("提问键", TALK_FALLBACK),
+            Self::Dictation => ("听写键", DICTATION_FALLBACK),
+        };
         let app = &state.app;
-        if previous != Some(next) {
+        if let Some(next) = change {
             let installed = match self {
                 Self::Talk => install_talk_shortcut(app, next, state.engine.clone()),
                 Self::Dictation => install_dictation_shortcut(app, next, state.dictation.clone()),
@@ -922,13 +931,13 @@ impl ShortcutKind {
                 }
             }
         }
-        if fell_back {
+        if notify_fallback {
             let _ = app.emit(
                 "error",
                 format!("{label} {spec} 系统不认，已改用 {fallback}。"),
             );
         }
-        Some(next)
+        change.or(previous)
     }
 }
 
@@ -2083,6 +2092,35 @@ mod shortcut_tests {
         let failure = serde_json::json!(task_view(&row, &tools));
         assert_eq!(failure["error_code"], "E_AUTH");
         assert!(failure["pending"].is_null());
+    }
+
+    #[test]
+    fn saving_an_unchanged_fallback_does_not_repeat_the_notice() {
+        let config = Config::default();
+        let custom: Shortcut = "ctrl+alt+j".parse().unwrap();
+        for (kind, spec, fallback) in [
+            (
+                ShortcutKind::Dictation,
+                &config.shortcuts.dictation,
+                DICTATION_FALLBACK,
+            ),
+            (ShortcutKind::Talk, &config.shortcuts.talk, TALK_FALLBACK),
+        ] {
+            let fallback: Shortcut = fallback.parse().unwrap();
+            assert_eq!(
+                kind.rebind_decision(Some(custom), spec),
+                (Some(fallback), true)
+            );
+            assert_eq!(
+                kind.rebind_decision(Some(fallback), "ctrl+alt+j"),
+                (Some(custom), false)
+            );
+            assert_eq!(
+                kind.rebind_decision(Some(fallback), spec),
+                (None, false),
+                "{spec} already uses the installed fallback"
+            );
+        }
     }
 
     #[test]
