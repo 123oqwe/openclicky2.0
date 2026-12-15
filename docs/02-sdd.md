@@ -742,10 +742,12 @@ pub enum AppEvent {
 
 | 提问方式 | 录屏权限检查通过 | 录屏权限检查未通过 |
 |---|---|---|
-| 松开语音热键或结束 `openclicky voice` 录音 | 用 `Hotkey` 采集，成功后才转写并发送问题。采集报错则中止。 | 引擎返回 `NoPermission(Permission::ScreenRecording)`（`E_PERM`），回到 Idle。不开门禁、不转写、不向模型发请求。桌面端提示用户在系统设置中开启屏幕录制权限。 |
+| 松开语音热键或结束 `openclicky voice` 录音 | 用 `Hotkey` 采集，成功后才转写并发送问题。采集报错则返回原错误，中止本次提问。 | 引擎返回 `NoPermission(Permission::ScreenRecording)`（`E_PERM`）。不开门禁、不转写、不向模型发请求。桌面端提示用户在系统设置中开启屏幕录制权限。 |
 | 桌面发送文字（`ask_text`）或运行 `openclicky ask` | 用 `TypedQuestion` 采集，成功后在 `ChatRequest.images` 中按屏附图。采集失败则无图提问。 | 不开门禁，仍发送文字问题。`images` 为空，即使回答含 `POINT` 也不显示屏幕标注。 |
 
 打字提问不启动麦克风，也不调用转写服务。采集成功且回答含有效标注时，桌面可显示标注，终端打印标注信息。macOS 的 `SystemProbe` 查询系统录屏权限，其他平台当前返回 `true`，实际截屏仍可能失败。
+
+语音提问因录屏权限或采集错误中止时，本轮回到 `Idle`。若用户已经按键开始下一轮录音，前一轮返回错误时保留新一轮的 `Listening`。见 TC-E2E-ASK-009 至 TC-E2E-ASK-011。
 
 语音提问成功时的调用顺序如下。
 
@@ -1112,7 +1114,7 @@ interface_language = "zh"
 
 | 单元 | 前置条件 | 输入约束 | 处理逻辑 | 后置条件 | 副作用 | 失败行为 | 并发约束 | 资源责任 |
 |---|---|---|---|---|---|---|---|---|
-| `VoiceEngine::on_hotkey_up` | 状态=Listening | 录音 ≥200ms | §09 流程 1 | 状态=Idle；返回 `AskOutcome` | 写 messages/usage；播放声音；画面 | 录屏权限检查未通过时回到 Idle，返回 `E_PERM` | 共用引擎状态。新按键可打断正在生成或朗读的回答 | 截图/音频随会话释放 |
+| `VoiceEngine::on_hotkey_up` | 状态=Listening | 录音 ≥200ms | §09 流程 1 | 本轮结束，成功时返回 `AskOutcome` | 写 messages/usage，播放声音，显示标注 | 录屏权限被拒时返回 `E_PERM`，采集失败时保留原错误 | 新按键打断旧回答。松开后旧流仍停止输出（TC-E2E-ASK-012） | 截图/音频随会话释放 |
 | `TaskRunner::step` | 任务 ∈ {Queued,Running,WaitingApproval,WaitingUser} | goal 非空；步数 < max | 取上下文→模型→策略→执行→检查点 | 状态按 §11 迁移；`task_steps` 追加一行 | 工具副作用（按风险） | 写 `Failed/Paused` + `error_code` | 单任务单执行者（见 A-12） | 工具输出截断 8k token |
 | `DictationEngine::tick` | 状态=Dictating | 缓冲 ≥ 300ms | 转写→合并→注入后缀 | 文本已注入 | 写剪贴板（可还原） | 跳过本次，不中断 | 与 `finish` 互斥 | 环形缓冲固定 60s |
 | `tools::fs::write` | 工作区存在 | 路径已 canonicalize 且在根内 | 临时文件→rename | 文件存在且 hash 可回读 | 覆盖目标 | `Denied`/`Io` | 同路径 60s 内二次写产生 `.conflict` | 备份至 `.trash/` |

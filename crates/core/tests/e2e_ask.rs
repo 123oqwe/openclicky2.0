@@ -192,6 +192,39 @@ fn short_press_is_rejected_and_not_charged() {
 }
 
 #[test]
+fn releasing_a_canceled_recording_sends_nothing() {
+    let h = harness(HarnessOpts::default());
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    engine.cancel().unwrap();
+    let released = engine.on_hotkey_up();
+
+    assert!(!h.audio.is_recording());
+    assert_eq!(h.screen.capture_count(), 0);
+    assert!(h.chat.last_request().is_none());
+    assert!(released.is_err());
+    assert_eq!(engine.state(), State::Idle);
+}
+
+#[test]
+fn a_typed_question_does_not_submit_the_held_recording_on_release() {
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("typed"), ScriptedChat::text("old")],
+        ..Default::default()
+    });
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    assert_eq!(engine.ask_typed("first").unwrap().answer_text, "typed");
+    let released = engine.on_hotkey_up();
+
+    assert!(!h.audio.is_recording());
+    assert_eq!(h.screen.capture_count(), 1);
+    assert_eq!(h.chat.requests.lock().unwrap().len(), 1);
+    assert!(released.is_err());
+    assert_eq!(engine.state(), State::Idle);
+}
+
+#[test]
 fn silent_tts_falls_back_to_text_and_clipboard() {
     let h = harness(HarnessOpts {
         tts_fail: true,
@@ -955,8 +988,6 @@ fn cancelling_silences_the_answer_that_is_still_speaking() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         waited += 1;
     }
-    // `cancel` routes through `stop_live`, which is the one place that stops a live
-    // utterance; `begin_request` (the next press) uses the same door.
     engine.cancel().unwrap();
     assert_eq!(h.speech.cancels(), 1, "cancel silences the utterance");
     let _ = asking.join();
