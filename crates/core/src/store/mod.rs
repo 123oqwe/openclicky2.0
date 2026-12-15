@@ -1312,6 +1312,34 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_charge_rolls_back_the_reply() {
+        let s = mem();
+        let usage = usage_row(Some(3));
+        let now = usage.created_at;
+        let session_id = s.insert_session("ask", now).unwrap();
+        s.insert_usage(&usage).unwrap();
+
+        let turn = Turn {
+            session_id: session_id.clone(),
+            messages: vec![MessageRow {
+                id: "reply".into(),
+                session_id: session_id.clone(),
+                role: "assistant".into(),
+                content: "answer".into(),
+                model: None,
+                created_at: now,
+                meta_json: None,
+            }],
+            usage: Some(usage.clone()),
+            task_update: None,
+        };
+        let err = s.commit_turn(&turn).unwrap_err();
+        assert!(err.to_string().contains("usage_events"), "{err}");
+        assert!(s.recent_messages(&session_id, 1).unwrap().is_empty());
+        assert_eq!(s.usage_between(now, now).unwrap(), vec![usage]);
+    }
+
+    #[test]
     fn a_step_and_its_charge_are_written_together() {
         // #38: the step is what the person paid for. Written in separate transactions,
         // a crash between them leaves one without the other, which INV-D2 is about.
