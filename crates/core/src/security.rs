@@ -53,8 +53,8 @@ fn redact_token(token: &str) -> String {
 pub fn looks_like_key(s: &str) -> bool {
     // JSON and shell punctuation can surround a key inside one whitespace token.
     // Keep the whole-field check for opaque blobs, so a long path stays readable.
-    let boundary = |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_';
-    let s = s.trim_matches(['"', '\'', ',', ';', '[', ']', '(', ')', '{', '}', '`']);
+    let wrappers = ['"', '\'', ',', ';', '[', ']', '(', ')', '{', '}', '`'];
+    let s = s.trim_matches(wrappers);
     if s.len() < 12 {
         return false;
     }
@@ -65,10 +65,15 @@ pub fn looks_like_key(s: &str) -> bool {
                 .into_iter()
                 .any(|prefix| part.starts_with(prefix))
     };
-    if prefixed(&lowered) || lowered.split(boundary).any(prefixed) {
+    // A slash, backslash or dot can introduce an ordinary directory or filename.
+    let boundary = |c| wrappers.contains(&c) || matches!(c, '=' | ':' | '|' | '&' | '<' | '>');
+    if lowered.split(boundary).any(prefixed) {
         return true;
     }
-    if s.len() >= 32 && !s.contains(boundary) {
+    let alnum = s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if alnum && s.len() >= 32 {
         let hex = s.chars().all(|c| c.is_ascii_hexdigit());
         if hex || s.len() >= 40 {
             return true;
@@ -341,9 +346,17 @@ mod approval_tests {
         let plain = "[notes.txt] (draft)";
         assert_eq!(render_review_text(plain), plain);
 
-        let path = "../customer-support-incident-report-2026-12-15";
-        let args = serde_json::json!({ "path": path });
-        assert_eq!(approval_fields(&args, 200).0, format!("path: {path}"));
+        for path in [
+            "../customer-support-incident-report-2026-12-15",
+            "/opt/sk-learn-models/data.bin",
+            r"C:\cache\sk-learn-models\file",
+            "project.sk-learn-models.json",
+        ] {
+            let args = serde_json::json!({ "path": path });
+            let display = path.replace('\\', r"\\");
+            assert_eq!(approval_fields(&args, 200).0, format!("path: {display}"));
+            assert_eq!(redact(path), path);
+        }
     }
 
     #[test]
