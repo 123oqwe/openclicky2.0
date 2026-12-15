@@ -31,10 +31,14 @@ use openclicky_platform::paths::Paths;
 use openclicky_platform::permissions as platform_permissions;
 use openclicky_platform::singleton::Singleton;
 use openclicky_platform::speech::SystemSpeech;
+mod app_state;
 mod memory;
+mod permissions;
 mod routines;
+mod settings;
 mod tasks;
 mod view;
+mod voice_cmds;
 
 use tauri::{Emitter, Manager, State as TauriState};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -260,17 +264,6 @@ fn watch_routine_run(
     });
 }
 
-/// The labels the window shows, in the language this process is running in.
-///
-/// The window used to carry its own Chinese text, so `OPENCLICKY_LANG` changed the error
-/// messages and nothing else. One command, one table, and the view asks for it at boot.
-#[tauri::command]
-fn ui_strings() -> std::collections::BTreeMap<&'static str, &'static str> {
-    openclicky_core::ui::table(openclicky_core::error::Lang::from_env())
-        .into_iter()
-        .collect()
-}
-
 pub(crate) fn spawn_run(state: &AppState, id: String, input: TaskInput) {
     let token = Arc::new(CancelToken::new());
     state
@@ -491,7 +484,7 @@ fn build_state(
 /// The payload `app_state` and `reload_config` both answer with. Pure, so the
 /// banner's contract is testable without a window: every problem, in the order
 /// `validate` found them, and an empty list when the config is usable.
-fn app_state_view(
+pub(crate) fn app_state_view(
     state_name: &str,
     config: &Config,
     issues: &[String],
@@ -513,7 +506,7 @@ fn app_state_view(
     })
 }
 
-fn has_key(state: &AppState) -> bool {
+pub(crate) fn has_key(state: &AppState) -> bool {
     matches!(state.secrets.get(providers::KEY_NAME), Ok(Some(_)))
 }
 
@@ -608,122 +601,11 @@ fn overlay_origin_unavailable(state: TauriState<'_, AppState>, reason: String) -
     note_overlay_origin_problem(&mut issues, &reason)
 }
 
-#[tauri::command]
-fn app_state(state: TauriState<'_, AppState>) -> serde_json::Value {
-    let config = state.config.read().unwrap();
-    let issues = state.issues.read().unwrap();
-    app_state_view(
-        state.engine.state().as_str(),
-        &config,
-        &issues,
-        has_key(&state),
-        &state.paths,
-    )
-}
-
-#[tauri::command]
-fn reload_config(state: TauriState<'_, AppState>) {
-    let mut next = state.config.read().unwrap().clone();
-    // `reload_from_disk` is the parse failure's door; a file that parsed goes through
-    // `refresh_issues` so the notices the app raised itself are not erased by a reload.
-    let parse_issues = reload_from_disk(&state.paths.config_file(), &mut next);
-    *state.config.write().unwrap() = next;
-    if parse_issues.is_empty() {
-        let config = state.config.read().unwrap();
-        let mut issues = state.issues.write().unwrap();
-        let mut previous = state.config_issues.lock().unwrap();
-        refresh_issues(
-            &mut issues,
-            &mut previous,
-            &state.paths.config_file(),
-            &config,
-        );
-    } else {
-        let mut issues = state.issues.write().unwrap();
-        let mut previous = state.config_issues.lock().unwrap();
-        issues.retain(|line| !previous.contains(line));
-        issues.extend(parse_issues.iter().cloned());
-        *previous = parse_issues;
-    }
-    // The file is the source of truth for shortcuts whichever way it changed: an edit
-    // picked up by a reload has to reach the keyboard just like a save does.
-    reregister_dictation(&state, "");
-    reregister_talk(&state);
-}
-
-#[tauri::command]
-fn list_models(
-    state: TauriState<'_, AppState>,
-    key: Option<String>,
-    base_url: Option<String>,
-) -> Result<Vec<String>, String> {
-    let (cfg, candidate) = provider_draft(
-        state.config.read().unwrap().clone(),
-        base_url.as_deref(),
-        key.as_deref(),
-    )?;
-    let target = providers::describe_target(&cfg);
-    // Trying a key is not the same as keeping it. Storing it here meant a key the
-    // keychain accepts on write but cannot read back left `has_key` true, the
-    // onboarding card gone, and the save path that checks durability never
-    // reached. `build_with_key` exercises the key without writing anything.
-    let provider = match candidate {
-        Some(k) => providers::build_with_key(&cfg, state.http.clone(), &k),
-        None => providers::build(&cfg, state.http.clone(), state.secrets.clone()),
-    };
-    provider
-        .and_then(|p| p.list_models())
-        .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))
-}
-
-#[tauri::command]
-fn save_provider(
-    state: TauriState<'_, AppState>,
-    key: Option<String>,
-    model: String,
-    base_url: Option<String>,
-) -> Result<(), String> {
-    let (mut cfg, candidate) = provider_draft(
-        state.config.read().unwrap().clone(),
-        base_url.as_deref(),
-        key.as_deref(),
-    )?;
-    // After the address has been applied: a refusal has to name the endpoint that
-    // refused, not the one that was in the file before.
-    let target = providers::describe_target(&cfg);
-    providers::save_provider(
-        &mut cfg,
-        &state.paths.config_file(),
-        state.http.clone(),
-        state.secrets.as_ref(),
-        candidate.as_ref(),
-        &model,
-    )
-    .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))?;
-    *state.config.write().unwrap() = cfg;
-    // The banner was computed from the config this save just replaced. `config.read()`
-    // first, the order `app_state` takes them in.
-    {
-        let config = state.config.read().unwrap();
-        let mut issues = state.issues.write().unwrap();
-        let mut previous = state.config_issues.lock().unwrap();
-        refresh_issues(
-            &mut issues,
-            &mut previous,
-            &state.paths.config_file(),
-            &config,
-        );
-    }
-    reregister_dictation(&state, &model);
-    reregister_talk(&state);
-    Ok(())
-}
-
 /// The config file is the source of truth for shortcuts, so a save has to take
 /// effect without a restart. Re-registering is best effort: a binding the
 /// system refuses leaves the previous one unbound rather than failing the save,
 /// which has already happened by the time this runs.
-fn reregister_dictation(state: &AppState, _saved_model: &str) {
+pub(crate) fn reregister_dictation(state: &AppState, _saved_model: &str) {
     let requested = state.config.read().unwrap().shortcuts.dictation.clone();
     let previous = *state.dictation_shortcut.lock().unwrap();
     let Some(shortcut) = previous else { return };
@@ -754,86 +636,7 @@ fn reregister_dictation(state: &AppState, _saved_model: &str) {
     }
 }
 
-#[tauri::command]
-fn ask_text(state: TauriState<'_, AppState>, text: String) -> Result<String, String> {
-    state
-        .engine
-        .ask_typed(&text)
-        .map(|o| o.answer_text)
-        .map_err(|e| format!("{} ({})", e.user_message(), e.code()))
-}
-
-#[tauri::command]
-fn usage(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
-    // One reading of the clock: two would straddle local midnight and put yesterday budget
-    // beside today tokens.
-    let now = chrono::Utc::now();
-    let s = state
-        .engine
-        .usage_meter()
-        .state(now)
-        .map_err(|e| e.user_message())?;
-    let remaining = (s.daily_limit - s.daily_used).max(0.0);
-    let (from, to) = openclicky_core::usage::day_bounds(now);
-    let (input_tokens, output_tokens) = state
-        .store
-        .usage_between(from, to)
-        .map(|rows| openclicky_core::usage::token_totals(&rows))
-        // The count is a courtesy: a ledger that cannot be read must not break the panel.
-        .unwrap_or((0, 0));
-    Ok(serde_json::json!({
-        "daily_used": s.daily_used, "daily_limit": s.daily_limit,
-        "percent": s.percent, "blocked": s.blocked,
-        "about_questions": remaining.floor(),
-        "input_tokens": input_tokens, "output_tokens": output_tokens
-    }))
-}
-
-#[tauri::command]
-fn suggestions(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
-    let rows = state.store.list_tasks(None).map_err(|e| e.user_message())?;
-    let refs: Vec<&openclicky_core::store::TaskRow> = rows.iter().collect();
-    Ok(suggestion_view(
-        &openclicky_core::suggest::SuggestBudget::default(),
-        chrono::Utc::now(),
-        &refs,
-    ))
-}
-
-#[tauri::command]
-fn cancel_voice(state: TauriState<'_, AppState>) -> Result<(), String> {
-    state.engine.cancel().map_err(|e| e.user_message())
-}
-
-/// Recording blocks, so the whole call runs off the window thread. The engine is the
-/// same one the hotkey drives, so a second start while one is live is refused there
-/// rather than opening the microphone twice.
-#[tauri::command]
-async fn dictate(
-    state: TauriState<'_, AppState>,
-    seconds: u64,
-) -> Result<serde_json::Value, String> {
-    let seconds = dictate_seconds(seconds)?;
-    if state.wiping.load(Ordering::SeqCst) {
-        return Err("正在删除本机数据，等它结束再听写".into());
-    }
-    let dictation = state.dictation.clone();
-    let text = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
-        dictation.start().map_err(|e| e.user_message())?;
-        std::thread::sleep(std::time::Duration::from_secs(seconds));
-        // `Caller`, not `finish()`: the transcript belongs in the goal box, and the
-        // hotkey path would also type it into whatever has focus.
-        let out = dictation
-            .finish_with(openclicky_core::dictation::FinishTarget::Caller)
-            .map_err(|e| e.user_message())?;
-        dictate_text(&out.final_text)
-    })
-    .await
-    .map_err(|e| format!("the dictation did not finish: {e}"))??;
-    Ok(serde_json::json!({ "text": text }))
-}
-
-fn permission_snapshot() -> serde_json::Value {
+pub(crate) fn permission_snapshot() -> serde_json::Value {
     let probe = platform_permissions::probe();
     serde_json::json!({
         "screen_recording": probe.screen_recording,
@@ -897,28 +700,6 @@ async fn health(state: TauriState<'_, AppState>) -> Result<serde_json::Value, St
         listing,
     });
     Ok(health_view(&report))
-}
-
-#[tauri::command]
-fn permissions() -> serde_json::Value {
-    permission_snapshot()
-}
-
-/// Asking can block for a few hundred milliseconds while an input stream opens,
-/// and a synchronous command runs on the window thread, so this one is async.
-/// What it returns is an outcome, not a state: a system prompt is answered
-/// later, and a probe taken while it is still on screen reports the old answer.
-#[tauri::command]
-async fn request_permission(kind: String) -> Result<serde_json::Value, String> {
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        platform_permissions::request(&kind, &CpalAudio::new())
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "outcome": outcome.as_str(),
-        "permissions": permission_snapshot(),
-    }))
 }
 
 #[tauri::command]
@@ -1262,7 +1043,7 @@ fn apply_pending_talk(state: &AppState) {
     }
 }
 
-fn reregister_talk(state: &AppState) {
+pub(crate) fn reregister_talk(state: &AppState) {
     let requested = state.config.read().unwrap().shortcuts.talk.clone();
     if already_bound(*state.talk_shortcut.lock().unwrap(), &requested) {
         // A→B→A during one turn: the newest save wins, so the queued B is dropped.
@@ -1416,35 +1197,35 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
-            app_state,
-            reload_config,
-            list_models,
-            save_provider,
-            ask_text,
-            usage,
+            app_state::app_state,
+            settings::reload_config,
+            settings::list_models,
+            settings::save_provider,
+            voice_cmds::ask_text,
+            app_state::usage,
             tasks::tasks,
             tasks::task_detail,
-            suggestions,
+            app_state::suggestions,
             routines::routines,
             routines::add_routine,
             routines::set_routine_enabled,
             routines::delete_routine,
             tasks::answer_question,
-            permissions,
+            permissions::permissions,
             health,
             memory::memory_report,
             memory::remember,
             memory::forget,
-            request_permission,
+            permissions::request_permission,
             allow_file_store,
             wipe_all_data,
             tasks::create_task,
             tasks::approve_task,
-            ui_strings,
+            app_state::ui_strings,
             tasks::deny_task,
             tasks::cancel_task,
-            cancel_voice,
-            dictate,
+            voice_cmds::cancel_voice,
+            voice_cmds::dictate,
             selftest,
             overlay_origin_unavailable,
             overlay_target_elsewhere
