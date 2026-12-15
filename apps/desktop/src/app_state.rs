@@ -37,17 +37,17 @@ pub(crate) fn usage(state: TauriState<'_, AppState>) -> Result<serde_json::Value
         .map_err(|e| e.user_message())?;
     let remaining = (s.daily_limit - s.daily_used).max(0.0);
     let (from, to) = openclicky_core::usage::day_bounds(now);
-    let (input_tokens, output_tokens) = state
+    let tokens = state
         .store
         .usage_between(from, to)
-        .map(|rows| openclicky_core::usage::token_totals(&rows))
-        // The count is a courtesy: a ledger that cannot be read must not break the panel.
-        .unwrap_or((0, 0));
+        .ok()
+        .and_then(|rows| openclicky_core::usage::token_report(&rows));
+    // The count is a courtesy: a ledger that cannot be read must not break the panel.
     Ok(serde_json::json!({
         "daily_used": s.daily_used, "daily_limit": s.daily_limit,
         "percent": s.percent, "blocked": s.blocked,
         "about_questions": remaining.floor(),
-        "input_tokens": input_tokens, "output_tokens": output_tokens
+        "input_tokens": tokens.map(|t| t.0), "output_tokens": tokens.map(|t| t.1)
     }))
 }
 
