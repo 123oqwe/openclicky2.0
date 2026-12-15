@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 131 条：已实现 118、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 132 条：已实现 119、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -68,6 +68,7 @@
 | TC-E2E-ASK-009 | 语音因缺录屏权限中止后，打字仍可提问 | TC-E2E-ASK-009 | **已实现** | `crates/core/tests/e2e_ask.rs::first_typed_question_works_after_a_spoken_question_is_denied_screen_access` | 同一引擎收到模拟拒绝后回到空闲。打字未再次打开麦克风，未开启采集门禁，只发一次无图文字请求，不显示标注 |
 | TC-E2E-ASK-010 | 权限检查通过但无可用显示器时可改用纯文字提问 | TC-E2E-ASK-010 | **已实现** | `crates/core/tests/e2e_ask.rs::a_failed_capture_ends_the_spoken_turn_and_allows_a_text_only_question` | 首次采集报错后语音回到空闲且未请求模型。下一次打字提问采集也失败，仍发出无图请求，不显示标注 |
 | TC-E2E-ASK-011 | 上一轮采集失败不能结束下一轮录音 | TC-E2E-ASK-011 | **已实现** | `crates/core/tests/e2e_ask.rs::a_late_capture_failure_does_not_end_the_next_recording` | 阻塞模拟采集，等下一次按键开始录音再让前次采集失败。保留原错误，确认麦克风和引擎都仍在录音状态 |
+| TC-E2E-ASK-012 | 松开新按键不能让旧回答继续输出 | TC-E2E-ASK-012 | **已实现** | `crates/core/tests/e2e_ask.rs::releasing_a_new_press_does_not_revive_an_interrupted_stream` | 语音和文字各试一次。第一段输出后按下并松开热键，等新回答完成再让旧流继续。只有新回答可以播放或显示为完整答案 |
 | TC-E2E-ASK-006 | 199ms 短按拒绝（不采集不计费） | TC-E2E-ASK-006 | **已实现** | `crates/core/tests/e2e_ask.rs::short_press_is_rejected_and_not_charged` | — |
 | TC-E2E-ASK-008 | 语音句柄在播报中途可被别的线程叫停 | TC-E2E-ASK-008 | **已实现** | `crates/core/tests/e2e_ask.rs::a_speech_handle_can_be_cancelled_before_it_finishes` | Box 换成 Arc 之后，按键才够得着 |
 | TC-E2E-ASK-007 | 被打断的一轮也要落一行并说明是取消（三秒内免费，超过计费） | TC-E2E-ASK-007 | **已实现** | `crates/core/src/usage.rs::a_cancelled_turn_writes_a_row_that_says_so` | 停止流已有用例；这条管账本 |

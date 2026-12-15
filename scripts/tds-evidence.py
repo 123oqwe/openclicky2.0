@@ -85,6 +85,8 @@ ROWS = [
   "crates/core/tests/e2e_ask.rs::a_failed_capture_ends_the_spoken_turn_and_allows_a_text_only_question", "首次采集报错后语音回到空闲且未请求模型。下一次打字提问采集也失败，仍发出无图请求，不显示标注"),
  ("TC-E2E-ASK-011", "上一轮采集失败不能结束下一轮录音", "TC-E2E-ASK-011", "已实现",
   "crates/core/tests/e2e_ask.rs::a_late_capture_failure_does_not_end_the_next_recording", "阻塞模拟采集，等下一次按键开始录音再让前次采集失败。保留原错误，确认麦克风和引擎都仍在录音状态"),
+ ("TC-E2E-ASK-012", "松开新按键不能让旧回答继续输出", "TC-E2E-ASK-012", "已实现",
+  "crates/core/tests/e2e_ask.rs::releasing_a_new_press_does_not_revive_an_interrupted_stream", "语音和文字各试一次。第一段输出后按下并松开热键，等新回答完成再让旧流继续。只有新回答可以播放或显示为完整答案"),
  ("TC-E2E-ASK-006", "199ms 短按拒绝（不采集不计费）", "TC-E2E-ASK-006", "已实现",
   "crates/core/tests/e2e_ask.rs::short_press_is_rejected_and_not_charged", ""),
  ("TC-E2E-ASK-008", "语音句柄在播报中途可被别的线程叫停", "TC-E2E-ASK-008", "已实现",
