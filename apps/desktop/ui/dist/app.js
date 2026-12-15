@@ -100,7 +100,6 @@ const T = window.__TAURI__;
     // Rebuilding the list on every 2s poll cleared the host, so the section
     // scroll jumped back to the top and any open 详情 collapsed. Cards are now
     // created once per id and patched in place; the host is never emptied.
-    const lastMsg = new Map();   // id -> 最近一条 TaskUpdated.message
     const cards = new Map();
     const LIVE = ['running', 'queued', 'waiting_user', 'waiting_approval'];
     const PILL = {
@@ -192,9 +191,7 @@ const T = window.__TAURI__;
       p.pill.textContent = task.state;
       p.pill.className = 'pill' + (PILL[task.state] ? ' ' + PILL[task.state] : '');
 
-      // 最近一条 TaskUpdated.message wins; `result` is the fallback so a task
-      // created before this window opened still has something to show.
-      const msg = lastMsg.get(task.id) || task.result || '';
+      const msg = task.result || '';
       p.msg.textContent = msg;
       p.msg.hidden = !msg;
 
@@ -246,7 +243,6 @@ const T = window.__TAURI__;
         card.node.remove();
         if (card.approval) card.approval.remove();
         cards.delete(id);
-        lastMsg.delete(id);
       }
       // Reorder only the nodes that are actually out of place, so untouched
       // cards keep their scroll anchor.
@@ -770,11 +766,6 @@ const T = window.__TAURI__;
           notice({ code: 'plan', message: t('plan_created', { plan: (d && d.plan_id) || '' }) });
           break;
         case 'TaskUpdated':
-          if (d && d.id) {
-            if (d.message) lastMsg.set(String(d.id), String(d.message));
-          }
-          refresh();
-          break;
         case 'Usage':
           refresh();
           break;
