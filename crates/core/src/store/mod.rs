@@ -938,7 +938,7 @@ fn exec_approval_decision(
 // Count under the same write transaction as the insert. A state we cannot
 // read still holds its place until recovery parks it (INV-8).
 fn exec_enqueue(conn: &Connection, row: &TaskRow) -> Result<bool> {
-    let active: usize = conn
+    let active: i64 = conn
         .query_row(
             "SELECT count(*) FROM tasks
                WHERE state NOT IN ('paused','completed','completed_unverified','failed','canceled')",
@@ -946,7 +946,7 @@ fn exec_enqueue(conn: &Connection, row: &TaskRow) -> Result<bool> {
             |r| r.get(0),
         )
         .map_err(map_err)?;
-    if active >= crate::agent::runner::MAX_ACTIVE_TASKS {
+    if active >= crate::agent::runner::MAX_ACTIVE_TASKS as i64 {
         return Ok(false);
     }
     exec_upsert_task(conn, row)?;

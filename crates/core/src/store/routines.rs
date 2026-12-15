@@ -4,9 +4,9 @@ use super::*;
 use crate::agent::TaskState;
 use crate::routines::{outcome_of, RunOutcome};
 
-// Paused tasks still belong to their routine and can resume on another runner.
+// A pause is neutral. Keep its link until a later slot actually starts.
 const UNFINISHED_TASKS: &str = "
-    SELECT id, epoch, CASE WHEN json_valid(checkpoint_json)
+    SELECT id, epoch, state, CASE WHEN json_valid(checkpoint_json)
                       THEN json_extract(checkpoint_json, '$.routine_id') END AS routine_id
       FROM tasks WHERE state IN ('queued','running','paused','waiting_user','waiting_approval')";
 
@@ -159,7 +159,8 @@ impl Store {
                 &format!(
                     "UPDATE routines SET last_result = 'skipped', run_count = ?2
                       WHERE id = ?1 AND EXISTS (
-                          SELECT 1 FROM ({UNFINISHED_TASKS}) WHERE routine_id = ?1
+                          SELECT 1 FROM ({UNFINISHED_TASKS})
+                           WHERE routine_id = ?1 AND state <> 'paused'
                       )"
                 ),
                 params![routine.id, routine.run_count],
@@ -170,7 +171,20 @@ impl Store {
             return Ok(None);
         }
         let queued = match task {
-            Ok(row) => exec_enqueue(&tx, &row)?.then_some(row.id),
+            Ok(row) if exec_enqueue(&tx, &row)? => {
+                // A later manual restart of the paused task must not settle this new run.
+                tx.execute(
+                    &format!(
+                        "UPDATE tasks SET checkpoint_json=json_remove(checkpoint_json, '$.routine_id')
+                          WHERE id IN (SELECT id FROM ({UNFINISHED_TASKS})
+                                        WHERE routine_id=?1 AND state='paused')"
+                    ),
+                    [&routine.id],
+                )
+                .map_err(map_err)?;
+                Some(row.id)
+            }
+            Ok(_) => None,
             Err(e) => {
                 tx.execute(
                     "UPDATE routines SET next_run_at = ?2, run_count = ?3 WHERE id = ?1",

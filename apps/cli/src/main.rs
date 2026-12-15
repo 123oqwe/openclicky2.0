@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context};
 use clap::{Parser, Subcommand};
 
-use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput};
+use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput, WaitingResponse};
 use openclicky_core::agent::TaskRunner;
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
@@ -126,7 +126,7 @@ enum Command {
         #[arg(long, default_value_t = false)]
         dry_run: bool,
     },
-    /// Say yes to the call a task is waiting on, from the terminal.
+    /// Approve a pending call. For routines, the next desktop or daemon tick continues it.
     Approve {
         id: String,
     },
@@ -134,7 +134,7 @@ enum Command {
     Deny {
         id: String,
     },
-    /// Answer the question a task asked, so it can go on.
+    /// Record an answer. For routines, the next desktop or daemon tick continues the task.
     Answer {
         id: String,
         text: String,
@@ -413,7 +413,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Answer { id, text } => {
             let runner = runner_for(&app, app.paths.workspace_dir(), Arc::new(NoChat))?;
-            runner.answer_question(&id, &text)?;
+            runner.reply_for_dispatch(&id, WaitingResponse::Answer(&text))?;
             println!("answered: {id}");
             Ok(())
         }
@@ -1148,10 +1148,10 @@ fn runner_for(
 fn verdict(app: &App, id: &str, approve: bool) -> anyhow::Result<()> {
     let runner = runner_for(app, app.paths.workspace_dir(), Arc::new(NoChat))?;
     if approve {
-        runner.approve(id)?;
+        runner.reply_for_dispatch(id, WaitingResponse::Approve)?;
         println!("approved: {id}");
     } else {
-        runner.deny(id)?;
+        runner.reply_for_dispatch(id, WaitingResponse::Deny)?;
         println!("denied: {id}");
     }
     Ok(())
@@ -1191,12 +1191,8 @@ fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
     let runner = runner_for(app, app.paths.workspace_dir(), app.provider()?)?;
     let cancel = std::sync::Arc::new(CancelToken::new());
     let interval = std::time::Duration::from_secs(interval_secs.max(1));
-    // Parks rows whose checkpoint will not parse -- queued ones included, and that is
-    // the case worth having: such a row holds a slot nobody can use. Running rows with
-    // a heartbeat over twenty minutes old are paused too. A *readable* queued row is
-    // left alone; adopting those is the claim mechanism in #269. The desktop shell has
-    // called this since #204; the daemon did not, so an unreadable row could wedge the
-    // queue for as long as no window was open.
+    // Recover interrupted work before scheduling. A CLI reply can wait for
+    // the next tick even if the daemon was stopped for over twenty minutes.
     match runner.recover_interrupted(chrono::Utc::now()) {
         Ok(0) => {}
         Ok(n) => println!("recovered {n} interrupted task(s)"),
@@ -1223,8 +1219,8 @@ fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
         let budget_ok = meter.can_start(chrono::Utc::now()).unwrap_or(false);
         let mut fired = Vec::new();
         let tick_result = runner.schedule_due_into(now, budget_ok, &mut fired);
-        for (routine, task_id) in fired {
-            println!("routine {} fired as task {task_id}", routine.name);
+        for (name, task_id) in fired {
+            println!("routine {name} fired as task {task_id}");
             match runner.run(&task_id, &cancel) {
                 Ok(done) => {
                     let outcome = done

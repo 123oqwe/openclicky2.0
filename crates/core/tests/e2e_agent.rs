@@ -1252,6 +1252,7 @@ fn a_waiting_routine_skips_the_next_slot_and_finishes_on_another_runner() {
     assert_eq!(skipped.next_run_at, Some(next.clock.now_utc() + interval));
 
     next.runner.answer_question(&id, "one.txt").unwrap();
+    assert!(tick_routines(&next).is_empty(), "desktop owns this response");
     let done = next.runner.run(&id, &Default::default()).unwrap();
     assert_eq!(done.state, TaskState::CompletedUnverified);
     assert_eq!(next.store.routines().unwrap()[0].failures, 0);
@@ -1330,6 +1331,9 @@ fn a_scheduler_claims_a_local_reply_once_and_finishes_the_same_task() {
         tempfile::tempdir().unwrap(),
         vec![ScriptedChat::text("answered")],
     );
+    next.clock.advance(chrono::Duration::minutes(21));
+    let later = next.clock.now_utc();
+    assert_eq!(next.runner.recover_interrupted(later).unwrap(), 0);
     assert!(tick_routines_with_budget(&next, false).is_empty());
     let fired = tick_routines(&next);
     assert_eq!(fired.len(), 1);

@@ -93,6 +93,16 @@ const QUEUE_TIMEOUT: Duration = Duration::minutes(10);
 /// How many resumes a failed task may have before the user needs a different attempt.
 const MAX_RETRIES: i64 = 3;
 
+// The CLI records an answer without starting a model. A scheduler can claim
+// this owner, which no live runner uses as its instance ID.
+const ROUTINE_REPLY: &str = "routine-reply";
+
+fn awaiting_dispatch(row: &TaskRow) -> bool {
+    row.owner == ROUTINE_REPLY
+        && serde_json::from_str::<Checkpoint>(&row.checkpoint_json)
+            .is_ok_and(|c| c.routine_id.is_some_and(|id| !id.is_empty()))
+}
+
 pub struct TaskRunner {
     deps: Arc<AgentDeps>,
     /// This process's identity, written as the task's owner. A constant said nothing about
@@ -149,15 +159,31 @@ impl TaskRunner {
         Ok(task)
     }
 
-    /// Append only tasks whose queue row and schedule advance committed together.
-    /// Start those tasks even if a later routine returns an error.
+    /// Claim CLI replies before queuing new runs. Start the tasks already
+    /// appended even if a later routine returns an error.
     pub fn schedule_due_into(
         &self,
         now: DateTime<chrono::Local>,
         budget_ok: bool,
-        fired: &mut Vec<(crate::store::RoutineRow, String)>,
+        fired: &mut Vec<(String, String)>,
     ) -> Result<()> {
         let store = &self.deps.store;
+        if budget_ok {
+            for row in store.list_tasks(Some("running"))? {
+                if awaiting_dispatch(&row)
+                    && store.claim_task(
+                        &row,
+                        &row.state,
+                        &self.instance,
+                        row.epoch + 1,
+                        None,
+                        self.deps.clock.now(),
+                    )?
+                {
+                    fired.push((row.name, row.id));
+                }
+            }
+        }
         let enqueue = |routine: &crate::store::RoutineRow| {
             let next = crate::routines::next_slot(routine, now);
             let row = self
@@ -169,7 +195,8 @@ impl TaskRunner {
             }
             Ok(queued)
         };
-        crate::routines::tick_into(store, now, true, true, budget_ok, &enqueue, fired)
+        let collect = |row: crate::store::RoutineRow, id| fired.push((row.name, id));
+        crate::routines::tick_into(store, now, true, true, budget_ok, &enqueue, collect)
     }
 
     fn prepare_task(&self, goal: &str, routine_id: Option<String>) -> Result<Task> {
@@ -1155,19 +1182,35 @@ impl TaskRunner {
         if task.steps_done != step {
             return Err(Error::State("任务状态已更改，请刷新后重试".into()));
         }
-        self.apply_response(task, response)
+        self.apply_response(task, response, &self.instance)
+    }
+
+    /// Record a CLI decision without a provider. Only a scheduled task can
+    /// hand its continuation to the next desktop or daemon tick.
+    pub fn reply_for_dispatch(&self, task_id: &str, response: WaitingResponse<'_>) -> Result<()> {
+        let task = self.get(task_id)?;
+        let link = task.checkpoint.routine_id.as_deref();
+        let owner = if link.is_some_and(|id| !id.is_empty()) {
+            ROUTINE_REPLY
+        } else {
+            self.instance.as_str()
+        };
+        self.apply_response(task, response, owner)
     }
 
     pub fn approve(&self, task_id: &str) -> Result<()> {
-        self.apply_response(self.get(task_id)?, WaitingResponse::Approve)
+        let task = self.get(task_id)?;
+        self.apply_response(task, WaitingResponse::Approve, &self.instance)
     }
 
     pub fn deny(&self, task_id: &str) -> Result<()> {
-        self.apply_response(self.get(task_id)?, WaitingResponse::Deny)
+        let task = self.get(task_id)?;
+        self.apply_response(task, WaitingResponse::Deny, &self.instance)
     }
 
     pub fn answer_question(&self, task_id: &str, answer: &str) -> Result<()> {
-        self.apply_response(self.get(task_id)?, WaitingResponse::Answer(answer))
+        let task = self.get(task_id)?;
+        self.apply_response(task, WaitingResponse::Answer(answer), &self.instance)
     }
 
     /// The grant is keyed by tool and argument digest and removed once the call runs.
@@ -1186,7 +1229,12 @@ impl TaskRunner {
         Ok(())
     }
 
-    fn apply_response(&self, mut task: Task, response: WaitingResponse<'_>) -> Result<()> {
+    fn apply_response(
+        &self,
+        mut task: Task,
+        response: WaitingResponse<'_>,
+        owner: &str,
+    ) -> Result<()> {
         let denied = matches!(response, WaitingResponse::Deny);
         match (task.state, response) {
             (TaskState::WaitingApproval, WaitingResponse::Approve) => {
@@ -1214,18 +1262,14 @@ impl TaskRunner {
         let (next, owner, epoch, code) = if denied {
             (
                 TaskState::Paused,
-                &task.owner,
+                task.owner.as_str(),
                 task.epoch,
                 Some(crate::error::TaskCode::Denied.as_str()),
             )
         } else {
             let next = transition(task.state, TaskState::Running)?;
-            (
-                next,
-                &self.instance,
-                task.epoch + i64::from(task.owner != self.instance),
-                None,
-            )
+            let epoch = task.epoch + i64::from(task.owner != owner);
+            (next, owner, epoch, None)
         };
         if !self.deps.store.claim_task(
             &to_row(&task)?,
@@ -1381,6 +1425,9 @@ impl TaskRunner {
         // readable.
         recovered += park_queued_older_than(self, now, None)?.len();
         for row in self.deps.store.list_tasks(Some("running"))? {
+            if awaiting_dispatch(&row) {
+                continue;
+            }
             let stale = match row.heartbeat_at {
                 Some(h) => now.signed_duration_since(h) > Duration::minutes(20),
                 None => now.signed_duration_since(row.updated_at) > Duration::minutes(20),

@@ -217,7 +217,8 @@ pub fn tick(
             }
         }
     };
-    tick_into(store, now, online, awake, budget_ok, &dispatch, &mut fired)?;
+    let collect = |row, id| fired.push((row, id));
+    tick_into(store, now, online, awake, budget_ok, &dispatch, collect)?;
     Ok(fired)
 }
 
@@ -229,11 +230,11 @@ pub(crate) fn tick_into(
     awake: bool,
     budget_ok: bool,
     dispatch: &dyn Fn(&crate::store::RoutineRow) -> Result<Option<String>>,
-    fired: &mut Vec<(crate::store::RoutineRow, String)>,
+    mut fired: impl FnMut(crate::store::RoutineRow, String),
 ) -> Result<()> {
     for routine in due_now(store, now, online, awake, budget_ok)? {
         if let Some(task_id) = dispatch(&routine)? {
-            fired.push((routine, task_id));
+            fired(routine, task_id);
         }
     }
     Ok(())
@@ -801,7 +802,8 @@ mod tests {
         };
 
         let mut fired = Vec::new();
-        let result = tick_into(&store, now, true, true, true, &enqueue, &mut fired);
+        let collect = |row, id| fired.push((row, id));
+        let result = tick_into(&store, now, true, true, true, &enqueue, collect);
 
         assert!(matches!(result, Err(Error::Store(_))));
         assert_eq!(fired, vec![(first, "task-1".to_string())]);
