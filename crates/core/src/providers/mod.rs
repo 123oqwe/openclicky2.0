@@ -158,34 +158,67 @@ pub fn save_provider(
     };
     check_save(config, http, Some(&key), model)?;
 
-    if candidate.is_some() {
-        secrets.set(KEY_NAME, &key)?;
-        if !secrets.is_durable() {
-            // Roll it back before refusing. A store that accepted the write and
-            // lost it still answers a read from memory, so leaving the key there
-            // makes `has_key` true, `ready` true, and the settings card hide, for
-            // a key that dies with the process.
-            let why = secrets.degraded_reason();
-            secrets.delete(KEY_NAME)?;
-            // `why` comes from the platform and is already in whatever language it
-            // is in, so the sentence around it carries the translation instead of the
-            // value: the fallback is a translated clause, not a Chinese one copied
-            // into both.
-            let reason = match why {
-                Some(why) => Reason::arg(
-                    "这个系统没有接受写入钥匙串,key 会在这个进程结束时消失。请改成存到本目录的加密文件。原因：{} (E_KEY_NOT_STORED)",
-                    "this system did not accept the keychain write, so the key would vanish when this process exits. Switch to storing it in an encrypted file here instead. Reason: {} (E_KEY_NOT_STORED)",
-                    why,
-                ),
-                None => Reason::new(
-                    "这个系统没有接受写入钥匙串,key 会在这个进程结束时消失。请改成存到本目录的加密文件。(E_KEY_NOT_STORED)",
-                    "this system did not accept the keychain write, so the key would vanish when this process exits. Switch to storing it in an encrypted file here instead. (E_KEY_NOT_STORED)",
-                ),
-            };
-            return Err(Error::BadRequest(reason));
-        }
+    if candidate.is_none() {
+        return config.save(path);
     }
-    config.save(path)
+
+    let previous = secrets.get(KEY_NAME)?;
+    store_checked_key(secrets, &key)?;
+    match config.save(path) {
+        Ok(()) => Ok(()),
+        Err(err) if restore_key(secrets, &key, previous.as_ref()) => Err(err),
+        Err(err) => Err(Error::ProviderRecoveryUnconfirmed(Box::new(err))),
+    }
+}
+
+// Only undo our own write. A failed lookup cannot establish that there was
+// nothing to restore, and deleting an account can also clear older entries.
+fn restore_key(
+    secrets: &dyn Secrets,
+    written: &SecretString,
+    previous: Option<&SecretString>,
+) -> bool {
+    if !matches!(secrets.get(KEY_NAME), Ok(Some(current)) if &current == written) {
+        return false;
+    }
+    let restored = match previous {
+        Some(key) => secrets.set(KEY_NAME, key),
+        None if secrets.degraded_reason().is_none() => secrets.delete(KEY_NAME),
+        None => return false,
+    };
+    restored.is_ok()
+        && matches!(secrets.get(KEY_NAME), Ok(current) if current.as_ref() == previous)
+        && secrets.is_durable()
+        && secrets.degraded_reason().is_none()
+}
+
+fn store_checked_key(secrets: &dyn Secrets, key: &SecretString) -> Result<()> {
+    secrets.set(KEY_NAME, key)?;
+    if !secrets.is_durable() {
+        // Roll it back before refusing. A store that accepted the write and
+        // lost it still answers a read from memory, so leaving the key there
+        // makes `has_key` true, `ready` true, and the settings card hide, for
+        // a key that dies with the process.
+        let why = secrets.degraded_reason();
+        secrets.delete(KEY_NAME)?;
+        // `why` comes from the platform and is already in whatever language it
+        // is in, so the sentence around it carries the translation instead of the
+        // value: the fallback is a translated clause, not a Chinese one copied
+        // into both.
+        let reason = match why {
+            Some(why) => Reason::arg(
+                "这个系统没有接受写入钥匙串,key 会在这个进程结束时消失。请改成存到本目录的加密文件。原因：{} (E_KEY_NOT_STORED)",
+                "this system did not accept the keychain write, so the key would vanish when this process exits. Switch to storing it in an encrypted file here instead. Reason: {} (E_KEY_NOT_STORED)",
+                why,
+            ),
+            None => Reason::new(
+                "这个系统没有接受写入钥匙串,key 会在这个进程结束时消失。请改成存到本目录的加密文件。(E_KEY_NOT_STORED)",
+                "this system did not accept the keychain write, so the key would vanish when this process exits. Switch to storing it in an encrypted file here instead. (E_KEY_NOT_STORED)",
+            ),
+        };
+        return Err(Error::BadRequest(reason));
+    }
+    Ok(())
 }
 
 pub fn describe_target(config: &Config) -> String {
