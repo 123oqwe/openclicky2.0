@@ -322,6 +322,7 @@ impl VoiceEngine {
     pub fn state(&self) -> State;
     pub fn on_hotkey_down(&self) -> Result<()>;      // Idle→Listening；Speaking→cancel→Listening
     pub fn on_hotkey_up(&self) -> Result<AskOutcome>; // 阻塞跑完整链路
+    pub fn ask_typed(&self, text: &str) -> Result<AskOutcome>;
     pub fn cancel(&self) -> Result<()>;
 }
 ```
@@ -330,10 +331,10 @@ impl VoiceEngine {
 
 ```
 cancel_check!
+let started = deps.clock.monotonic_ms()
 let clip = deps.audio.stop()?
-if clip.duration_ms < 200 { state=Idle; return Err(TooShort) }
-state = Thinking
-gate = CaptureGate::open(reason)? ; let shots = deps.screen.capture_all()?
+self.open_turn(&clip)?                                      // 检查录音时长和预算
+let (shots, capture_ms) = self.capture_for_hotkey(started)?  // 先检查录屏权限，见 §09
 let transcript = deps.stt.transcribe(&clip, dictation_hint)?
 let planned = planning::build(&deps, &transcript, &shots)      // prompt + images + history + memory
 let tier = route(...); let model = choose_model(tier)
@@ -402,6 +403,8 @@ impl Memory {
     pub fn compact_projects(&self) -> Result<()>;
 }
 ```
+
+桌面端和终端的 `remember` 命令可保存用户亲自输入的偏好，`forget` 删除匹配的记录。模型用 `remember` 提议偏好、用 `remember_project` 提议项目事实，每条都需用户批准。任务结束时不会自动提取偏好。偏好写入 `memory/profile.md`，项目事实写入 `memory/projects.md`。问答引擎和任务执行器在构造请求时读取记忆。
 
 #### 4.8 `usage.rs`
 
@@ -735,10 +738,21 @@ pub enum AppEvent {
 
 **流程 1：ASK**
 
+语音和打字提问共用 `VoiceEngine`。语音录音须满 200ms，文字问题不能全是空白。通过输入和预算检查后，引擎检查录屏权限。只有 `PermissionProbe::screen_recording()` 返回 `true`，引擎才会调用 `CaptureGate::authorize(reason)`。每次提问最多调用一次 `screen.capture_all(&guard)`，返回后立即 `guard.close()`。
+
+| 提问方式 | 录屏权限检查通过 | 录屏权限检查未通过 |
+|---|---|---|
+| 松开语音热键或结束 `openclicky voice` 录音 | 用 `Hotkey` 采集，成功后才转写并发送问题。采集报错则中止。 | 引擎返回 `NoPermission(Permission::ScreenRecording)`（`E_PERM`），回到 Idle。不开门禁、不转写、不向模型发请求。桌面端提示用户在系统设置中开启屏幕录制权限。 |
+| 桌面发送文字（`ask_text`）或运行 `openclicky ask` | 用 `TypedQuestion` 采集，成功后在 `ChatRequest.images` 中按屏附图。采集失败则无图提问。 | 不开门禁，仍发送文字问题。`images` 为空，即使回答含 `POINT` 也不显示屏幕标注。 |
+
+打字提问不启动麦克风，也不调用转写服务。采集成功且回答含有效标注时，桌面可显示标注，终端打印标注信息。macOS 的 `SystemProbe` 查询系统录屏权限，其他平台当前返回 `true`，实际截屏仍可能失败。
+
+语音提问成功时的调用顺序如下。
+
 ```
-hotkey_down → gate.open(Hotkey) → audio.start() → state=Listening
+hotkey_down → audio.start() → state=Listening
           → emit(State::Listening)
-hotkey_up   → audio.stop() → stt → capture_all (并行) → prompt.build
+hotkey_up   → audio.stop() → open_turn → capture_for_hotkey → stt → prompt.build
           → chat.complete_stream → emit(Delta)*
           → annotations.parse → emit(Answer) → emit(Annotations)
           → speech.speak (失败→OsfFallback→剪贴板) → state=Speaking
@@ -821,7 +835,7 @@ hotkey_up → final transcribe → diff(末 20s) → 需要则改正 → cleanup
 | 取消 | `CancelToken { AtomicBool }`，每个工具调用点检查 |
 | 定时器 | 单 `Scheduler` 线程，每 30s tick；不用 `sleep` 精确计时 |
 | SQLite | 单写 `Mutex<Connection>` + WAL |
-| 截图 | 每显示器一线程（`rayon`/手工线程），合并后有 1.5s 硬超时 |
+| 提问截图 | `XcapScreen::capture_all` 依次采集各显示器。任一屏报错，整次采集失败，处理见 §09。 |
 | 听写 tick | 由调用方定时驱动（壳层 `setInterval`），core 不含定时器 |
 | 心跳 | 每次 `record_step` 更新 `heartbeat_at` |
 
@@ -898,7 +912,7 @@ impl Error { pub fn code(&self) -> &'static str; pub fn user_message(&self) -> S
 | `app_state` | — | `{state, has_key, ready, model, kind, base_url, budget, config_path, data_dir}` | `ready=false` 触发首跑向导 |
 | `list_models` | `{key?}` | `[model]` | 首跑第 2 步：用刚粘的 key 拉模型 |
 | `save_provider` | `{key?, model}` | — | 首跑第 3 步：写钥匙串 + `config.toml`；provider 按次重建，立即生效 |
-| `ask_text` | `{text}` | 回答文本 | 打字提问，不采集 |
+| `ask_text` | `{text}` | 回答文本 | 发送时不录音。录屏权限检查通过后采集一次，成功则随问题附图。缺少权限或采集失败时仍可提问，无截图、无屏幕标注（§09）。 |
 | `usage` | — | `{daily_used, daily_limit, percent, blocked}` | 用量环 |
 | `tasks` | — | `[{id,name,state,result}]` | 任务列表 |
 | `create_task` | `{goal}` | `id` | 建任务并在后台线程执行 |
@@ -928,7 +942,7 @@ impl Error { pub fn code(&self) -> &'static str; pub fn user_message(&self) -> S
 
 | 控制 | 代码位置 | 执行点说明 | 测试 |
 |---|---|---|---|
-| SEC-1 CaptureGate | `privacy.rs` | **类型级**：`capture_all(&guard)` 需要 guard；guard 只由用户动作构造 | `capture_gate.rs` |
+| SEC-1 CaptureGate | `privacy.rs`、`voice.rs` | `capture_all(&guard)` 需要守卫。提问须由用户提交且录屏权限检查通过，见 §09 | `tests/security.rs`、`tests/e2e_ask.rs` |
 | SEC-2 密钥 | `platform::secrets`、`SecretString` | 只在拼请求头时取值；`Debug` 打码 | `secrets.rs` |
 | SEC-3 脱敏 | `security::redact` | 每条日志写入前 | `redact.rs` |
 | SEC-4 风险策略 | `tools::policy` | 每次工具调用前，模型外判定。`Read=Allow`；`Write(区内)=Allow / 区外=Ask`；`External=Ask`，仅当目标主机在 `tools.allow_domains` 里才 `Allow`（出站默认要批准：URL 本身就是一条外发通道，任何“这看起来不像上传”的启发式判断都是假保护）；`Destructive=Ask` | `tools/policy.rs` |
@@ -1074,7 +1088,7 @@ interface_language = "zh"
 
 | tech-prd | 本 SDD | 主题 |
 |---|---|---|
-| INV-1 | INV-D1 | 不按键不采集 |
+| INV-1 | INV-D1 | 无用户动作不开启门禁，未开门禁不采集 |
 | INV-6 | INV-D2 | 用量不重复计入 |
 | INV-7 | INV-D4 | 每次工具调用前重新授权 |
 | INV-8 | INV-D5 | 结果未知不重放 |
@@ -1097,7 +1111,7 @@ interface_language = "zh"
 
 | 单元 | 前置条件 | 输入约束 | 处理逻辑 | 后置条件 | 副作用 | 失败行为 | 并发约束 | 资源责任 |
 |---|---|---|---|---|---|---|---|---|
-| `VoiceEngine::on_hotkey_up` | 状态=Listening；权限就绪 | 录音 ≥200ms | §09 流程 1 | 状态=Idle；返回 `AskOutcome` | 写 messages/usage；播放声音；画面 | 分类返回 `Error`，状态回 Idle，写事件 | 单飞（`SessionGuard`） | 截图/音频随会话释放 |
+| `VoiceEngine::on_hotkey_up` | 状态=Listening | 录音 ≥200ms | §09 流程 1 | 状态=Idle；返回 `AskOutcome` | 写 messages/usage；播放声音；画面 | 录屏权限检查未通过时回到 Idle，返回 `E_PERM` | 单飞（`SessionGuard`） | 截图/音频随会话释放 |
 | `TaskRunner::step` | 任务 ∈ {Queued,Running,WaitingApproval,WaitingUser} | goal 非空；步数 < max | 取上下文→模型→策略→执行→检查点 | 状态按 §11 迁移；`task_steps` 追加一行 | 工具副作用（按风险） | 写 `Failed/Paused` + `error_code` | 单任务单执行者（见 A-12） | 工具输出截断 8k token |
 | `DictationEngine::tick` | 状态=Dictating | 缓冲 ≥ 300ms | 转写→合并→注入后缀 | 文本已注入 | 写剪贴板（可还原） | 跳过本次，不中断 | 与 `finish` 互斥 | 环形缓冲固定 60s |
 | `tools::fs::write` | 工作区存在 | 路径已 canonicalize 且在根内 | 临时文件→rename | 文件存在且 hash 可回读 | 覆盖目标 | `Denied`/`Io` | 同路径 60s 内二次写产生 `.conflict` | 备份至 `.trash/` |
@@ -1105,7 +1119,7 @@ interface_language = "zh"
 | `deletion::execute` | 用户确认删除 | 路径与 store 可用 | 八步顺序执行，每步独立记录 | 返回 `Report`（8 步 + 范围外） | 删 DB 行、删文件、删钥匙串 | 单步失败不中断，记入报告 | 与运行中的应用互斥（先退出） | 不持有句柄，逐项释放 |
 | `providers::build` | 配置合法 | 有 key、有 model | 按 `ProviderKind` 选协议实现 | 返回 `Arc<dyn ChatProvider>` | 无 | `NoApiKey` / 配置错误 | 无状态，可并发 | 无 |
 | `geom::Trail::push` | — | 相邻点距离 ≥2px | 采样去抖 | 点序列 | 无 | 不适用 | 单线程（壳采样线程） | 上限由会话时长决定，30Hz |
-| 桌面命令 `ask_text` | 壳已启动 | 文本非空 | 调 `VoiceEngine::ask_typed` | 返回回答文本 | 落库 + 计费 | 把 `Error` 映射为字符串 | 与语音会话共享单飞 | 无 |
+| 桌面命令 `ask_text` | 壳已启动 | 文本非空 | 调 `VoiceEngine::ask_typed` | 返回回答文本 | 按 §09 采集并附图，落库、计费 | 缺少录屏权限或采集失败时无图提问。其他 `Error` 映射为字符串 | 与语音会话共享单飞 | 无 |
 
 ## A-07 接口语义承诺（"成功"到底意味着什么）
 

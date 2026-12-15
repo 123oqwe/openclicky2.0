@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 123 条：已实现 111、部分 11、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 126 条：已实现 114、部分 11、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -50,7 +50,7 @@
 | TC-ROUTINE-002 | 停用或连续失败三次的例行任务不会被触发 | TC-ROUTINE-002 | **已实现** | `crates/core/src/routines.rs::a_disabled_or_exhausted_routine_never_becomes_due` | — |
 | TC-OBS-001 | 一轮问答写入四个延迟样本，均值可读 | TC-OBS-001 | **已实现** | `crates/core/src/metrics.rs::a_turn_leaves_four_samples_and_a_mean` | — |
 | TC-OBS-002 | 没有轮次的一天没有均值，而不是 0 | TC-OBS-002 | **已实现** | `crates/core/src/metrics.rs::a_day_with_no_turns_has_no_mean_rather_than_zero` | — |
-| TC-PRIV-001 | INV-1 不按键不采集 | TC-PRIV-001 | **已实现** | `crates/core/tests/security.rs::no_capture_without_a_gate` | — |
+| TC-PRIV-001 | INV-1 未开启采集门禁时零采集 | TC-PRIV-001 | **已实现** | `crates/core/tests/security.rs::no_capture_without_a_gate` | — |
 | TC-PRIV-002 | 门禁只由用户动作开启 | TC-PRIV-002 | **已实现** | `crates/core/tests/security.rs::capture_gate_counts_only_user_actions` | — |
 | TC-CAP-001 | 一次提问只采集一次 | TC-CAP-001 | **已实现** | `crates/core/tests/e2e_ask.rs::capture_happens_exactly_once_per_question` | — |
 | TC-CAP-002 | 副屏负原点坐标换算（按图片比例） | TC-CAP-002 | **已实现** | `crates/core/tests/e2e_ask.rs::pointing_on_a_negative_origin_display_uses_the_right_offset` | 缩比在 annotations::picture_shrink 中锁定 |
@@ -63,7 +63,8 @@
 | TC-E2E-ASK-002 | TTS 失败回退剪贴板 | TC-E2E-ASK-002 | **已实现** | `crates/core/tests/e2e_ask.rs::silent_tts_falls_back_to_text_and_clipboard` | — |
 | TC-E2E-ASK-003 | 缺模型报 E_MODEL | TC-E2E-ASK-003 | **已实现** | `crates/core/tests/e2e_ask.rs::missing_model_is_a_clear_error` | — |
 | TC-E2E-ASK-004 | 消息与用量同事务落库 | TC-E2E-ASK-004 | **已实现** | `crates/core/tests/e2e_ask.rs::messages_and_usage_are_persisted_together` | — |
-| TC-E2E-ASK-005 | 打字不录音，授权可附图 | TC-E2E-ASK-005 | **已实现** | `crates/core/tests/e2e_ask.rs::typed_question_captures_once_and_can_point` | — |
+| TC-E2E-ASK-005 | 打字不录音，授权可附图 | TC-E2E-ASK-005 | **已实现** | `crates/core/tests/e2e_ask.rs::typed_question_captures_once_and_can_point` | 模拟授权，麦克风启动零次，采集一次。两块屏幕的标记各随请求发送一次，回答含有效标注时显示 |
+| TC-E2E-ASK-009 | 语音因缺录屏权限中止后，打字仍可提问 | TC-E2E-ASK-009 | **已实现** | `crates/core/tests/e2e_ask.rs::first_typed_question_works_after_a_spoken_question_is_denied_screen_access` | 同一引擎收到模拟拒绝后回到空闲。打字未再次打开麦克风，未开启采集门禁，只发一次无图文字请求，不显示标注 |
 | TC-E2E-ASK-006 | 199ms 短按拒绝（不采集不计费） | TC-E2E-ASK-006 | **已实现** | `crates/core/tests/e2e_ask.rs::short_press_is_rejected_and_not_charged` | — |
 | TC-E2E-ASK-008 | 语音句柄在播报中途可被别的线程叫停 | TC-E2E-ASK-008 | **已实现** | `crates/core/tests/e2e_ask.rs::a_speech_handle_can_be_cancelled_before_it_finishes` | Box 换成 Arc 之后，按键才够得着 |
 | TC-E2E-ASK-007 | 被打断的一轮也要落一行并说明是取消（三秒内免费，超过计费） | TC-E2E-ASK-007 | **已实现** | `crates/core/src/usage.rs::a_cancelled_turn_writes_a_row_that_says_so` | 停止流已有用例；这条管账本 |
@@ -144,7 +145,9 @@
 | TC-DEL-003 | 删除失败时窗口逐行显示每步结果，并写出还留在磁盘上的路径 | TC-DEL-003 | **已实现** | `apps/desktop/ui/app.test.js::a wipe that failed shows each step and what is still on disk` | wipeSteps 逐行 ok/FAIL，wipeMsg 显示 remaining |
 | TC-DEL-001 | 删除是一个可续跑的操作：未完成的步骤会被记下，报告列出还剩什么 | TC-DEL-001 | **已实现** | `crates/core/src/deletion.rs::the_second_run_finishes_the_job_and_clears_the_marker` | 标记文件 + Report.remaining；第二次运行重跑全部步骤（跳过不安全），完成后删标记 |
 | TC-MEM-006 | 看起来像凭据的一行不写进记忆，判断复用批准卡的脱敏规则 | TC-MEM-006 | **已实现** | `crates/core/src/tools/memory.rs::a_credential_shaped_line_is_refused` | sk- 前缀、api_key=、Bearer 三种形状都拒；与 approval 卡的 redact 同一函数 |
-| TC-MEM-009 | 记忆的写入门是批准卡：未批准前缓冲为空，批准后才写入 | TC-MEM-009 | **已实现** | `crates/core/tests/e2e_agent.rs::a_remembered_line_waits_for_the_person` | 端到端走 runner：remember 让任务停在 WaitingApproval，批准后才进缓冲 |
+| TC-MEM-009 | 用户批准后才保存模型提议的偏好，下一项任务的系统提示词包含该行 | TC-MEM-009 | **已实现** | `crates/core/tests/e2e_agent.rs::a_remembered_line_waits_for_the_person` | remember 在 WaitingApproval 时未写入缓冲或文件。批准后核对 memory/profile.md 和下一项任务发给模拟模型的 ChatRequest.system |
+| TC-MEM-015 | 手动记录偏好检查内容与长度，旧记录依然可按关键词删除 | TC-MEM-015 | **已实现** | `apps/cli/tests/first_question.rs::remember_refuses_unsafe_lines_and_forget_can_remove_a_hidden_one` | Linux 临时目录，逐次启动终端程序。拒绝的输入不回显，原有文件不变，允许正常的路径文本 |
+| TC-MEM-016 | 语音和文字提问都跳过命中脱敏规则的旧偏好和项目行 | TC-MEM-016 | **已实现** | `crates/core/tests/e2e_ask.rs::spoken_and_typed_prompts_skip_credential_lines_without_rewriting_memory` | 核对两次模拟请求的系统提示词，保留正常长偏好和项目事实，不改原文件。任务请求另见 a_remembered_preference_reaches_the_task_prompt |
 | TC-MEM-010 | 拒绝一条记忆就什么都不写，也不重试那次调用 | TC-MEM-010 | **已实现** | `crates/core/tests/e2e_agent.rs::a_denied_remember_writes_nothing` | deny 之后 tool 不是 remember，缓冲仍为空 |
 | TC-MEM-011 | 超过长度上限的一行被拒，并且句子说出上限是多少 | TC-MEM-011 | **已实现** | `crates/core/src/tools/memory.rs::a_line_over_the_limit_is_refused_and_the_limit_is_named` | MAX_LINE_CHARS 出现在英文句子里 |
 | TC-MEM-012 | 带控制字符或反斜杠的一行被拒，因为卡片会把它们转义 | TC-MEM-012 | **已实现** | `crates/core/src/tools/memory.rs::a_line_the_card_would_escape_is_refused` | 转义后的宽度不是原宽度，所以直接拒绝 |
@@ -172,7 +175,7 @@
 | 风险 | 用例优先级 |
 |---|---|
 | 越权/沙箱逃逸/SSRF | P0 |
-| 隐私（未按键采集、日志泄漏密钥） | P0 |
+| 隐私（无用户动作或未开门禁时采集、日志泄漏密钥） | P0 |
 | 任务假成功、重复计费、丢检查点 | P0 |
 | 注解坐标错误（指错位置） | P1 |
 | 听写破坏终端/密码框 | P1 |
@@ -247,7 +250,7 @@
 
 | 替身 | 替代 | 保真度 | 不保真处 |
 |---|---|---|---|
-| `FakeScreen` | 截图 | 尺寸/缩放/原点真实 | 像素内容（用 1×1 PNG 占位） |
+| `FakeScreen` | 截图 | 尺寸/缩放/原点真实 | 像素内容（用屏幕编号的字节串占位） |
 | `ScriptedTransport` | HTTP | 响应字节完全可控 | 真实网络时序、TLS |
 | `FakeTranscriber` | STT | 逐步返回预设 partial | 真实识别质量 |
 | `FakeSpeech` | TTS | 立即"播完"或可取消 | 真实音频 |
@@ -259,7 +262,7 @@ CLI 的 `ask` 无需转写服务，见 `apps/cli/src/main.rs::a_typed_command_ne
 ### 10 测试数据、版本与隔离
 
 - 数据内联或 `tests/fixtures/`（文本/JSON，≤ 20KB）；不含真实人名、邮箱、密钥。
-- 图片用程序生成的 1×1 PNG（常量字节数组）。
+- `FakeScreen` 用 `screen-{index}` 的字节串区分屏幕，可验证请求带了哪几张图。它不验证真实截屏、JPEG 编码或系统授权。
 - 每个测试独占目录（`tempfile::TempDir`）。
 
 ---
@@ -554,7 +557,7 @@ CLI 的 `ask` 无需转写服务，见 `apps/cli/src/main.rs::a_typed_command_ne
 
 | 约束 | 处理 |
 |---|---|
-| INV-D1（未按键采集） | 任何失败 → 阻塞发布，不得用总通过率抵扣 |
+| INV-D1（无用户动作或未开门禁时采集） | 任何失败 → 阻塞发布，不得用总通过率抵扣 |
 | INV-D6（密钥泄漏） | 同上 |
 | INV-D7（工作区逃逸） | 同上 |
 | INV-D5（非幂等重放） | 同上 |
