@@ -693,20 +693,16 @@ fn install_talk_shortcut(
 ) -> Result<(), String> {
     let release_engine = engine.clone();
     let handle = app.clone();
-    let recording = Arc::from(AtomicBool::default());
-    let trail = Arc::from(Mutex::from(openclicky_core::geom::Trail::default()));
+    let binding = app.state::<AppState>().rebind.clone();
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, _s, event| match event.state() {
             ShortcutState::Pressed => {
-                if recording.swap(true, Ordering::SeqCst) {
+                let Some(press) = binding.lock().unwrap().press() else {
                     return;
-                }
-                trail.lock().unwrap().points.clear();
-                let flag = recording.clone();
-                let points = trail.clone();
+                };
                 let app_handle = app.clone();
                 std::thread::spawn(move || {
-                    while flag.load(Ordering::SeqCst) {
+                    while press.held.load(Ordering::SeqCst) {
                         if let Ok(p) = app_handle.cursor_position() {
                             let scale = app_handle
                                 .primary_monitor()
@@ -714,10 +710,11 @@ fn install_talk_shortcut(
                                 .flatten()
                                 .map(|m| m.scale_factor())
                                 .unwrap_or(1.0);
-                            points.lock().unwrap().push(openclicky_core::geom::Point {
+                            let point = openclicky_core::geom::Point {
                                 x: p.x / scale,
                                 y: p.y / scale,
-                            });
+                            };
+                            press.trail.lock().unwrap().push(point);
                         }
                         std::thread::sleep(std::time::Duration::from_millis(30));
                     }
@@ -727,18 +724,18 @@ fn install_talk_shortcut(
                         let _ = app.emit("recording", true);
                     }
                     Err(e) => {
-                        recording.store(false, Ordering::SeqCst);
+                        let _ = binding.lock().unwrap().key_up();
                         let _ = app.emit("recording", false);
                         let _ = app.emit("error", e.user_message());
                     }
                 }
             }
             ShortcutState::Released => {
-                if !recording.swap(false, Ordering::SeqCst) {
+                let Some(press) = binding.lock().unwrap().key_up() else {
                     return;
-                }
+                };
                 let handle = handle.clone();
-                let sampled = trail.lock().unwrap().clone();
+                let sampled = press.trail.lock().unwrap().clone();
                 let release = release_engine.prepare_hotkey_release(sampled);
                 let _ = app.emit("recording", false);
                 std::thread::spawn(move || {
@@ -782,6 +779,12 @@ fn already_bound(previous: Option<Shortcut>, requested: &str) -> bool {
     }
 }
 
+#[derive(Default)]
+struct KeyPress {
+    held: AtomicBool,
+    trail: Mutex<openclicky_core::geom::Trail>,
+}
+
 /// The same contract as `reregister_dictation`, for the talk key.
 /// What to do with a key change that arrives while the engine is mid-utterance.
 ///
@@ -791,9 +794,24 @@ fn already_bound(previous: Option<Shortcut>, requested: &str) -> bool {
 #[derive(Default)]
 struct Rebinder {
     pending: Option<String>,
+    current_press: Arc<KeyPress>,
 }
 
 impl Rebinder {
+    fn press(&mut self) -> Option<Arc<KeyPress>> {
+        if self.current_press.held.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        self.current_press.trail.lock().unwrap().points.clear();
+        Some(self.current_press.clone())
+    }
+
+    fn key_up(&mut self) -> Option<Arc<KeyPress>> {
+        if !self.current_press.held.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+        Some(self.current_press.clone())
+    }
     /// Returns the spec to apply now, or `None` when the request has to wait.
     fn request(&mut self, spec: String, busy: bool) -> Option<String> {
         if busy {
@@ -1809,6 +1827,38 @@ mod config_issue_tests {
 #[cfg(test)]
 mod shortcut_tests {
     use super::*;
+
+    #[test]
+    fn a_held_key_keeps_its_binding_after_the_recording_stops() {
+        let mut key = Rebinder::default();
+        let press = key.press().unwrap();
+        assert!(key.press().is_none());
+        assert_eq!(key.request("ctrl+alt+n".into(), false), None);
+        assert_eq!(key.release(false), None);
+        assert!(Arc::ptr_eq(&key.key_up().unwrap(), &press));
+        assert!(!press.held.load(Ordering::SeqCst));
+        assert!(key.key_up().is_none());
+        assert_eq!(key.release(false).as_deref(), Some("ctrl+alt+n"));
+    }
+
+    #[test]
+    fn a_press_cannot_start_between_a_rebind_decision_and_unregister() {
+        let mut key = Rebinder::default();
+        assert_eq!(key.request("next".into(), false).as_deref(), Some("next"));
+        assert!(key.press().is_none());
+    }
+
+    #[test]
+    fn the_next_press_cannot_restart_the_old_sampler() {
+        let mut key = Rebinder::default();
+        let first = key.press().unwrap();
+        key.key_up().unwrap();
+        let next = key.press().unwrap();
+
+        assert!(!first.held.load(Ordering::SeqCst));
+        assert!(next.held.load(Ordering::SeqCst));
+        assert!(Arc::ptr_eq(&key.key_up().unwrap(), &next));
+    }
 
     #[test]
     fn a_key_change_while_speaking_waits_for_the_turn_to_end() {
