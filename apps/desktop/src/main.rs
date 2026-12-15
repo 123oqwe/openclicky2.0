@@ -753,9 +753,8 @@ impl KeyPress {
         start_sampler: impl FnOnce(Arc<Self>),
         start_recording: impl FnOnce() -> openclicky_core::Result<()>,
     ) -> openclicky_core::Result<()> {
-        start_recording()?;
         start_sampler(self.clone());
-        Ok(())
+        start_recording()
     }
 }
 
