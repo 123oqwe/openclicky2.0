@@ -1494,6 +1494,106 @@ fn revoked_permission_blocks_state_changing_tools() {
 }
 
 #[test]
+fn approval_requires_accessibility_to_be_restored() {
+    use openclicky_core::{Error, Permission};
+
+    let c = script(vec![tool_call(
+        "fs_write",
+        json!({"path":"blocked.txt","content":"ok"}),
+    )]);
+    let task = c.runner.create("write a note").unwrap();
+    let target = c.runner.tool_ctx(&task).workspace.join("blocked.txt");
+    c.probe.deny_accessibility();
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    assert!(matches!(
+        c.runner.approve(&task.id),
+        Err(Error::NoPermission(Permission::Accessibility))
+    ));
+    assert_eq!(
+        c.runner.get(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    assert!(!target.exists());
+
+    c.probe
+        .accessibility
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    c.runner.approve(&task.id).unwrap();
+    c.runner.step(&task.id).unwrap();
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "ok");
+}
+
+fn pending_outside_write() -> (Ctx, String, std::path::PathBuf) {
+    let c = script(vec![tool_call(
+        "fs_write",
+        json!({"path":"../note.txt","content":"ok"}),
+    )]);
+    let task = c.runner.create("write beside the workspace").unwrap();
+    let target = c.runner.tool_ctx(&task).workspace.join("../note.txt");
+    assert_eq!(
+        c.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    (c, task.id, target)
+}
+
+#[test]
+fn revocation_after_approval_requires_a_fresh_grant() {
+    let (c, id, target) = pending_outside_write();
+    let original_actions = c.runner.get(&id).unwrap().checkpoint.actions;
+    c.runner.approve(&id).unwrap();
+    c.probe.deny_accessibility();
+    assert_eq!(
+        c.runner.step(&id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    let waiting = c.runner.get(&id).unwrap();
+    assert_eq!(waiting.error_code.as_deref(), Some("permission"));
+    assert_eq!(waiting.checkpoint.actions, original_actions);
+    assert_eq!(c.store.pending_approvals().unwrap().len(), 1);
+    assert!(!target.exists());
+
+    c.probe
+        .accessibility
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        c.runner.step(&id).unwrap().state,
+        TaskState::WaitingApproval
+    );
+    assert!(!target.exists());
+    c.runner.approve(&id).unwrap();
+    c.runner.step(&id).unwrap();
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "ok");
+}
+
+#[test]
+fn budget_spent_while_waiting_pauses_the_approved_write() {
+    let (c, id, target) = pending_outside_write();
+    c.store
+        .insert_usage(&openclicky_core::store::UsageRow {
+            kind: "agent_task".into(),
+            units: 1000.0,
+            task_id: None,
+            session_id: None,
+            waived: false,
+            created_at: c.clock.now_utc(),
+            meta_json: None,
+            step: None,
+        })
+        .unwrap();
+    c.runner.approve(&id).unwrap();
+    assert_eq!(c.runner.step(&id).unwrap().state, TaskState::Paused);
+    assert_eq!(
+        c.runner.get(&id).unwrap().error_code.as_deref(),
+        Some("budget")
+    );
+    assert!(!target.exists());
+}
+
+#[test]
 fn task_is_charged_once_at_start_and_steps_separately() {
     let c = script(vec![
         tool_call("fs_write", json!({"path":"bill.txt","content":"x"})),
