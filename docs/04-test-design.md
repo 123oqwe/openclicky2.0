@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 156 条：已实现 143、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 157 条：已实现 144、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -78,7 +78,8 @@
 | TC-E2E-ASK-001 | 问答全链路（回答+指+计费） | TC-E2E-ASK-001 | **已实现** | `crates/core/tests/e2e_ask.rs::asks_answers_points_and_charges_once` | — |
 | TC-E2E-ASK-002 | TTS 失败回退剪贴板 | TC-E2E-ASK-002 | **已实现** | `crates/core/tests/e2e_ask.rs::silent_tts_falls_back_to_text_and_clipboard` | — |
 | TC-E2E-ASK-003 | 缺模型报 E_MODEL | TC-E2E-ASK-003 | **已实现** | `crates/core/tests/e2e_ask.rs::missing_model_is_a_clear_error` | — |
-| TC-E2E-ASK-004 | 消息与用量同事务落库 | TC-E2E-ASK-004 | **已实现** | `crates/core/tests/e2e_ask.rs::messages_and_usage_are_persisted_together` | — |
+| TC-E2E-ASK-004 | 消息与用量同事务落库 | TC-E2E-ASK-004 | **已实现** | `crates/core/tests/e2e_ask.rs::messages_and_usage_are_persisted_together` | VoiceEngine 通过 `commit_turn` 保存两条消息和一笔用量，回滚见 TC-STO-001 |
+| TC-STO-001 | 重复计费触发约束冲突时整轮回滚 | TC-STO-001 | **已实现** | `crates/core/src/store/mod.rs::a_duplicate_charge_rolls_back_the_reply` | 直接调用 `commit_turn`，拒绝重复计费后没有新消息，只保留原来的用量 |
 | TC-E2E-ASK-005 | 打字不录音，授权可附图 | TC-E2E-ASK-005 | **已实现** | `crates/core/tests/e2e_ask.rs::typed_question_captures_once_and_can_point` | 模拟授权，麦克风启动零次，采集一次。两块屏幕的标记各随请求发送一次，回答含有效标注时显示 |
 | TC-E2E-ASK-009 | 语音因缺录屏权限中止后，打字仍可提问 | TC-E2E-ASK-009 | **已实现** | `crates/core/tests/e2e_ask.rs::first_typed_question_works_after_a_spoken_question_is_denied_screen_access` | 同一引擎收到模拟拒绝后回到空闲。打字未再次打开麦克风，未开启采集门禁，只发一次无图文字请求，不显示标注 |
 | TC-E2E-ASK-010 | 权限检查通过但无可用显示器时可改用纯文字提问 | TC-E2E-ASK-010 | **已实现** | `crates/core/tests/e2e_ask.rs::a_failed_capture_ends_the_spoken_turn_and_allows_a_text_only_question` | 首次采集报错后语音回到空闲且未请求模型。下一次打字提问采集也失败，仍发出无图请求，不显示标注 |
