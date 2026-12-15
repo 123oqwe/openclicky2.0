@@ -92,9 +92,10 @@ for the API routes and speech settings.
 
 ### Reply to a waiting task
 
-Run `openclicky tasks` to find the task ID and its current `--step`. Check
-the pending request before you reply. For example, if the question you saw
-was at step 3, run `openclicky answer TASK_ID "notes.txt" --step 3`. Use the
+Run `openclicky tasks` to find the task ID. Replace `TASK_ID` in
+`openclicky tasks --review TASK_ID` to see the pending call or question
+and its `--step` together. For a question at step 3, for example, run
+`openclicky answer TASK_ID "notes.txt" --step 3`. Use the
 same flag with `approve` or `deny`. Update older scripts to pass the step
 you reviewed. If the task has moved on, review the new request first.
 

@@ -7,14 +7,15 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context};
 use clap::{Parser, Subcommand};
 
-use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput, WaitingResponse};
-use openclicky_core::agent::TaskRunner;
+use openclicky_core::agent::runner::{from_row, AgentDeps, CancelToken, TaskInput, WaitingResponse};
+use openclicky_core::agent::{TaskRunner, TaskState};
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
 use openclicky_core::dictation::DictationEngine;
 use openclicky_core::memory::Memory;
 use openclicky_core::ports::*;
 use openclicky_core::providers;
+use openclicky_core::security;
 use openclicky_core::store::Store;
 use openclicky_core::tools::Registry;
 use openclicky_core::usage::UsageMeter;
@@ -153,6 +154,9 @@ enum Command {
         /// Only the ones in this state, e.g. waiting_approval.
         #[arg(long)]
         state: Option<String>,
+        /// Show the pending question or tool call and the step needed to reply.
+        #[arg(long, value_name = "TASK_ID", conflicts_with = "state")]
+        review: Option<String>,
     },
     Selftest {
         #[arg(long)]
@@ -408,16 +412,21 @@ fn main() -> anyhow::Result<()> {
         Command::Task { goal, dry_run } => task(&app, &goal, dry_run),
         Command::Approve { id, step } => verdict(&app, &id, step, true),
         Command::Deny { id, step } => verdict(&app, &id, step, false),
-        Command::Tasks { state } => {
+        Command::Tasks { state, review } => {
+            if let Some(id) = review {
+                return review_task(&app, &id);
+            }
             let rows = app.store.list_tasks(state.as_deref())?;
             if rows.is_empty() {
                 println!("no tasks");
                 return Ok(());
             }
             for t in rows {
-                let goal: String = t.goal.chars().take(60).collect();
+                let goal: String = terminal_text(&t.goal).chars().take(60).collect();
                 let step = reply_step(&t.state, t.steps_done);
-                println!("{}\t{}\t{goal}{step}", t.id, t.state);
+                let id = t.id.escape_debug();
+                let state = t.state.escape_debug();
+                println!("{id}\t{state}\t{goal}{step}");
             }
             Ok(())
         }
@@ -1148,6 +1157,49 @@ fn runner_for(
         })),
     });
     Ok(TaskRunner::new(agent_deps))
+}
+
+fn terminal_text(value: &str) -> String {
+    security::redact(value).escape_debug().to_string()
+}
+
+fn review_task(app: &App, id: &str) -> anyhow::Result<()> {
+    let row = app
+        .store
+        .task(id)
+        .map_err(|_| anyhow!("could not read task"))?
+        .context("task not found")?;
+    let task = from_row(row).map_err(|_| anyhow!("could not read task state or checkpoint"))?;
+    let pending = match (
+        task.state,
+        task.checkpoint.pending_question,
+        task.checkpoint.pending_call,
+    ) {
+        (TaskState::WaitingUser, Some(question), None) if !question.trim().is_empty() => {
+            format!("question: {}", terminal_text(&question))
+        }
+        (TaskState::WaitingApproval, None, Some(call))
+            if !call.name.trim().is_empty() && call.args.is_object() =>
+        {
+            let (fields, hidden) = security::approval_fields(&call.args, 200);
+            let tool = terminal_text(&call.name);
+            // Argument keys can contain controls even after the values are escaped.
+            let mut summary = format!("tool: {tool}\narguments: {}", terminal_text(&fields));
+            if hidden > 0 {
+                let lang = openclicky_core::error::Lang::from_env();
+                let notice = openclicky_core::ui::label("approval_hidden", lang);
+                summary.push('\n');
+                summary.push_str(&notice.replace("{n}", &hidden.to_string()));
+            }
+            summary
+        }
+        _ => return Err(anyhow!("task has no matching pending question or call")),
+    };
+    let id = task.id.escape_debug();
+    let state = task.state.as_str();
+    let step = reply_step(state, task.steps_done);
+    println!("{id}\t{state}{step}\n{pending}");
+    Ok(())
 }
 
 fn reply_step(state: &str, step: i64) -> String {
