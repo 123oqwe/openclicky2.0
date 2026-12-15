@@ -75,7 +75,7 @@ impl AudioSource for CpalAudio {
     fn start(&self) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
         if inner.recording {
-            return Ok(());
+            return Err(Error::State("已经在录音了".into()));
         }
         let host = cpal::default_host();
         let device = host

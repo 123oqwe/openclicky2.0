@@ -120,10 +120,14 @@ impl FakeAudio {
 impl AudioSource for FakeAudio {
     fn start(&self) -> Result<()> {
         *self.starts.lock().unwrap() += 1;
+        let mut recording = self.recording.lock().unwrap();
+        if *recording {
+            return Err(openclicky_core::Error::State("已经在录音了".into()));
+        }
         if *self.fail_start.lock().unwrap() {
             return Err(openclicky_core::Error::Internal("no microphone".into()));
         }
-        *self.recording.lock().unwrap() = true;
+        *recording = true;
         Ok(())
     }
     fn stop(&self) -> Result<AudioClip> {

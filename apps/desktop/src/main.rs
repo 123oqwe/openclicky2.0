@@ -921,6 +921,9 @@ fn install_dictation_shortcut(
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, _s, event| match event.state() {
             ShortcutState::Pressed => {
+                if held.load(Ordering::SeqCst) {
+                    return;
+                }
                 if let Err(e) = dictation.start() {
                     let _ = app.emit("error", e.user_message());
                     return;
@@ -936,14 +939,17 @@ fn install_dictation_shortcut(
                             break;
                         }
                         if let Err(e) = ticker.tick() {
-                            flag.store(false, Ordering::SeqCst);
                             let _ = handle.emit("error", e.user_message());
+                            break;
                         }
                     }
                 });
             }
             ShortcutState::Released => {
-                release_held.store(false, Ordering::SeqCst);
+                // A refused press does not own the window's timed dictation.
+                if !release_held.swap(false, Ordering::SeqCst) {
+                    return;
+                }
                 match release_dictation.finish() {
                     // A tap too short to contain a word is not an error worth
                     // showing; anything else is.
