@@ -268,7 +268,7 @@ fn a_repeated_press_cannot_submit_discarded_audio() {
 
 #[test]
 fn a_queued_release_cannot_stop_or_submit_the_next_recording() {
-    for typed in [false, true] {
+    for (typed, cancel) in [(false, true), (true, false), (false, false)] {
         let h = harness(HarnessOpts {
             chat: vec![ScriptedChat::text("ok"), ScriptedChat::text("next")],
             ..Default::default()
@@ -277,7 +277,7 @@ fn a_queued_release_cannot_stop_or_submit_the_next_recording() {
         engine.on_hotkey_down().unwrap();
         if typed {
             engine.ask_typed("instead").unwrap();
-        } else {
+        } else if cancel {
             engine.cancel().unwrap();
         }
         let old_release = engine.prepare_hotkey_release(Default::default());
@@ -292,7 +292,10 @@ fn a_queued_release_cannot_stop_or_submit_the_next_recording() {
 
         engine.on_hotkey_up().unwrap();
         assert_eq!(h.screen.capture_count(), u32::from(typed) + 1);
-        assert_eq!(h.chat.requests.lock().unwrap().len(), usize::from(typed) + 1);
+        assert_eq!(
+            h.chat.requests.lock().unwrap().len(),
+            usize::from(typed) + 1
+        );
     }
 }
 
@@ -302,6 +305,7 @@ fn releasing_a_canceled_recording_sends_nothing() {
     let engine = VoiceEngine::new(h.deps.clone());
     engine.on_hotkey_down().unwrap();
     engine.cancel().unwrap();
+    assert!(!h.audio.is_recording());
     let released = engine.on_hotkey_up();
 
     assert!(!h.audio.is_recording());
@@ -320,6 +324,7 @@ fn a_typed_question_does_not_submit_the_held_recording_on_release() {
     let engine = VoiceEngine::new(h.deps.clone());
     engine.on_hotkey_down().unwrap();
     assert_eq!(engine.ask_typed("first").unwrap().answer_text, "typed");
+    assert!(!h.audio.is_recording());
     let released = engine.on_hotkey_up();
 
     assert!(!h.audio.is_recording());
