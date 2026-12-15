@@ -663,32 +663,37 @@ fn install_talk_shortcut(
             };
             match event.state() {
                 ShortcutState::Pressed => {
-                    if let Err(e) = engine.on_hotkey_down() {
+                    let start_recording = || {
+                        engine.on_hotkey_down()?;
+                        let _ = app.emit("recording", true);
+                        Ok(())
+                    };
+                    let start_sampler = |press: Arc<KeyPress>| {
+                        let app_handle = app.clone();
+                        std::thread::spawn(move || {
+                            while press.held.load(Ordering::SeqCst) {
+                                if let Ok(p) = app_handle.cursor_position() {
+                                    let scale = app_handle
+                                        .primary_monitor()
+                                        .ok()
+                                        .flatten()
+                                        .map(|m| m.scale_factor())
+                                        .unwrap_or(1.0);
+                                    let point = openclicky_core::geom::Point {
+                                        x: p.x / scale,
+                                        y: p.y / scale,
+                                    };
+                                    press.trail.lock().unwrap().push(point);
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(30));
+                            }
+                        });
+                    };
+                    if let Err(e) = press.start_talk(start_sampler, start_recording) {
                         ShortcutKind::Talk.finish_press(app, &press);
                         let _ = app.emit("recording", false);
                         let _ = app.emit("error", e.user_message());
-                        return;
                     }
-                    let _ = app.emit("recording", true);
-                    let app_handle = app.clone();
-                    std::thread::spawn(move || {
-                        while press.held.load(Ordering::SeqCst) {
-                            if let Ok(p) = app_handle.cursor_position() {
-                                let scale = app_handle
-                                    .primary_monitor()
-                                    .ok()
-                                    .flatten()
-                                    .map(|m| m.scale_factor())
-                                    .unwrap_or(1.0);
-                                let point = openclicky_core::geom::Point {
-                                    x: p.x / scale,
-                                    y: p.y / scale,
-                                };
-                                press.trail.lock().unwrap().push(point);
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(30));
-                        }
-                    });
                 }
                 ShortcutState::Released => {
                     let handle = app.clone();
@@ -740,6 +745,18 @@ fn already_bound(previous: Option<Shortcut>, requested: &str) -> bool {
 struct KeyPress {
     held: AtomicBool,
     trail: Mutex<openclicky_core::geom::Trail>,
+}
+
+impl KeyPress {
+    fn start_talk(
+        self: &Arc<Self>,
+        start_sampler: impl FnOnce(Arc<Self>),
+        start_recording: impl FnOnce() -> openclicky_core::Result<()>,
+    ) -> openclicky_core::Result<()> {
+        start_recording()?;
+        start_sampler(self.clone());
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -1841,6 +1858,29 @@ mod config_issue_tests {
 #[cfg(test)]
 mod shortcut_tests {
     use super::*;
+
+    #[test]
+    fn the_talk_trail_starts_before_the_microphone_opens() {
+        use openclicky_core::geom::Point;
+
+        let press = Rebinder::default().press().unwrap();
+        let mut trail_at_start = None;
+        press
+            .start_talk(
+                |sampling| {
+                    let mut trail = sampling.trail.lock().unwrap();
+                    trail.push(Point::new(10.0, 20.0));
+                    trail.push(Point::new(30.0, 20.0));
+                    trail.push(Point::new(30.0, 40.0));
+                },
+                || {
+                    trail_at_start = Some(press.trail.lock().unwrap().clone());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(trail_at_start.unwrap().is_meaningful());
+    }
 
     #[test]
     fn a_held_key_keeps_its_binding_after_the_recording_stops() {
