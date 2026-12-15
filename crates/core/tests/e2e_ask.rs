@@ -277,6 +277,44 @@ fn typed_question_captures_once_and_can_point() {
 }
 
 #[test]
+fn first_typed_question_works_after_a_spoken_question_is_denied_screen_access() {
+    use openclicky_core::ports::ChatMessage;
+    use openclicky_core::{Error, Permission};
+    use std::sync::atomic::Ordering;
+
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("在左边。[POINT:100,100:left:0]")],
+        ..Default::default()
+    });
+    h.probe.screen.store(false, Ordering::SeqCst);
+    let engine = VoiceEngine::new(h.deps.clone());
+
+    engine.on_hotkey_down().unwrap();
+    assert!(matches!(
+        engine.on_hotkey_up(),
+        Err(Error::NoPermission(Permission::ScreenRecording))
+    ));
+    assert_eq!(engine.state(), State::Idle);
+    assert!(h.chat.last_request().is_none());
+    assert!(!h.audio.is_recording());
+    let starts_before_typing = *h.audio.starts.lock().unwrap();
+
+    let question = "这个东西在哪";
+    let outcome = engine.ask_typed(question).unwrap();
+    assert_eq!(outcome.answer_text, "在左边。");
+    assert_eq!(engine.state(), State::Idle);
+    assert_eq!(*h.audio.starts.lock().unwrap(), starts_before_typing);
+    assert_eq!(h.deps.gate.opens(), 0);
+    assert_eq!(h.screen.capture_count(), 0);
+    assert!(h.overlay.shown.lock().unwrap().is_empty());
+
+    let requests = h.chat.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].messages, [ChatMessage::user(question)]);
+    assert!(requests[0].images.is_empty());
+}
+
+#[test]
 fn pointing_on_a_negative_origin_display_uses_the_right_offset() {
     let h = harness(HarnessOpts {
         chat: vec![ScriptedChat::text("在左边那块屏。[POINT:100,100:left:1]")],
