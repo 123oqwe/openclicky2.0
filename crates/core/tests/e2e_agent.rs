@@ -1389,6 +1389,9 @@ fn enqueue_due_routine(c: &Ctx, failures: i64) -> String {
     let mut row = routines::draft("every 30 minutes", "summarise", None, now).unwrap();
     row.next_run_at = Some(c.clock.now_utc());
     row.failures = failures;
+    if failures > 0 {
+        row.last_result = Some("earlier failure".into());
+    }
     c.store.upsert_routine(&row).unwrap();
     let mut fired = tick_routines(c);
     assert_eq!(fired.len(), 1);

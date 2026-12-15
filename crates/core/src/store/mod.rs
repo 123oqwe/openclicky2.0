@@ -1214,7 +1214,10 @@ mod tests {
             })
         };
         assert!(matches!(finish("other", &row.state), Err(Error::State(_))));
-        assert!(matches!(finish(&row.owner, "running"), Err(Error::State(_))));
+        assert!(matches!(
+            finish(&row.owner, "running"),
+            Err(Error::State(_))
+        ));
         assert_eq!(store.task(&row.id).unwrap().unwrap(), row);
         assert_eq!(store.routines().unwrap()[0], routine);
         finish(&row.owner, &row.state).unwrap();
