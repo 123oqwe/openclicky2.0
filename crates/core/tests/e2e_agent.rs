@@ -506,13 +506,18 @@ fn a_failed_task_stops_after_three_resumes() {
         // `run` persists the failure; a bare `step` returns the error to its caller.
         let token = std::sync::Arc::new(openclicky_core::agent::CancelToken::default());
         let _ = c.runner.run(&task.id, &token);
+        let failed = c.runner.get(&task.id).unwrap();
         assert_eq!(
-            c.runner.get(&task.id).unwrap().state,
+            failed.state,
             TaskState::Failed,
             "the run has to leave the task failed for a resume to count"
         );
+        assert!(failed.error_code.is_some());
+        assert!(failed.result.is_some());
         let resumed = c.runner.resume(&task.id).unwrap();
         assert_eq!(resumed.retries, expected, "each resume counts");
+        assert_eq!(resumed.state, TaskState::Running);
+        assert_eq!((resumed.error_code, resumed.result), (None, None));
     }
 
     let token = std::sync::Arc::new(openclicky_core::agent::CancelToken::default());
@@ -1625,6 +1630,7 @@ fn not_now_blocks_asking_for_thirty_minutes() {
     let outcome = c.runner.step(&task.id).unwrap();
     assert_eq!(outcome.state, TaskState::WaitingApproval);
     let t = c.runner.get(&task.id).unwrap();
+    assert_eq!(t.error_code, None, "the new request has no previous denial");
     assert!(
         t.checkpoint.denied_until.is_none(),
         "an expired window is cleared"
@@ -1698,6 +1704,7 @@ fn stale_waiting_tasks_are_paused_by_the_watchdog() {
     let t = c.runner.get(&task.id).unwrap();
     assert_eq!(t.state, TaskState::Paused);
     assert_eq!(t.error_code.as_deref(), Some("waiting_timeout"));
+    assert!(t.result.is_some());
     assert!(c
         .store
         .task(&task.id)
@@ -1706,7 +1713,9 @@ fn stale_waiting_tasks_are_paused_by_the_watchdog() {
         .waiting_since
         .is_none());
 
-    c.runner.resume(&task.id).unwrap();
+    let resumed = c.runner.resume(&task.id).unwrap();
+    assert_eq!(resumed.state, TaskState::Running);
+    assert_eq!((resumed.error_code, resumed.result), (None, None));
     assert_eq!(
         c.runner.step(&task.id).unwrap().state,
         TaskState::WaitingApproval
