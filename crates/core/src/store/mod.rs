@@ -1093,6 +1093,27 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_sweep_cannot_restore_a_finished_routine_link() {
+        let store = mem();
+        for state in ["running", "waiting_approval", "waiting_user"] {
+            let mut seen = task_row(state);
+            seen.state = state.into();
+            seen.checkpoint_json = r#"{"routine_id":"nightly"}"#.into();
+            store.upsert_task(&seen).unwrap();
+
+            let mut done = seen.clone();
+            done.state = "completed".into();
+            done.checkpoint_json = "{}".into();
+            store.upsert_task(&done).unwrap();
+
+            assert!(!store
+                .park_if_unchanged(&seen, "timeout", "paused", seen.updated_at)
+                .unwrap());
+            assert_eq!(store.task(state).unwrap().unwrap(), done);
+        }
+    }
+
+    #[test]
     fn a_removed_routine_is_gone_and_a_missing_one_says_so() {
         let store = mem();
         let row = RoutineRow {
