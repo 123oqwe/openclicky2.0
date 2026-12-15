@@ -11,18 +11,28 @@ const source = readFileSync(join(__dirname, 'dist/app.js'), 'utf8');
 async function openWindow(overrides = {}) {
   function element(tag) {
     return {
-      tag, style: {}, children: [], value: '', label: '',
+      tag, style: {}, dataset: {}, children: [], value: '', label: '',
       set textContent(value) { this.label = value; this.children = []; },
       get textContent() { return this.label + this.children.map(c => c.textContent).join(''); },
       get firstElementChild() { return this.children[0]; },
       insertBefore(item) { this.children.push(item); },
-      addEventListener() {}, setAttribute() {},
+      addEventListener() {},
+      setAttribute(name, value) { this[name] = value; },
+      prepend(item) {
+        this.children.unshift(item);
+        item.remove = () => { this.children = this.children.filter(child => child !== item); };
+      },
       append(...items) { this.children.push(...items); },
       add(option) { this.value = option.value; },
     };
   }
   const nodes = {};
-  const $ = id => nodes[id] ??= element();
+  function $(id) {
+    if (id.startsWith('approval-')) return $('approvals').children.find(n => n.id === id) ?? null;
+    return nodes[id] ??= element();
+  }
+  const listeners = {};
+  function listen(name, handler) { listeners[name] = handler; }
   const calls = [];
   const replies = {
     ui_strings: () => ({ request_to: '{kind} @ {base}' }),
@@ -40,12 +50,13 @@ async function openWindow(overrides = {}) {
     return replies[cmd]?.(args);
   };
   const context = {
-    window: { __TAURI__: { core: { invoke }, event: { listen() {} } } },
+    window: { __TAURI__: { core: { invoke }, event: { listen } } },
     document: {
       getElementById: $, querySelectorAll: () => [], createElement: element,
       createTextNode: textContent => ({ textContent }),
     },
     Option: class { constructor(label, value) { this.value = value; } },
+    Date: { now: () => 1000 },
     setInterval() {},
   };
   const refresh = await runInNewContext(`(async () => { "use strict";\n${source}\nreturn refresh; })()`, context);
@@ -54,7 +65,7 @@ async function openWindow(overrides = {}) {
     $(id).value = value;
     $(id).oninput?.();
   }
-  return { $, edit, refresh, calls };
+  return { $, edit, refresh, calls, listeners };
 }
 
 test('opening settings waits for the initial address, even if permissions are slow', async () => {
@@ -211,6 +222,70 @@ for (const [label, command] of [
     assert.equal(calls.find(([cmd]) => cmd === command)[1].id, 'a');
   });
 }
+
+async function openApproval(tasks = task => [task]) {
+  const task = {
+    id: 'a', name: 'Write', state: 'waiting_approval',
+    pending: { kind: 'approval', tool: 'fs_write', risk: 'write', summary: 'notes.txt' },
+  };
+  const { $, listeners, refresh } = await openWindow({
+    tasks: () => tasks({ ...task }), task_detail: () => ({ ...task }),
+  });
+  listeners['app-event']({
+    payload: { kind: 'ApprovalRequest', data: { id: task.id, tool: task.pending.tool, risk: 'Write' } },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match($('approvals').textContent, /notes\.txt/);
+  return { $, refresh, task };
+}
+
+test('both approval cards show the next write when a poll misses the running state', async () => {
+  const { $, refresh, task } = await openApproval();
+  assert.match($('tasks').textContent, /notes\.txt/);
+  task.pending = { ...task.pending, summary: 'draft.txt' };
+  await refresh();
+  assert.equal($('answer').textContent, '');
+  for (const id of ['tasks', 'approvals']) {
+    assert.match($(id).textContent, /draft\.txt/);
+    assert.doesNotMatch($(id).textContent, /notes\.txt/);
+  }
+});
+
+test('the first poll showing cancellation removes the approval controls', async () => {
+  const { $, refresh, task } = await openApproval();
+  const hasControls = () => descendants($('approvals')).some(n => n.tag === 'button');
+  assert.equal(hasControls(), true);
+  task.state = 'canceled';
+  task.pending = null;
+  await refresh();
+  assert.equal($('answer').textContent, '');
+  assert.match($('tasks').textContent, /canceled/);
+  assert.equal(hasControls(), false);
+});
+
+test('a late poll cannot restore an approval after cancellation', async () => {
+  let delay = false, finish;
+  const { $, refresh, task } = await openApproval(snapshot => {
+    if (!delay) return [snapshot];
+    return new Promise(resolve => { finish = () => resolve([snapshot]); });
+  });
+  delay = true;
+  const earlier = refresh();
+  await new Promise(resolve => setImmediate(resolve));
+  delay = false;
+  task.state = 'canceled';
+  task.pending = null;
+  await refresh();
+  assert.match($('tasks').textContent, /canceled/);
+
+  finish();
+  await earlier;
+  assert.equal($('answer').textContent, '');
+  assert.match($('tasks').textContent, /canceled/);
+  for (const id of ['tasks', 'approvals']) {
+    assert.doesNotMatch($(id).textContent, /notes\.txt|approve|deny/i);
+  }
+});
 
 test('the answer survives a task poll and reaches the right question', async () => {
   const { $, refresh, calls } = await openWindow({
