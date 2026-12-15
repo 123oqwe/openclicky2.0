@@ -922,7 +922,7 @@ fn on_first_tick_in(
     state: TaskState,
     responses: Vec<ChatResponse>,
     react: impl FnOnce(&TaskRunner, &Store, &str) + Send + 'static,
-) -> Ctx {
+) -> (Ctx, impl Fn()) {
     use openclicky_core::ports::Clock;
     use std::sync::{Mutex, OnceLock, Weak};
 
@@ -942,39 +942,37 @@ fn on_first_tick_in(
     }
 
     let active = Arc::new(OnceLock::<Weak<TaskRunner>>::new());
-    let c = script_configured(
-        Arc::new(Store::open_memory().unwrap()),
-        tempfile::tempdir().unwrap(),
-        responses,
-        |deps| {
-            let active = active.clone();
-            let store = deps.store.clone();
-            let react = Mutex::new(Some(react));
-            deps.clock = Arc::new(OnTick {
-                clock: deps.clock.clone(),
-                tick: Box::new(move || {
-                    let Some(row) = store.list_tasks(Some(state.as_str())).unwrap().pop() else {
-                        return;
-                    };
-                    let once = react.lock().unwrap().take();
-                    if let Some(f) = once {
-                        let runner = active.get().unwrap().upgrade().unwrap();
-                        f(&runner, &store, &row.id);
-                    }
-                }),
-            });
-        },
-    );
+    let store = Arc::new(Store::open_memory().unwrap());
+    let tick = {
+        let active = active.clone();
+        let store = store.clone();
+        let react = Arc::new(Mutex::new(Some(react)));
+        move || {
+            let Some(row) = store.list_tasks(Some(state.as_str())).unwrap().pop() else {
+                return;
+            };
+            let once = react.lock().unwrap().take();
+            if let Some(f) = once {
+                let runner = active.get().unwrap().upgrade().unwrap();
+                f(&runner, &store, &row.id);
+            }
+        }
+    };
+    let c = script_configured(store, tempfile::tempdir().unwrap(), responses, |deps| {
+        deps.clock = Arc::new(OnTick {
+            clock: deps.clock.clone(),
+            tick: Box::new(tick.clone()),
+        });
+    });
     assert!(active.set(Arc::downgrade(&c.runner)).is_ok());
-    c
+    (c, tick)
 }
 
 #[test]
 fn a_late_cancel_cannot_replace_a_finished_answer_at_the_same_epoch() {
-    // Commit another worker's answer between reading the task and writing its cancellation.
     let answer = Arc::new(std::sync::OnceLock::new());
     let pending = answer.clone();
-    let c = on_first_tick_in(TaskState::Running, vec![], move |_, store, _| {
+    let (c, _) = on_first_tick_in(TaskState::Running, vec![], move |_, store, _| {
         store.upsert_task(pending.get().unwrap()).unwrap();
     });
     let task = c.runner.create("keep the answer").unwrap();
@@ -994,7 +992,7 @@ fn a_late_cancel_cannot_replace_a_finished_answer_at_the_same_epoch() {
 
 #[test]
 fn cancel_cannot_report_success_while_a_resumed_task_is_running() {
-    let c = on_first_tick_in(TaskState::Running, vec![], |runner, _, id| {
+    let (c, _) = on_first_tick_in(TaskState::Running, vec![], |runner, _, id| {
         runner.resume(id).unwrap();
     });
     let task = c.runner.create("stop during resume").unwrap();
@@ -1018,14 +1016,14 @@ fn cancel_cannot_report_success_while_a_resumed_task_is_running() {
 
 #[test]
 fn an_immediate_answer_cannot_leave_a_running_task_marked_as_waiting() {
-    let c = on_first_tick_in(
+    let (c, answer_if_waiting) = on_first_tick_in(
         TaskState::WaitingUser,
         vec![tool_call("ask_user", json!({"question":"which file?"}))],
         |runner, _, id| runner.answer_question(id, "one.txt").unwrap(),
     );
     let task = c.runner.create("choose a file").unwrap();
     c.runner.step(&task.id).unwrap();
-    let _ = c.runner.tool_ctx(&task).clock.now();
+    answer_if_waiting();
     let row = c.store.task(&task.id).unwrap().unwrap();
     assert_eq!(row.state, "running");
     assert!(row.waiting_since.is_none());

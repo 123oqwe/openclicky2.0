@@ -102,7 +102,7 @@ const T = window.__TAURI__;
     // created once per id and patched in place; the host is never emptied.
     const lastMsg = new Map();   // id -> 最近一条 TaskUpdated.message
     const expanded = new Set();  // 详情 打开着的任务
-    const cards = new Map();     // id -> { node, parts, approval, pendingSig, actionsSig }
+    const cards = new Map();
     const LIVE = ['running', 'queued', 'waiting_user', 'waiting_approval'];
     const PILL = {
       waiting_approval: 'warn',
