@@ -372,10 +372,13 @@ impl TaskRunner {
             task.error_code = None;
             task.result = None;
             self.persist(&mut task, TaskState::Running, None, None)?;
-        } else if !matches!(
-            task.state,
-            TaskState::Running | TaskState::WaitingApproval | TaskState::WaitingUser
-        ) {
+        } else if task.state == TaskState::WaitingApproval {
+            return Ok(Some(StepOutcome {
+                state: task.state,
+                tool: task.checkpoint.pending_call.map(|pending| pending.name),
+                message: "等待批准".into(),
+            }));
+        } else if !matches!(task.state, TaskState::Running | TaskState::WaitingUser) {
             return Err(Error::State(format!(
                 "任务处于 {} 状态，不能执行",
                 task.state.as_str()
@@ -397,14 +400,6 @@ impl TaskRunner {
             }));
         }
 
-        // A pending approval must be resolved before anything else runs.
-        if let Some(pending) = task.checkpoint.pending_call.clone() {
-            if !self.still_owns(&task)? {
-                return Ok(None);
-            }
-            return self.resume_pending(&mut task, pending);
-        }
-
         let now = self.deps.clock.now();
         let budget_ok = self.deps.usage.can_start(now)?;
         if !budget_ok {
@@ -422,6 +417,9 @@ impl TaskRunner {
             }));
         }
 
+        if let Some(pending) = task.checkpoint.pending_call.clone() {
+            return self.resume_pending(&mut task, pending);
+        }
         if !self.still_owns(&task)? {
             return Ok(None);
         }
@@ -516,8 +514,40 @@ impl TaskRunner {
         }))
     }
 
+    fn missing_accessibility(&self, risk: Risk) -> bool {
+        risk != Risk::Read && !self.deps.permissions.accessibility()
+    }
+
+    fn wait_for_permission(
+        &self,
+        task: &mut Task,
+        pending: PendingCall,
+    ) -> Result<Option<StepOutcome>> {
+        let name = pending.name.clone();
+        task.checkpoint.pending_call = Some(pending);
+        self.persist(
+            task,
+            TaskState::WaitingApproval,
+            None,
+            Some(crate::error::TaskCode::Permission.as_str().into()),
+        )?;
+        Ok(Some(StepOutcome {
+            state: task.state,
+            tool: Some(name),
+            message: "辅助功能权限已被撤销，等待恢复".into(),
+        }))
+    }
+
     fn resume_pending(&self, task: &mut Task, pending: PendingCall) -> Result<Option<StepOutcome>> {
         let risk = self.deps.tools.risk_of(&pending.name, &pending.args);
+        let revoked = self.missing_accessibility(risk);
+        if !self.still_owns(task)? {
+            return Ok(None);
+        }
+        if revoked {
+            consume_grant(task, &pending.name, &pending.args);
+            return self.wait_for_permission(task, pending);
+        }
         let now = self.deps.clock.now();
         let approvals = self.approvals_from(task, &pending.name, &pending.args);
         let call = self.call_context(task, &pending.name, &pending.args, risk);
@@ -703,22 +733,8 @@ impl TaskRunner {
         let risk = self.deps.tools.risk_of(&name, &args);
 
         // Re-check the OS permissions before every state-changing call (INV-7).
-        if !matches!(risk, Risk::Read) && !self.deps.permissions.accessibility() {
-            task.checkpoint.pending_call = Some(PendingCall {
-                name: name.clone(),
-                args,
-            });
-            self.persist(
-                task,
-                TaskState::WaitingApproval,
-                None,
-                Some(crate::error::TaskCode::Permission.as_str().into()),
-            )?;
-            return Ok(Some(StepOutcome {
-                state: task.state,
-                tool: Some(name),
-                message: "辅助功能权限已被撤销，等待恢复".into(),
-            }));
+        if self.missing_accessibility(risk) {
+            return self.wait_for_permission(task, PendingCall { name, args });
         }
 
         let now = self.deps.clock.now();
@@ -1113,7 +1129,11 @@ impl TaskRunner {
     /// argument digest and removed once that call has run.
     pub fn approve(&self, task_id: &str) -> Result<()> {
         let mut task = self.get(task_id)?;
-        if let Some(pending) = task.checkpoint.pending_call.clone() {
+        if let Some(pending) = &task.checkpoint.pending_call {
+            let risk = self.deps.tools.risk_of(&pending.name, &pending.args);
+            if task.state == TaskState::WaitingApproval && self.missing_accessibility(risk) {
+                return Err(Error::NoPermission(crate::Permission::Accessibility));
+            }
             let key = grant_key(&pending.name, &pending.args);
             if !task.checkpoint.actions.iter().any(|x| x == &key) {
                 task.checkpoint.actions.push(key);
