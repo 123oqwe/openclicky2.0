@@ -129,17 +129,26 @@ enum Command {
     /// Approve a pending call. For routines, the next desktop or daemon tick continues it.
     Approve {
         id: String,
+        /// Step shown by `openclicky tasks` for this pending call.
+        #[arg(long)]
+        step: i64,
     },
     /// Say Not now: the task pauses instead of asking again for 30 minutes.
     Deny {
         id: String,
+        /// Step shown by `openclicky tasks` for this pending call.
+        #[arg(long)]
+        step: i64,
     },
     /// Record an answer. For routines, the next desktop or daemon tick continues the task.
     Answer {
         id: String,
         text: String,
+        /// Step shown by `openclicky tasks` for this question.
+        #[arg(long)]
+        step: i64,
     },
-    /// List the tasks, newest first, so an id can be found without remembering it.
+    /// List tasks newest first. Waiting tasks include the --step needed to reply.
     Tasks {
         /// Only the ones in this state, e.g. waiting_approval.
         #[arg(long)]
@@ -397,8 +406,8 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Task { goal, dry_run } => task(&app, &goal, dry_run),
-        Command::Approve { id } => verdict(&app, &id, true),
-        Command::Deny { id } => verdict(&app, &id, false),
+        Command::Approve { id, step } => verdict(&app, &id, step, true),
+        Command::Deny { id, step } => verdict(&app, &id, step, false),
         Command::Tasks { state } => {
             let rows = app.store.list_tasks(state.as_deref())?;
             if rows.is_empty() {
@@ -407,13 +416,14 @@ fn main() -> anyhow::Result<()> {
             }
             for t in rows {
                 let goal: String = t.goal.chars().take(60).collect();
-                println!("{}\t{}\t{}", t.id, t.state, goal);
+                let step = reply_step(&t.state, t.steps_done);
+                println!("{}\t{}\t{goal}{step}", t.id, t.state);
             }
             Ok(())
         }
-        Command::Answer { id, text } => {
+        Command::Answer { id, text, step } => {
             let runner = runner_for(&app, app.paths.workspace_dir(), Arc::new(NoChat))?;
-            runner.reply_for_dispatch(&id, WaitingResponse::Answer(&text))?;
+            runner.reply_for_dispatch(&id, step, WaitingResponse::Answer(&text))?;
             println!("answered: {id}");
             Ok(())
         }
@@ -1140,18 +1150,20 @@ fn runner_for(
     Ok(TaskRunner::new(agent_deps))
 }
 
-/// Approve or deny the call a task is waiting on.
-///
-/// Without this the terminal was a dead end: a task that reached `WaitingApproval`
-/// had nobody to answer it, because only the window could (#57). The work is the
-/// runner's; this is the door.
-fn verdict(app: &App, id: &str, approve: bool) -> anyhow::Result<()> {
+fn reply_step(state: &str, step: i64) -> String {
+    match state {
+        "waiting_approval" | "waiting_user" => format!("\t--step {step}"),
+        _ => String::new(),
+    }
+}
+
+fn verdict(app: &App, id: &str, step: i64, approve: bool) -> anyhow::Result<()> {
     let runner = runner_for(app, app.paths.workspace_dir(), Arc::new(NoChat))?;
     if approve {
-        runner.reply_for_dispatch(id, WaitingResponse::Approve)?;
+        runner.reply_for_dispatch(id, step, WaitingResponse::Approve)?;
         println!("approved: {id}");
     } else {
-        runner.reply_for_dispatch(id, WaitingResponse::Deny)?;
+        runner.reply_for_dispatch(id, step, WaitingResponse::Deny)?;
         println!("denied: {id}");
     }
     Ok(())
@@ -1176,7 +1188,8 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
     }
     let cancel = std::sync::Arc::new(CancelToken::new());
     let done = runner.run_with_input(&t.id, &cancel, TaskInput::Manual)?;
-    println!("state: {:?}", done.state);
+    let step = reply_step(done.state.as_str(), done.steps_done);
+    println!("state: {:?}{step}", done.state);
     if let Some(r) = done.result {
         println!("result: {r}");
     }

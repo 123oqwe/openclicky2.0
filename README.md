@@ -90,6 +90,17 @@ Relaunch the app after CLI changes.
 provider and may cost money. See [compatible endpoints](docs/07-compatible-endpoints.md)
 for the API routes and speech settings.
 
+### Reply to a waiting task
+
+Run `openclicky tasks` to find the task ID and its current `--step`. Check
+the pending request before you reply. For example, if the question you saw
+was at step 3, run `openclicky answer TASK_ID "notes.txt" --step 3`. Use the
+same flag with `approve` or `deny`. Update older scripts to pass the step
+you reviewed. If the task has moved on, review the new request first.
+
+A scheduled task continues on the next desktop or daemon tick after an
+approval or answer, subject to the usage budget. Denying pauses that run.
+
 ### 首次使用排查
 
 - `openclicky app` 提示找不到桌面端时，先看安装输出。只装好 CLI 也能跑 `doctor`。

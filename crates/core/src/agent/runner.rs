@@ -1179,19 +1179,29 @@ impl TaskRunner {
         s
     }
 
-    /// Apply a response only to the step the user saw.
-    pub fn respond(&self, task_id: &str, step: i64, response: WaitingResponse<'_>) -> Result<()> {
+    fn task_at_step(&self, task_id: &str, step: i64) -> Result<Task> {
         let task = self.get(task_id)?;
         if task.steps_done != step {
             return Err(Error::State("任务状态已更改，请刷新后重试".into()));
         }
+        Ok(task)
+    }
+
+    /// Apply a response only to the step the user saw.
+    pub fn respond(&self, task_id: &str, step: i64, response: WaitingResponse<'_>) -> Result<()> {
+        let task = self.task_at_step(task_id, step)?;
         self.apply_response(task, response, &self.instance)
     }
 
     /// Record a CLI decision without a provider. Only a scheduled task can
     /// hand its continuation to the next desktop or daemon tick.
-    pub fn reply_for_dispatch(&self, task_id: &str, response: WaitingResponse<'_>) -> Result<()> {
-        let task = self.get(task_id)?;
+    pub fn reply_for_dispatch(
+        &self,
+        task_id: &str,
+        step: i64,
+        response: WaitingResponse<'_>,
+    ) -> Result<()> {
+        let task = self.task_at_step(task_id, step)?;
         let link = task.checkpoint.routine_id.as_deref();
         let owner = if link.is_some_and(|id| !id.is_empty()) {
             ROUTINE_REPLY
