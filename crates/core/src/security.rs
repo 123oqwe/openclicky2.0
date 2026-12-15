@@ -225,7 +225,13 @@ pub fn approval_fields(args: &serde_json::Value, budget: usize) -> (String, usiz
             }
         }
     } else {
-        return (render_argument(args), 0);
+        let rendered = render_argument(args);
+        let width = rendered.chars().count();
+        if width > budget {
+            hidden = width;
+        } else {
+            lines.push(rendered);
+        }
     }
     (lines.join("\n"), hidden)
 }
