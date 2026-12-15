@@ -696,7 +696,11 @@ mod tests {
             );
             let stored = store.routines().unwrap();
             assert_eq!(stored[0].failures, 2, "{state:?}");
-            assert_eq!(stored[0].last_result.as_deref(), Some("第二次"), "{state:?}");
+            assert_eq!(
+                stored[0].last_result.as_deref(),
+                Some("第二次"),
+                "{state:?}"
+            );
         }
 
         assert_eq!(

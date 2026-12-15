@@ -1241,10 +1241,7 @@ fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
                         .or_else(|| done.result.clone())
                         .unwrap_or_else(|| format!("{:?}", done.state));
                     if let Err(e) = openclicky_core::routines::record_outcome(
-                        &app.store,
-                        &routine,
-                        done.state,
-                        &outcome,
+                        &app.store, &routine, done.state, &outcome,
                     ) {
                         eprintln!("could not save the routine outcome ({})", e.code());
                     }
