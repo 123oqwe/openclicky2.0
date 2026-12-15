@@ -397,9 +397,11 @@ pub const GRANT_KIND: &str = "grant";
 ///
 /// Only rows that recorded a count contribute: a provider that said nothing is not a
 /// zero, and adding it as one would make "no answer" and "a free answer" look the same.
-pub fn token_totals(rows: &[UsageRow]) -> (u32, u32) {
+/// `None` means no row carried a count at all, so a silent provider is not a zero report.
+pub fn token_report(rows: &[UsageRow]) -> Option<(u32, u32)> {
     let mut input = 0u64;
     let mut output = 0u64;
+    let mut reported = false;
     for row in rows {
         let Some(meta) = row.meta_json.as_deref() else {
             continue;
@@ -407,19 +409,25 @@ pub fn token_totals(rows: &[UsageRow]) -> (u32, u32) {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(meta) else {
             continue;
         };
-        input += value
-            .get("input_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        output += value
-            .get("output_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+        if let Some(v) = value.get("input_tokens").and_then(|v| v.as_u64()) {
+            input += v;
+            reported = true;
+        }
+        if let Some(v) = value.get("output_tokens").and_then(|v| v.as_u64()) {
+            output += v;
+            reported = true;
+        }
     }
-    (
-        input.min(u32::MAX as u64) as u32,
-        output.min(u32::MAX as u64) as u32,
-    )
+    reported.then(|| {
+        (
+            input.min(u32::MAX as u64) as u32,
+            output.min(u32::MAX as u64) as u32,
+        )
+    })
+}
+
+pub fn token_totals(rows: &[UsageRow]) -> (u32, u32) {
+    token_report(rows).unwrap_or((0, 0))
 }
 
 pub fn unpaid_units(rows: &[UsageRow]) -> f64 {
@@ -782,6 +790,52 @@ mod tests {
             )
             .unwrap();
         assert_eq!(token_totals(&rows), (1_000, 250));
+    }
+
+    #[test]
+    fn a_silent_provider_is_not_a_zero_token_report() {
+        let store = std::sync::Arc::new(Store::open_memory().unwrap());
+        let clock = std::sync::Arc::new(TestClock::new());
+        let m = UsageMeter::new(
+            store.clone(),
+            clock.clone(),
+            Weights::default(),
+            10.0,
+            100.0,
+        );
+        let now = clock.now();
+        let priced = MeterInput {
+            kind: UsageKind::Voice,
+            task_id: None,
+            session_id: Some("s1".into()),
+            step: None,
+            started_at: now,
+            now,
+            outcome: UsageOutcome::Completed,
+            task_already_charged: false,
+            tokens: Some((1_000, 250)),
+        };
+        let silent = MeterInput {
+            tokens: None,
+            ..priced.clone()
+        };
+        m.meter(&silent).unwrap();
+        let rows = store
+            .usage_between(
+                now - chrono::Duration::hours(1),
+                now + chrono::Duration::hours(1),
+            )
+            .unwrap();
+        assert_eq!(token_report(&rows), None, "nothing reported is not a zero");
+
+        m.meter(&priced).unwrap();
+        let rows = store
+            .usage_between(
+                now - chrono::Duration::hours(1),
+                now + chrono::Duration::hours(1),
+            )
+            .unwrap();
+        assert_eq!(token_report(&rows), Some((1_000, 250)));
     }
 
     #[test]
