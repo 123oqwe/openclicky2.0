@@ -1271,6 +1271,45 @@ fn a_manual_retry_cannot_count_a_failed_routine_twice() {
     assert_eq!((row.run_count, row.failures), (1, 1));
 }
 
+#[test]
+fn the_routine_verdict_survives_a_failed_read_after_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let store = Arc::new(Store::open(&path).unwrap());
+    let c = script_configured(store, dir, vec![], |deps| {
+        let store = deps.store.clone();
+        deps.events = Some(Arc::new(move |event| {
+            if let openclicky_core::AppEvent::TaskUpdated {
+                state: TaskState::Failed,
+                ..
+            } = event
+            {
+                store.close().unwrap();
+            }
+        }));
+    });
+    let id = enqueue_due_routine(&c, 1);
+    let err = c.runner.run(&id, &Default::default()).unwrap_err();
+    assert!(matches!(err, openclicky_core::Error::Store(_)));
+    c.store.reopen(&path).unwrap();
+    assert_eq!(c.runner.get(&id).unwrap().state, TaskState::Failed);
+    let row = &c.store.routines().unwrap()[0];
+    assert_eq!(row.failures, 2);
+    assert_eq!(row.last_result.as_deref(), Some("E_INTERNAL"));
+}
+
+#[test]
+fn canceling_a_routine_frees_its_next_slot_without_a_strike() {
+    let c = script(vec![]);
+    let id = enqueue_due_routine(&c, 1);
+    c.runner.cancel(&id).unwrap();
+    c.clock.set(c.clock.now_utc() + chrono::Duration::minutes(30));
+    let fired = tick_routines(&c);
+    assert_eq!(fired.len(), 1);
+    assert_ne!(fired[0].1, id);
+    assert_eq!(c.store.routines().unwrap()[0].failures, 1);
+}
+
 fn enqueue_due_routine(c: &Ctx, failures: i64) -> String {
     use openclicky_core::routines;
     let now = c.clock.now_utc().with_timezone(&chrono::Local);
