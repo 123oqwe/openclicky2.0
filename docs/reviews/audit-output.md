@@ -62,7 +62,7 @@
 | 09 端到端执行设计 | PASS | — |
 | 10 状态机 | PASS | — |
 | 11 算法与规则 | FAIL | A-11, 路由, merge_partial |
-| 12 并发/取消/资源 | PARTIAL | epoch |
+| 12 并发/取消/资源 | PASS | — |
 | 13 错误与恢复 | PASS | — |
 | 14 前端与多端状态 | PASS | — |
 | 15 安全与隐私设计 | PASS | — |
@@ -128,4 +128,4 @@
 | 23 AI-3 task/trial 口径 | FAIL | task, trial, n/N |
 | 24 AI-4 评分器验证 | PASS | — |
 
-**合计：85/103 PASS；PARTIAL 14；FAIL 4**
+**合计：86/103 PASS；PARTIAL 13；FAIL 4**

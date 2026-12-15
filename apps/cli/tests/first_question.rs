@@ -32,6 +32,55 @@ fn a_first_typed_question_explains_how_to_add_the_key() {
 }
 
 #[test]
+fn remember_refuses_unsafe_lines_and_forget_can_remove_a_hidden_one() {
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let profile = Paths::resolve(Some(root.path()))
+        .memory_dir()
+        .join("profile.md");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_openclicky"))
+            .arg("--data-dir")
+            .arg(root.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let assert_hidden = |out: &std::process::Output, hidden: &str| {
+        for stream in [&out.stdout, &out.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains(hidden));
+        }
+    };
+    let path = r"C:\notes\drafts";
+    assert!(run(&["remember", path]).status.success());
+    assert_eq!(fs::read_to_string(&profile).unwrap(), path);
+    let too_long = "长".repeat(201);
+    for (line, hidden) in [
+        ("token=fixture-marker", "fixture-marker"),
+        ("line-fixture\nline-fixture", "line-fixture"),
+        (too_long.as_str(), "长长"),
+    ] {
+        let out = run(&["remember", line]);
+        assert!(!out.status.success(), "remember accepted {line:?}");
+        assert_hidden(&out, hidden);
+        assert_eq!(fs::read_to_string(&profile).unwrap(), path);
+    }
+
+    let legacy = format!("{path}\nold token=fixture-marker");
+    fs::write(&profile, &legacy).unwrap();
+    let listed = run(&["memory"]);
+    assert!(listed.status.success());
+    assert_hidden(&listed, "fixture-marker");
+    assert!(String::from_utf8_lossy(&listed.stdout).contains(path));
+    assert_eq!(fs::read_to_string(&profile).unwrap(), legacy);
+    let forgotten = run(&["forget", "token=fixture-marker"]);
+    assert!(forgotten.status.success());
+    assert_hidden(&forgotten, "fixture-marker");
+    assert_eq!(fs::read_to_string(&profile).unwrap(), path);
+}
+
+#[test]
 fn concurrent_provider_writes_are_refused_while_doctor_still_works() {
     use openclicky_platform::singleton::Singleton;
     use std::fs;

@@ -127,13 +127,8 @@ pub(crate) struct AppState {
     /// Needed to replace a global shortcut when the config changes; a command
     /// only holds its own state.
     app: tauri::AppHandle,
-    /// The dictation shortcut that is registered right now, so a save can take
-    /// it back before installing the new one.
-    dictation_shortcut: Arc<Mutex<Option<Shortcut>>>,
-    /// The talk shortcut that is registered right now, for the same reason.
-    talk_shortcut: Arc<Mutex<Option<Shortcut>>>,
-    /// A key change that arrived mid-utterance, waiting for the turn to end.
-    rebind: Arc<Mutex<Rebinder>>,
+    dictation_shortcut: Arc<Mutex<Rebinder>>,
+    talk_shortcut: Arc<Mutex<Rebinder>>,
     /// Serialises routine writes against a wipe: the flag alone says "a wipe started",
     /// not "no write is in flight".
     wipe_lock: Arc<Mutex<()>>,
@@ -472,9 +467,8 @@ fn build_state(
         wipe_lock: Arc::from(Mutex::new(())),
         dictation,
         app: app.clone(),
-        dictation_shortcut: Arc::from(Mutex::new(None)),
-        talk_shortcut: Arc::from(Mutex::new(None)),
-        rebind: Arc::from(Mutex::new(Rebinder::default())),
+        dictation_shortcut: Arc::default(),
+        talk_shortcut: Arc::default(),
         issues,
         config_issues: Arc::from(Mutex::from(from_config)),
     })
@@ -579,39 +573,9 @@ fn origin_disagreement(actual: (i32, i32), wanted: (i32, i32)) -> Option<String>
     ))
 }
 
-/// The config file is the source of truth for shortcuts, so a save has to take
-/// effect without a restart. Re-registering is best effort: a binding the
-/// system refuses leaves the previous one unbound rather than failing the save,
-/// which has already happened by the time this runs.
 pub(crate) fn reregister_dictation(state: &AppState, _saved_model: &str) {
     let requested = state.config.read().unwrap().shortcuts.dictation.clone();
-    let previous = *state.dictation_shortcut.lock().unwrap();
-    let Some(shortcut) = previous else { return };
-    if shortcut.to_string().eq_ignore_ascii_case(&requested) {
-        return;
-    }
-    let (maybe_next, fell_back) = dictation_shortcut(&requested);
-    let Some(next) = maybe_next else { return };
-    if next == shortcut {
-        return;
-    }
-    let _ = state.app.global_shortcut().unregister(shortcut);
-    match install_dictation_shortcut(&state.app, next, state.dictation.clone()) {
-        Ok(()) => {
-            *state.dictation_shortcut.lock().unwrap() = Some(next);
-            if fell_back {
-                let _ = state.app.emit(
-                    "error",
-                    format!("听写键 {requested} 系统不认，已改用 {DICTATION_FALLBACK}。"),
-                );
-            }
-        }
-        Err(e) => {
-            let _ = state
-                .app
-                .emit("error", format!("听写键改成 {requested} 失败：{e}"));
-        }
-    }
+    ShortcutKind::Dictation.request(state, requested);
 }
 
 pub(crate) fn permission_snapshot() -> serde_json::Value {
@@ -691,77 +655,76 @@ fn install_talk_shortcut(
     shortcut: Shortcut,
     engine: Arc<VoiceEngine>,
 ) -> Result<(), String> {
-    let release_engine = engine.clone();
-    let handle = app.clone();
-    let recording = Arc::from(AtomicBool::default());
-    let trail = Arc::from(Mutex::from(openclicky_core::geom::Trail::default()));
+    let binding = app.state::<AppState>().talk_shortcut.clone();
     app.global_shortcut()
-        .on_shortcut(shortcut, move |app, _s, event| match event.state() {
-            ShortcutState::Pressed => {
-                trail.lock().unwrap().points.clear();
-                recording.store(true, Ordering::SeqCst);
-                let flag = recording.clone();
-                let points = trail.clone();
-                let app_handle = app.clone();
-                std::thread::spawn(move || {
-                    while flag.load(Ordering::SeqCst) {
-                        if let Ok(p) = app_handle.cursor_position() {
-                            let scale = app_handle
-                                .primary_monitor()
-                                .ok()
-                                .flatten()
-                                .map(|m| m.scale_factor())
-                                .unwrap_or(1.0);
-                            points.lock().unwrap().push(openclicky_core::geom::Point {
-                                x: p.x / scale,
-                                y: p.y / scale,
-                            });
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(30));
-                    }
-                });
-                match release_engine.on_hotkey_down() {
-                    Ok(()) => {
+        .on_shortcut(shortcut, move |app, key, event| {
+            let Some(press) = binding.lock().unwrap().event(*key, event.state()) else {
+                return;
+            };
+            match event.state() {
+                ShortcutState::Pressed => {
+                    let start_recording = || {
+                        engine.on_hotkey_down()?;
                         let _ = app.emit("recording", true);
-                    }
-                    Err(e) => {
-                        recording.store(false, Ordering::SeqCst);
+                        Ok(())
+                    };
+                    let start_sampler = |press: Arc<KeyPress>| {
+                        let app_handle = app.clone();
+                        std::thread::spawn(move || {
+                            while press.held.load(Ordering::SeqCst) {
+                                if let Ok(p) = app_handle.cursor_position() {
+                                    let scale = app_handle
+                                        .primary_monitor()
+                                        .ok()
+                                        .flatten()
+                                        .map(|m| m.scale_factor())
+                                        .unwrap_or(1.0);
+                                    let point = openclicky_core::geom::Point {
+                                        x: p.x / scale,
+                                        y: p.y / scale,
+                                    };
+                                    press.trail.lock().unwrap().push(point);
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(30));
+                            }
+                        });
+                    };
+                    if let Err(e) = press.start_talk(start_sampler, start_recording) {
+                        ShortcutKind::Talk.finish_press(app, &press);
                         let _ = app.emit("recording", false);
                         let _ = app.emit("error", e.user_message());
                     }
                 }
-            }
-            ShortcutState::Released => {
-                recording.store(false, Ordering::SeqCst);
-                let _ = app.emit("recording", false);
-                let engine = release_engine.clone();
-                let handle = handle.clone();
-                let sampled = trail.lock().unwrap().clone();
-                std::thread::spawn(move || {
-                    let outcome = engine.on_hotkey_up_with_trail(Some(sampled), false);
-                    // The turn is over, so a key change that waited for it applies now.
-                    apply_pending_talk(&handle.state::<AppState>());
-                    match outcome {
-                        // 「说一句就办」: an imperative becomes a task and the
-                        // answer bubble stays empty, because a sentence like
-                        // that has no answer to show.
-                        Ok(o) if matches!(o.task_input, TaskInput::Spoken(_)) => {
-                            let state = handle.state::<AppState>();
-                            match state.runner.create(&o.transcript) {
-                                Ok(task) => spawn_run(&state, task.id, o.task_input),
-                                Err(e) => {
-                                    let _ = handle.emit("error", e.user_message());
+                ShortcutState::Released => {
+                    let handle = app.clone();
+                    let sampled = press.trail.lock().unwrap().clone();
+                    let release = engine.prepare_hotkey_release(sampled);
+                    ShortcutKind::Talk.finish_press(app, &press);
+                    let _ = app.emit("recording", false);
+                    std::thread::spawn(move || {
+                        let outcome = release();
+                        match outcome {
+                            // 「说一句就办」: an imperative becomes a task and the
+                            // answer bubble stays empty, because a sentence like
+                            // that has no answer to show.
+                            Ok(o) if matches!(o.task_input, TaskInput::Spoken(_)) => {
+                                let state = handle.state::<AppState>();
+                                match state.runner.create(&o.transcript) {
+                                    Ok(task) => spawn_run(&state, task.id, o.task_input),
+                                    Err(e) => {
+                                        let _ = handle.emit("error", e.user_message());
+                                    }
                                 }
                             }
+                            Ok(o) => {
+                                let _ = handle.emit("answer", o.answer_text);
+                            }
+                            Err(e) => {
+                                let _ = handle.emit("error", e.user_message());
+                            }
                         }
-                        Ok(o) => {
-                            let _ = handle.emit("answer", o.answer_text);
-                        }
-                        Err(e) => {
-                            let _ = handle.emit("error", e.user_message());
-                        }
-                    }
-                });
+                    });
+                }
             }
         })
         .map_err(|e| format!("registering {shortcut:?} failed: {e}"))
@@ -778,100 +741,209 @@ fn already_bound(previous: Option<Shortcut>, requested: &str) -> bool {
     }
 }
 
-/// The same contract as `reregister_dictation`, for the talk key.
-/// What to do with a key change that arrives while the engine is mid-utterance.
-///
-/// Unregistering a shortcut the user is holding drops the handler that would receive
-/// `Released`: `on_hotkey_up` never runs, the trail sampler keeps running and the
-/// microphone stays open. So the request waits, and the end of the turn applies it.
+#[derive(Default)]
+struct KeyPress {
+    held: AtomicBool,
+    trail: Mutex<openclicky_core::geom::Trail>,
+}
+
+impl KeyPress {
+    fn start_talk(
+        self: &Arc<Self>,
+        start_sampler: impl FnOnce(Arc<Self>),
+        start_recording: impl FnOnce() -> openclicky_core::Result<()>,
+    ) -> openclicky_core::Result<()> {
+        start_sampler(self.clone());
+        start_recording()
+    }
+}
+
+#[derive(Default)]
+enum BindingPhase {
+    #[default]
+    Idle,
+    Held(Arc<KeyPress>),
+    Replacing,
+}
+
+/// A press and a save compete for the same binding. The winner reserves it
+/// before dropping the lock to open the microphone or call the native plugin.
 #[derive(Default)]
 struct Rebinder {
+    bound: Option<Shortcut>,
+    phase: BindingPhase,
     pending: Option<String>,
 }
 
 impl Rebinder {
-    /// Returns the spec to apply now, or `None` when the request has to wait.
-    fn request(&mut self, spec: String, busy: bool) -> Option<String> {
-        if busy {
-            self.pending = Some(spec);
+    fn event(&mut self, shortcut: Shortcut, edge: ShortcutState) -> Option<Arc<KeyPress>> {
+        if self.bound != Some(shortcut) {
             return None;
         }
-        self.pending = None;
+        match edge {
+            ShortcutState::Pressed => self.press(),
+            ShortcutState::Released => {
+                // Stop sampling now. Keep the binding until the engine takes the release.
+                let BindingPhase::Held(press) = &self.phase else {
+                    return None;
+                };
+                press
+                    .held
+                    .swap(false, Ordering::SeqCst)
+                    .then(|| press.clone())
+            }
+        }
+    }
+
+    fn press(&mut self) -> Option<Arc<KeyPress>> {
+        if !matches!(self.phase, BindingPhase::Idle) {
+            return None;
+        }
+        let press = Arc::new(KeyPress {
+            held: AtomicBool::new(true),
+            ..Default::default()
+        });
+        self.phase = BindingPhase::Held(press.clone());
+        Some(press)
+    }
+
+    fn key_up(&mut self) -> Option<Arc<KeyPress>> {
+        let BindingPhase::Held(press) = &self.phase else {
+            return None;
+        };
+        let press = press.clone();
+        press.held.store(false, Ordering::SeqCst);
+        self.phase = BindingPhase::Idle;
+        Some(press)
+    }
+
+    fn finish_press(&mut self, press: &Arc<KeyPress>) -> Option<String> {
+        if !matches!(&self.phase, BindingPhase::Held(current) if Arc::ptr_eq(current, press)) {
+            return None;
+        }
+        self.key_up()?;
+        self.release()
+    }
+
+    fn request(&mut self, spec: String) -> Option<String> {
+        // A save back to A must survive a replacement of A by B already in flight.
+        if !matches!(self.phase, BindingPhase::Replacing) && already_bound(self.bound, &spec) {
+            self.forget();
+            return None;
+        }
+        self.pending = Some(spec);
+        self.release()
+    }
+
+    fn release(&mut self) -> Option<String> {
+        let busy = !matches!(self.phase, BindingPhase::Idle);
+        if busy {
+            return None;
+        }
+        let spec = self.pending.take()?;
+        self.phase = BindingPhase::Replacing;
         Some(spec)
     }
 
-    /// The spec a finished turn should apply, if a save asked for one while it ran.
-    fn release(&mut self, busy: bool) -> Option<String> {
-        if busy {
-            return None;
-        }
-        self.pending.take()
+    fn applied(&mut self, bound: Option<Shortcut>) -> Option<String> {
+        self.bound = bound;
+        self.phase = BindingPhase::Idle;
+        self.release()
     }
 
-    /// Drop a request that is no longer what the user wants: a save that ends up at the
-    /// key already bound supersedes whatever an earlier save queued.
     fn forget(&mut self) {
         self.pending = None;
     }
 }
 
-fn apply_talk_spec(state: &AppState, requested: String) {
-    let previous = *state.talk_shortcut.lock().unwrap();
-    let (maybe_next, fell_back) = talk_shortcut(&requested);
-    let Some(next) = maybe_next else { return };
-    if previous == Some(next) {
-        if fell_back {
-            let _ = state.app.emit(
-                "error",
-                format!("提问键 {requested} 系统不认，已改用 {TALK_FALLBACK}。"),
-            );
-        }
-        return;
-    }
-    // Install first, take the old one back second: a refused key must not leave the user
-    // with no binding at all.
-    match install_talk_shortcut(&state.app, next, state.engine.clone()) {
-        Ok(()) => {
-            if let Some(old) = previous {
-                let _ = state.app.global_shortcut().unregister(old);
-            }
-            *state.talk_shortcut.lock().unwrap() = Some(next);
-            if fell_back {
-                let _ = state.app.emit(
-                    "error",
-                    format!("提问键 {requested} 系统不认，已改用 {TALK_FALLBACK}。"),
-                );
-            }
-        }
-        Err(e) => {
-            let _ = state
-                .app
-                .emit("error", format!("提问键改成 {requested} 失败：{e}"));
-        }
-    }
+#[derive(Clone, Copy)]
+enum ShortcutKind {
+    Talk,
+    Dictation,
 }
 
-/// A turn just ended: apply the key change a save asked for while it was running.
-fn apply_pending_talk(state: &AppState) {
-    // The utterance is over: a turn that ended in an error leaves the engine in a state
-    // other than Idle, and waiting for Idle would keep the request forever.
-    let pending = state.rebind.lock().unwrap().release(false);
-    if let Some(spec) = pending {
-        apply_talk_spec(state, spec);
+impl ShortcutKind {
+    fn binding(self, state: &AppState) -> &Mutex<Rebinder> {
+        match self {
+            Self::Talk => &state.talk_shortcut,
+            Self::Dictation => &state.dictation_shortcut,
+        }
+    }
+
+    fn request(self, state: &AppState, requested: String) {
+        let pending = self.binding(state).lock().unwrap().request(requested);
+        if let Some(spec) = pending {
+            self.apply(state, spec);
+        }
+    }
+
+    fn finish_press(self, app: &tauri::AppHandle, press: &Arc<KeyPress>) {
+        let state = app.state::<AppState>();
+        let pending = self.binding(&state).lock().unwrap().finish_press(press);
+        if let Some(spec) = pending {
+            // X11 needs the event pump that called us to process unregistration.
+            let app = app.clone();
+            std::thread::spawn(move || self.apply(&app.state::<AppState>(), spec));
+        }
+    }
+
+    fn apply(self, state: &AppState, mut spec: String) {
+        let binding = self.binding(state);
+        loop {
+            let previous = binding.lock().unwrap().bound;
+            let bound = self.replace(state, previous, &spec);
+            let pending = binding.lock().unwrap().applied(bound);
+            let Some(next) = pending else { return };
+            spec = next;
+        }
+    }
+
+    fn rebind_decision(self, previous: Option<Shortcut>, spec: &str) -> (Option<Shortcut>, bool) {
+        let (next, fell_back) = match self {
+            Self::Talk => talk_shortcut(spec),
+            Self::Dictation => dictation_shortcut(spec),
+        };
+        let change = next.filter(|key| previous.as_ref() != Some(key));
+        (change, fell_back && change.is_some())
+    }
+
+    fn replace(self, state: &AppState, previous: Option<Shortcut>, spec: &str) -> Option<Shortcut> {
+        let (change, notify_fallback) = self.rebind_decision(previous, spec);
+        let (label, fallback) = match self {
+            Self::Talk => ("提问键", TALK_FALLBACK),
+            Self::Dictation => ("听写键", DICTATION_FALLBACK),
+        };
+        let app = &state.app;
+        if let Some(next) = change {
+            let installed = match self {
+                Self::Talk => install_talk_shortcut(app, next, state.engine.clone()),
+                Self::Dictation => install_dictation_shortcut(app, next, state.dictation.clone()),
+            };
+            if let Err(e) = installed {
+                let _ = app.emit("error", format!("{label}改成 {spec} 失败：{e}"));
+                return previous;
+            }
+            if let Some(old) = previous {
+                if let Err(e) = app.global_shortcut().unregister(old) {
+                    let _ = app.global_shortcut().unregister(next);
+                    let _ = app.emit("error", format!("{label}改成 {spec} 失败：{e}"));
+                    return previous;
+                }
+            }
+        }
+        if notify_fallback {
+            let _ = app.emit(
+                "error",
+                format!("{label} {spec} 系统不认，已改用 {fallback}。"),
+            );
+        }
+        change.or(previous)
     }
 }
 
 pub(crate) fn reregister_talk(state: &AppState) {
     let requested = state.config.read().unwrap().shortcuts.talk.clone();
-    if already_bound(*state.talk_shortcut.lock().unwrap(), &requested) {
-        // A→B→A during one turn: the newest save wins, so the queued B is dropped.
-        state.rebind.lock().unwrap().forget();
-        return;
-    }
-    let busy = !matches!(state.engine.state(), openclicky_core::voice::State::Idle);
-    if let Some(spec) = state.rebind.lock().unwrap().request(requested, busy) {
-        apply_talk_spec(state, spec);
-    }
+    ShortcutKind::Talk.request(state, requested);
 }
 
 fn talk_shortcut(spec: &str) -> (Option<Shortcut>, bool) {
@@ -903,41 +975,44 @@ fn install_dictation_shortcut(
     shortcut: Shortcut,
     dictation: Arc<DictationEngine>,
 ) -> Result<(), String> {
-    let held = Arc::from(AtomicBool::new(false));
-    let release_held = held.clone();
-    let release_dictation = dictation.clone();
+    let binding = app.state::<AppState>().dictation_shortcut.clone();
     app.global_shortcut()
-        .on_shortcut(shortcut, move |app, _s, event| match event.state() {
-            ShortcutState::Pressed => {
-                if let Err(e) = dictation.start() {
-                    let _ = app.emit("error", e.user_message());
-                    return;
-                }
-                held.store(true, Ordering::SeqCst);
-                let flag = held.clone();
-                let ticker = dictation.clone();
-                let handle = app.clone();
-                std::thread::spawn(move || {
-                    while flag.load(Ordering::SeqCst) {
-                        std::thread::sleep(std::time::Duration::from_millis(700));
-                        if !flag.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        if let Err(e) = ticker.tick() {
-                            flag.store(false, Ordering::SeqCst);
-                            let _ = handle.emit("error", e.user_message());
-                        }
-                    }
-                });
-            }
-            ShortcutState::Released => {
-                release_held.store(false, Ordering::SeqCst);
-                match release_dictation.finish() {
-                    // A tap too short to contain a word is not an error worth
-                    // showing; anything else is.
-                    Err(openclicky_core::Error::TooShort) | Ok(_) => {}
-                    Err(e) => {
+        .on_shortcut(shortcut, move |app, key, event| {
+            let Some(press) = binding.lock().unwrap().event(*key, event.state()) else {
+                return;
+            };
+            match event.state() {
+                ShortcutState::Pressed => {
+                    if let Err(e) = dictation.start() {
+                        ShortcutKind::Dictation.finish_press(app, &press);
                         let _ = app.emit("error", e.user_message());
+                        return;
+                    }
+                    let ticker = dictation.clone();
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        while press.held.load(Ordering::SeqCst) {
+                            std::thread::sleep(std::time::Duration::from_millis(700));
+                            if !press.held.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if let Err(e) = ticker.tick() {
+                                let _ = handle.emit("error", e.user_message());
+                                break;
+                            }
+                        }
+                    });
+                }
+                ShortcutState::Released => {
+                    let outcome = dictation.finish();
+                    ShortcutKind::Dictation.finish_press(app, &press);
+                    match outcome {
+                        // A tap too short to contain a word is not an error worth
+                        // showing; anything else is.
+                        Err(openclicky_core::Error::TooShort) | Ok(_) => {}
+                        Err(e) => {
+                            let _ = app.emit("error", e.user_message());
+                        }
                     }
                 }
             }
@@ -1192,7 +1267,7 @@ fn main() {
             if let Some(shortcut) = maybe_shortcut {
                 match install_dictation_shortcut(app.handle(), shortcut, dictation.clone()) {
                     Ok(()) => {
-                        *registered_dictation.lock().unwrap() = Some(shortcut);
+                        registered_dictation.lock().unwrap().bound = Some(shortcut);
                         if fell_back {
                             let _ = app.emit(
                                 "error",
@@ -1233,7 +1308,7 @@ fn main() {
             }
             install_talk_shortcut(app.handle(), shortcut, engine.clone())?;
             // Recorded so a later save can take it back before installing the new one.
-            *talk_slot.lock().unwrap() = Some(shortcut);
+            talk_slot.lock().unwrap().bound = Some(shortcut);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1793,50 +1868,181 @@ mod shortcut_tests {
     use super::*;
 
     #[test]
+    fn the_talk_trail_starts_before_the_microphone_opens() {
+        use openclicky_core::geom::Point;
+
+        let press = Rebinder::default().press().unwrap();
+        let mut trail_at_start = None;
+        press
+            .start_talk(
+                |sampling| {
+                    let mut trail = sampling.trail.lock().unwrap();
+                    trail.push(Point::new(10.0, 20.0));
+                    trail.push(Point::new(30.0, 20.0));
+                    trail.push(Point::new(30.0, 40.0));
+                },
+                || {
+                    trail_at_start = Some(press.trail.lock().unwrap().clone());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(trail_at_start.unwrap().is_meaningful());
+    }
+
+    #[test]
+    fn a_pending_rebind_accepts_release_of_the_original_key() {
+        let original: Shortcut = "ctrl+alt+d".parse().unwrap();
+        let mut binding = Rebinder {
+            bound: Some(original),
+            ..Default::default()
+        };
+        let press = binding.event(original, ShortcutState::Pressed).unwrap();
+        assert!(binding.request("ctrl+alt+j".into()).is_none());
+        let released = binding.event(original, ShortcutState::Released).unwrap();
+        assert!(Arc::ptr_eq(&press, &released));
+        let pending = binding.finish_press(&released);
+        assert_eq!(pending.as_deref(), Some("ctrl+alt+j"));
+    }
+
+    #[test]
+    fn a_repeat_cannot_replace_the_held_press() {
+        let mut key = Rebinder::default();
+        let press = key.press().unwrap();
+        assert!(key.press().is_none());
+        assert_eq!(key.request("ctrl+alt+n".into()), None);
+        assert_eq!(key.release(), None);
+        assert!(Arc::ptr_eq(&key.key_up().unwrap(), &press));
+        assert!(!press.held.load(Ordering::SeqCst));
+        assert!(key.key_up().is_none());
+        assert_eq!(key.release().as_deref(), Some("ctrl+alt+n"));
+    }
+
+    #[test]
+    fn a_press_cannot_start_between_a_rebind_decision_and_unregister() {
+        let mut key = Rebinder::default();
+        assert_eq!(key.request("next".into()).as_deref(), Some("next"));
+        assert!(key.press().is_none());
+    }
+
+    #[test]
+    fn the_next_press_cannot_restart_the_old_sampler() {
+        let mut key = Rebinder::default();
+        let first = key.press().unwrap();
+        key.key_up().unwrap();
+        let next = key.press().unwrap();
+
+        assert!(!first.held.load(Ordering::SeqCst));
+        assert!(next.held.load(Ordering::SeqCst));
+        assert!(Arc::ptr_eq(&key.key_up().unwrap(), &next));
+    }
+
+    #[test]
+    fn only_the_matching_release_can_finish_a_press() {
+        let key: Shortcut = "ctrl+alt+d".parse().unwrap();
+        let other: Shortcut = "ctrl+alt+j".parse().unwrap();
+        let mut binding = Rebinder {
+            bound: Some(key),
+            ..Default::default()
+        };
+
+        let first = binding.event(key, ShortcutState::Pressed).unwrap();
+        assert!(binding.event(other, ShortcutState::Released).is_none());
+        assert!(first.held.load(Ordering::SeqCst));
+        let released = binding.event(key, ShortcutState::Released).unwrap();
+        assert!(Arc::ptr_eq(&released, &first));
+        assert!(!first.held.load(Ordering::SeqCst));
+        assert!(binding.event(key, ShortcutState::Released).is_none());
+        assert!(binding.event(key, ShortcutState::Pressed).is_none());
+        assert!(binding.finish_press(&released).is_none());
+
+        let second = binding.event(key, ShortcutState::Pressed).unwrap();
+        assert!(binding.request("ctrl+alt+j".into()).is_none());
+        assert!(binding.finish_press(&first).is_none());
+        assert!(second.held.load(Ordering::SeqCst));
+        let released = binding.event(key, ShortcutState::Released).unwrap();
+        assert!(Arc::ptr_eq(&released, &second));
+        let pending = binding.finish_press(&released);
+        assert_eq!(pending.as_deref(), Some("ctrl+alt+j"));
+        assert!(binding.applied(Some(other)).is_none());
+        assert!(binding.event(key, ShortcutState::Pressed).is_none());
+        assert!(binding.event(other, ShortcutState::Pressed).is_some());
+    }
+
+    #[test]
+    fn a_save_during_replacement_keeps_the_last_requested_key() {
+        let old: Shortcut = "ctrl+alt+d".parse().unwrap();
+        let new: Shortcut = "ctrl+alt+j".parse().unwrap();
+        let mut binding = Rebinder {
+            bound: Some(old),
+            ..Default::default()
+        };
+
+        let requested = binding.request("ctrl+alt+j".into());
+        assert_eq!(requested.as_deref(), Some("ctrl+alt+j"));
+        assert!(binding.request("ctrl+alt+t".into()).is_none());
+        assert!(binding.request("ctrl+alt+d".into()).is_none());
+        let pending = binding.applied(Some(new));
+        assert_eq!(pending.as_deref(), Some("ctrl+alt+d"));
+        assert!(binding.applied(Some(old)).is_none());
+        assert!(binding.event(old, ShortcutState::Pressed).is_some());
+    }
+
+    #[test]
     fn a_key_change_while_speaking_waits_for_the_turn_to_end() {
         // Unregistering a held key drops the handler that receives `Released`, so the
         // microphone never stops. The change waits instead, and the end of the turn
         // applies it -- the deferral is the whole point, so it is what gets tested.
         let mut rebinder = Rebinder::default();
+        rebinder.press().unwrap();
         assert_eq!(
-            rebinder.request("ctrl+alt+y".into(), true),
+            rebinder.request("ctrl+alt+y".into()),
             None,
             "a busy engine must not be re-bound under the user's finger"
         );
+        assert_eq!(rebinder.release(), None, "the key is still held");
+        rebinder.key_up().unwrap();
         assert_eq!(
-            rebinder.release(false),
+            rebinder.release(),
             Some("ctrl+alt+y".into()),
             "the pending change applies once the turn is over"
         );
-        assert_eq!(rebinder.release(false), None, "and only once");
+        assert_eq!(rebinder.release(), None, "and only once");
     }
 
     #[test]
     fn a_later_save_replaces_the_earlier_pending_one() {
         let mut rebinder = Rebinder::default();
-        rebinder.request("ctrl+alt+y".into(), true);
-        rebinder.request("ctrl+alt+u".into(), true);
-        assert_eq!(rebinder.release(false), Some("ctrl+alt+u".into()));
+        rebinder.press().unwrap();
+        assert!(rebinder.request("ctrl+alt+y".into()).is_none());
+        assert!(rebinder.request("ctrl+alt+u".into()).is_none());
+        rebinder.key_up().unwrap();
+        assert_eq!(rebinder.release(), Some("ctrl+alt+u".into()));
     }
 
     #[test]
     fn a_save_that_ends_at_the_bound_key_drops_the_queued_one() {
         // A→B→A during one turn: B was queued, then the user went back to A, which is
         // already installed. Applying B would undo the user's last decision.
-        let mut rebinder = Rebinder::default();
-        rebinder.request("ctrl+alt+y".into(), true);
-        rebinder.forget();
-        assert_eq!(rebinder.release(false), None);
+        let mut rebinder = Rebinder {
+            bound: Some("ctrl+alt+d".parse().unwrap()),
+            ..Default::default()
+        };
+        rebinder.press().unwrap();
+        assert!(rebinder.request("ctrl+alt+y".into()).is_none());
+        assert!(rebinder.request("ctrl+alt+d".into()).is_none());
+        rebinder.key_up().unwrap();
+        assert_eq!(rebinder.release(), None);
     }
 
     #[test]
     fn an_idle_engine_takes_the_change_immediately() {
         let mut rebinder = Rebinder::default();
         assert_eq!(
-            rebinder.request("ctrl+alt+y".into(), false),
+            rebinder.request("ctrl+alt+y".into()),
             Some("ctrl+alt+y".into())
         );
-        assert_eq!(rebinder.release(false), None, "nothing was deferred");
+        assert_eq!(rebinder.release(), None, "nothing was deferred");
     }
 
     fn card_row(state: &str, checkpoint_json: String) -> TaskRow {
@@ -1901,6 +2107,35 @@ mod shortcut_tests {
         let failure = serde_json::json!(task_view(&row, &tools));
         assert_eq!(failure["error_code"], "E_AUTH");
         assert!(failure["pending"].is_null());
+    }
+
+    #[test]
+    fn saving_an_unchanged_fallback_does_not_repeat_the_notice() {
+        let config = Config::default();
+        let custom: Shortcut = "ctrl+alt+j".parse().unwrap();
+        for (kind, spec, fallback) in [
+            (
+                ShortcutKind::Dictation,
+                &config.shortcuts.dictation,
+                DICTATION_FALLBACK,
+            ),
+            (ShortcutKind::Talk, &config.shortcuts.talk, TALK_FALLBACK),
+        ] {
+            let fallback: Shortcut = fallback.parse().unwrap();
+            assert_eq!(
+                kind.rebind_decision(Some(custom), spec),
+                (Some(fallback), true)
+            );
+            assert_eq!(
+                kind.rebind_decision(Some(fallback), "ctrl+alt+j"),
+                (Some(custom), false)
+            );
+            assert_eq!(
+                kind.rebind_decision(Some(fallback), spec),
+                (None, false),
+                "{spec} already uses the installed fallback"
+            );
+        }
     }
 
     #[test]

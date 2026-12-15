@@ -74,7 +74,7 @@
 | C-1 | 三平台同一代码基，不为某平台开分叉主干 | 单维护者无法维护 |
 | C-2 | 不依赖本仓库外的服务端 | 无法分发、无运维能力 |
 | C-3 | 密钥不进仓库/日志/崩溃报告/SQLite | 安全事故 |
-| C-4 | 只在用户按键瞬间采集屏幕；无后台截屏 | 信任崩塌（产品根基） |
+| C-4 | 只有 TR-02 列出的用户动作才能触发截屏。即使系统已授权，也禁止后台截屏 | 信任崩塌（产品根基） |
 | C-5 | 测试离线、确定、可重复 | 三平台 CI + 无密钥环境无法验证 |
 | C-6 | 模型供应商可替换（OpenAI / Anthropic / OpenAI 兼容） | 单点失败 |
 | C-7 | 单个安装包 ≤ 120MB，待机 RSS ≤ 220MB | 目标用户（普通电脑用户）可接受度 |
@@ -124,8 +124,8 @@ Tauri 2 壳 + Rust 核心 + 无框架 TypeScript；SQLite；TOML 配置；系统
 | TR | 派生自 | 一句话要求 | 责任组件 | 验证 |
 |---|---|---|---|---|
 | TR-01 | B1/B13 | 热键按下即开始、松开即提交、再按即打断 | `hotkey`,`voice` | TC-HK-*, TC-E2E-ASK-* |
-| TR-02 | B2,B19,C7 | 采集只能由按键开启，且一次会话只用本次截图 | `privacy`,`capture` | TC-SEC-001 |
-| TR-03 | B4 | 按住期间的鼠标轨迹必须并入参考图并带坐标 | `gesture` | TC-GEST-001 |
+| TR-02 | B2,B19,C4,C7 | 仅用户主动触发采集，每次提问只用本次截图 | `privacy`,`capture`,`voice` | TC-PRIV-001、TC-PRIV-002、TC-CAP-001 |
+| TR-03 | B4 | 按住期间的鼠标轨迹必须并入参考图并带坐标 | `gesture` | TC-GEST-001、TC-GEST-002 |
 | TR-04 | B5,P2 | 语言自动识别，中途换语言不失败 | `providers::stt` | TC-STT-002 |
 | TR-05 | B6 | 快/深模型自动路由，用户无选择器 | `router` | TC-RTE-001 |
 | TR-06 | B6 | 深答可跑数分钟且不被截断 | `providers`,`voice` | TC-PRV-004 |
@@ -133,7 +133,7 @@ Tauri 2 壳 + Rust 核心 + 无框架 TypeScript；SQLite；TOML 配置；系统
 | TR-08 | B9,B10,B11,B12 | 记住回答方式；看屏再给下一步；回看刚离开页面；读全文 | `prompt`,`memory`,`tools::html` | TC-PRM-003, TC-MEM-001 |
 | TR-09 | B16,B17 | 被策略拦下要直说；能回答自身状态 | `voice`,`config` | TC-ERR-005 |
 | TR-10 | B18 | 麦克风异常自动切换并说明；断网自动重连 | `audio`,`providers` | TC-AUD-002 |
-| TR-11 | C1–C9 | 打字提问、附件、草稿保留、滚动位置 | `ui`,`store` | TC-UI-003 |
+| TR-11 | C1–C9 | 打字提问（不录音，录屏获准且采集成功时附图）、附件、草稿保留、滚动位置 | `ui`,`store`,`voice` | TC-E2E-ASK-005、TC-E2E-ASK-009、TC-UI-003 |
 | TR-12 | D1–D4 | 指与画的协议、坐标换算、锚点跟随 | `annotations` | TC-ANNO-001…013 |
 | TR-13 | D5–D8 | 卡片/3D/回放/次数限制 | 延期到 v2.3（ADR-0015 Q8，规格保留） | — |
 | TR-14 | E1–E9 | 带做：命中推进、miss 释放、≤15 步、continue 门 | `walkthrough` | TC-WALK-001…005 |
@@ -148,7 +148,7 @@ Tauri 2 壳 + Rust 核心 + 无框架 TypeScript；SQLite；TOML 配置；系统
 | TR-23 | K1–K8 | 操作电脑（drive） | 裁剪为"工具 + 批准"，不做全局接管 | TC-POL-* |
 | TR-24 | L1–L9 | 定时任务语义（补跑一次、三连失败暂停、离线不计） | `routines` | TC-RTN-001…004 |
 | TR-25 | M1–M9 | 建议与下一步的打扰预算 | `suggest` | TC-SUG-001…004 |
-| TR-26 | N1–N5 | 记忆双文件、不截断偏好、可遗忘 | `memory` | TC-MEM-001…004 |
+| TR-26 | N1–N5 | 记忆双文件、不截断偏好、可遗忘 | `memory` | TC-MEM-001…004、TC-MEM-009、TC-MEM-015…018 |
 | TR-27 | Q2–Q6 | 用量语义：共用额度、百分比、10 秒、审批不计 | `usage` | TC-USE-001…006 |
 | TR-28 | S1–S5 | 隐私、删除、密钥 | `security`,`store` | TC-SEC-001…006 |
 | TR-29 | T1–T4 | 更新、单实例、自启 | `updater`,`singleton` | TC-APP-001/002 |
@@ -165,7 +165,7 @@ Tauri 2 壳 + Rust 核心 + 无框架 TypeScript；SQLite；TOML 配置；系统
 |---|---|---|---|---|---|---|
 | `voice.first_delta_ms` | 热键 release（UI 事件时间戳） | 首个 SSE delta 应用完成 | 每次提问 | 7 天 p50/p95 | p50 ≤ 1500ms / p95 ≤ 3500ms | `voice` |
 | `voice.first_audio_ms` | release | 扬声器首帧（播放器回调） | 每次提问 | 7 天 | p50 ≤ 2500ms / p95 ≤ 5000ms | `speech` |
-| `capture.duration_ms` | gate.open | 所有显示器 PNG 完成 | 每次采集 | 7 天 | p95 ≤ 250ms（4K×2） | `capture` |
+| `capture.duration_ms` | 目标起点为开启采集门禁。现有语音计时 `capture_ms` 起于松开热键处理，包含停止录音、预算及会话检查 | 所有显示器 JPEG 完成并关闭门禁 | 每次采集。当前只有语音成功路径记录该区间，打字路径未单独计时 | 7 天 | p95 ≤ 250ms（4K×2），验收需单独测采集区间 | `capture` |
 | `stt.latency_ms` | audio.stop | 转写返回 | 每次 | 7 天 | p50 ≤ 900ms（≤12s 音频） | `providers` |
 | `dictation.first_inject_ms` | 录音开始 | 首次注入完成 | 每次 | 7 天 | p50 ≤ 900ms | `dictation` |
 | `task.success_rate` | — | 完成/(完成+失败+取消) | 每任务 | 30 天 | ≥ 85%（基准 10 任务） | `agent` |
@@ -182,7 +182,7 @@ Tauri 2 壳 + Rust 核心 + 无框架 TypeScript；SQLite；TOML 配置；系统
 
 | 编号 | 约束 | 违反即阻断发布 |
 |---|---|---|
-| INV-1 | 未按键时屏幕采集次数 = 0 | ✅ |
+| INV-1 | 无用户动作不得开启采集门禁，未开门禁时屏幕采集次数 = 0 | ✅ |
 | INV-2 | 密钥明文不出现在日志/SQLite/导出物 | ✅ |
 | INV-3 | 不代填密码/验证码/卡号 | ✅ |
 | INV-4 | 删除账号后 OpenClicky 的数据目录与钥匙串中不再有可读用户内容；**系统级备份（Time Machine 等）与磁盘残留块不在保证范围**，必须在删除报告中逐项明示 | ✅ |
@@ -201,8 +201,8 @@ Tauri 2 壳 + Rust 核心 + 无框架 TypeScript；SQLite；TOML 配置；系统
 
 ```mermaid
 flowchart TB
-  U[用户] -- 按住热键 / 看屏幕上的指画 / 看 notch --> APP
-  APP[openclicky 桌面进程] -- HTTPS 请求+截图 --> LLM[(模型供应商)]
+  U[用户] -- 按住热键 / 发送文字 / 看屏幕上的指画 / 看 notch --> APP
+  APP[openclicky 桌面进程] -- HTTPS 请求，提问时采集成功则附图 --> LLM[(模型供应商)]
   APP -- 读取 --> SCREEN[显示器]
   APP -- 读取 --> MIC[麦克风]
   APP -- 写入文本/按键 --> FOCUS[当前聚焦应用]
@@ -236,7 +236,7 @@ flowchart TB
 
 | 数据 | 起点 | 是否出境 | 本机落地 | 保留 |
 |---|---|---|---|---|
-| 截图 | 按键瞬间 | ✅ 单次请求 | 仅内存，重绘缓存 30 秒，不落盘 | ≤ 30s |
+| 提问截图 | 提交语音或发送文字时，录屏权限检查通过后采集 | 采集成功后，每屏一张 JPEG 随问题发给配置的模型服务。语音转交任务时，任务模型也可收到本次截图 | 仅内存，不落盘 | ≤ 30s |
 | 麦克风音频 | 按键期间 | ✅ STT | 内存；失败可留 1 份重试 | ≤ 24h |
 | 转写文本 | STT | ✅ 作为用户消息 | SQLite | 至删除 |
 | 对话/任务 | 用户 + 模型 | ✅ | SQLite | 至删除 |
@@ -289,6 +289,8 @@ flowchart TB
 
 ### 07.1 流程 ASK（问屏幕）
 
+下图是语音提问成功的路径。按下热键开始录音，不截屏。松开提交后才检查录屏权限。打字提问见 TR-11。
+
 ```mermaid
 sequenceDiagram
   participant U as 用户
@@ -307,10 +309,14 @@ sequenceDiagram
   HK->>AUD: start()
   HK->>OR: state=Listening
   U->>HK: 松开
-  HK->>AUD: stop() → clip
-  HK->>G: open(Hotkey)
-  G->>CAP: capture_all()
-  CAP-->>OR: shots(2)
+  HK->>OR: 提交语音提问
+  OR->>AUD: stop() → clip
+  OR->>OR: 检查时长、预算、录屏权限
+  OR->>G: authorize(Hotkey)
+  G-->>OR: guard
+  OR->>CAP: capture_all(&guard)
+  CAP-->>OR: shots
+  OR->>OR: guard.close()
   OR->>STT: transcribe(clip)
   STT-->>OR: transcript
   OR->>P: complete_stream(prompt+images)
@@ -323,7 +329,11 @@ sequenceDiagram
   OR->>OV: clear()
 ```
 
-**各步失败去向**：`capture` 失败 → 无图回答 + 提示缺权限；`stt` 失败 → 最多重试 2 次（合计 3 次尝试）→ `E_SHORT/E_NET`；`chat` 失败 → 分类错误卡；`speech` 失败 → OS TTS → 剪贴板；`store` 失败 → 回答仍展示，标"未保存"。
+#### 语音提问各步失败去向
+
+录屏权限检查未通过时，语音提问返回 `E_PERM`，回到 Idle，不开启采集门禁。采集报错也会中止语音提问。两种情况都不转写、不向模型发送问题，用户可改用打字提问。
+
+`stt` 失败 → 最多重试 2 次（合计 3 次尝试）→ `E_SHORT/E_NET`；`chat` 失败 → 分类错误卡；`speech` 失败 → OS TTS → 剪贴板；`store` 失败 → 回答仍展示，标"未保存"。
 
 ### 07.2 流程 TASK（交办）
 
@@ -349,8 +359,9 @@ release → final transcribe → tail-correct(20s) → cleanup → dict-learning
 
 | 当前 | 事件 | 新状态 | 守卫 | 副作用 | 非法时 |
 |---|---|---|---|---|---|
-| Idle | 热键按下 | Listening | 权限就绪；无并行会话 | 开麦、overlay 波形 | `E_STATE` |
-| Listening | 松开 | Thinking | 时长 ≥ 200ms | 采集、STT | `E_SHORT`（回 Idle） |
+| Idle | 热键按下 | Listening | 麦克风可用，无并行会话 | 开麦、overlay 波形 | `E_STATE` |
+| Listening | 松开 | Thinking | 时长 ≥ 200ms | 检查预算和录屏权限，采集成功后转写 | `E_SHORT`（回 Idle） |
+| Thinking | 录屏权限检查未通过 | Idle | — | 不采集、不转写、不发送问题 | `E_PERM` |
 | Listening | 短按/Esc | Idle | — | 丢弃音频，不计费 | — |
 | Thinking | 首 delta | Speaking | 未取消 | 字幕、TTS 开始 | — |
 | Thinking | 取消 | Idle | — | 中止请求 | — |
@@ -366,7 +377,7 @@ release → final transcribe → tail-correct(20s) → cleanup → dict-learning
 | 语音会话 | 1 | 第二次按下 → 取消第一次 | 旧结果丢弃 |
 | 任务 | 3（写死，不可配） | 第 4 个直接拒绝，**不排队** | `E_QUEUE`/`E_BUDGET` |
 | 模型请求 | 4 | 排队 | 延迟上升 |
-| 截图 | 显示器数 | 并行后合并 | 单屏失败 → 用剩余屏 |
+| 提问截图 | 每次提问最多一次 `capture_all` | 按显示器汇总 | 采集报错时语音中止，打字继续但不附图 |
 | SQLite 写 | 1（Mutex） | busy 重试 3 次 | `E_STORE` |
 | 定时任务 | 1 线程，overlap=skip | 跳过本次 | 记 `skipped` |
 | 同一任务追加消息 | 顺序 | 入队 | 不并发跑轮次 |
@@ -415,7 +426,7 @@ release → final transcribe → tail-correct(20s) → cleanup → dict-learning
 |---|---|---|---|---|---|
 | `HttpTransport::post_json` | URL 合法 | 已取得响应（任意状态码） | 连接/DNS/TLS/超时 | 调用方给 | 幂等（GET 类）；POST 由上层决定 |
 | `post_json_stream` | — | 已建立流 | 同上 + 协议 | 首字节 30s | 不重试 |
-| `ScreenSource::capture_all(&CaptureGuard)` | 必须持有 `CaptureGuard`（类型级） | 至少一屏成功 | 无权限/无显示器/编码 | 1s/屏，总 1.5s | 可重试最多 2 次（合计 3 次尝试） |
+| `ScreenSource::capture_all(&CaptureGuard)` | 必须持有 `CaptureGuard`（类型级） | 每屏一张截图 | 无权限/无显示器/编码 | 1s/屏，总 1.5s | 每次提问最多调用一次，不自动重试 |
 | `AudioSource::start/stop` | 设备可用 | 已取得完整 PCM | 无权限/设备丢失 | — | start 幂等 |
 | `Transcriber::transcribe` | 音频 ≥ 200ms | 文本（可能空） | 供应商/音频 | 30s | 可重试最多 2 次（合计 3 次尝试） |
 | `ChatProvider::complete` | 有 key、有 model | 完整文本/工具调用 | 9 类（见 §13.1） | 180s | 仅可重试类 |
@@ -484,7 +495,7 @@ release → final transcribe → tail-correct(20s) → cleanup → dict-learning
 | 资产 | 威胁 | 谁能实施 | 影响 | 现有控制 |
 |---|---|---|---|---|
 | 屏幕内容 | 未授权采集 / 泄漏 | 本机其他进程、错误代码路径 | 极高（信任） | SEC-1, SEC-8 |
-| 麦克风音频 | 后台录音 | 同上 | 极高 | SEC-1（采集同门禁） |
+| 麦克风音频 | 后台录音 | 同上 | 极高 | 语音提问与听写由用户启动，打字提问不开麦 |
 | API 密钥 | 读取 / 日志泄漏 | 同用户进程、日志文件、崩溃报告 | 高（费用） | SEC-2, SEC-3 |
 | 用户文件 | 越界写/删 | 提示注入驱动的模型 | 极高 | SEC-4/5 |
 | 对话/记忆 | 本机明文被读 | 同用户进程 | 中 | 明示 + 可删除 |
@@ -495,7 +506,7 @@ release → final transcribe → tail-correct(20s) → cleanup → dict-learning
 
 | 编号 | 控制 | 执行点 | 验证用例 | 绕过后果 |
 |---|---|---|---|---|
-| SEC-1 | 采集门禁：唯一入口 + reason 枚举 + 计数可审计 | `privacy::CaptureGate` | TC-SEC-001 | 隐私事故 |
+| SEC-1 | 屏幕采集门禁，记录开启次数和最近一次原因 | `privacy::CaptureGate` | TC-PRIV-001、TC-PRIV-002 | 隐私事故 |
 | SEC-2 | 密钥只从钥匙串取，`Debug` 打码 | `platform::secrets`、`SecretString` | TC-SEC-006 | 泄漏 |
 | SEC-3 | 日志脱敏（5 类模式） | `security::redact`（**零调用点**，未接进任何日志路径） | TC-SEC-002 | 泄漏 |
 | SEC-4 | 工具风险分级 + 批准 | `tools::policy` | TC-POL-001…004 | 破坏数据 |
@@ -521,7 +532,7 @@ release → final transcribe → tail-correct(20s) → cleanup → dict-learning
 | 类别 | 例子 | 明确未执行？ | 自动重试 | 用户可见 | 证据 |
 |---|---|---|---|---|---|
 | 输入问题 | 太短、空音频、超长 | ✅ | ❌ | "按住的时间太短了" | `voice.cancel` |
-| 权限问题 | 缺屏幕录制/辅助功能 | ✅ | ❌ | 引导到系统设置 | `E_PERM` |
+| 权限问题 | 语音提问缺屏幕录制权限、操作缺辅助功能权限 | ✅ | ❌ | 引导到系统设置。打字提问缺录屏权限时可无图继续 | `E_PERM` |
 | 配置问题 | 无 key、无 model | ✅ | ❌ | 打开设置 | `E_NO_KEY` |
 | 暂时故障 | 429、5xx、超时 | ✅（请求未完成） | ✅ 最多重试 2 次（合计 3 次尝试） | "稍后自动重试" | `provider.retry` |
 | 地区拦截 | 403 + region 文案 | ✅ | ❌ | 建议换 provider | `E_REGION` |
@@ -905,26 +916,26 @@ Wayland 下启动时必须检测并显示"需要 X11 会话（或改用剪贴板
 | 来源 | 源 PRD B1、B13；ADR-0001 |
 | 规范性要求 | 当用户按下 talk 键且无进行中会话时，系统必须在 80ms 内进入 Listening 并开始录音；松开时若录音 ≥200ms 则进入 Thinking 并提交；若 <200ms 或按 Esc，则丢弃且**不计用量**。进行中再次按下时，必须先取消上一次（≤50ms 内停止播放与后续 delta），再进入 Listening。 |
 | 适用范围 | 三平台；`voice`、`hotkey`、`audio` |
-| 实现策略 | 全局热键注册（按 `Binding` 归一化去重）；`SessionGuard` 单飞；`CancelToken` 在每次 IO 边界检查 |
+| 实现策略 | `VoiceEngine` 在新按键开始录音时取消上一轮。每轮保留自己的取消标记，流式回调检查本轮标记。只有当前轮可以更新引擎状态 |
 | 保证边界 | 不保证热键在系统占用（如输入法拦截）时可用；不保证取消能撤回已发出的 HTTP 请求（仅忽略结果） |
 | 责任归属 | 实现 `voice`；集成壳层热键 |
-| 验证与证据 | TC-HK-001…004（解析/去重/双击）、TC-E2E-ASK-001（打断）、TC-USE-001（不计费） |
+| 验证与证据 | TC-HK-001…005（热键解析）、TC-HK-006 至 TC-HK-013（改绑、按键与备用键提示）、TC-E2E-ASK-006（199ms 短按，无采集、无用量）、TC-E2E-ASK-007（取消记账）、TC-E2E-ASK-008（停止播放）、TC-E2E-ASK-012（再次按下并松开）、TC-E2E-ASK-013 和 TC-E2E-ASK-014（取消或改用文字后松开）、TC-E2E-ASK-015 至 TC-E2E-ASK-017（指向与状态通知）、TC-E2E-ASK-018 和 TC-E2E-ASK-019（按键重复和松键回调延迟）、TC-E2E-ASK-020（回答生成后取消仍保留服务商报告的用量）。这些用例未验证 Esc、系统热键冲突或 80ms 和 50ms 时限 |
 | 关联 | SDD §10、§12；TDS §02 |
-| 状态与风险 | 已批准/未实现。风险：Fn 键在 Windows 不存在 → 默认键不同（见 §22.12） |
+| 状态与风险 | 部分实现。Esc 和时限仍待验收。Windows 的默认按键不同（见 §22.12） |
 
-## TR-02 采集门禁与"不按键不看屏"
+## TR-02 屏幕采集门禁与用户动作
 
 | 字段 | 内容 |
 |---|---|
-| 来源 | 源 PRD B2、S1、S3；ADR-0003 |
-| 规范性要求 | `ScreenSource::capture_all` 的签名**要求传入 `&CaptureGuard`**，没有 guard 的代码在类型层无法采集。守卫只能由用户动作（热键、引导里用户亲自按键、用户点重试/校准）构造；"预热""缓存刷新""建议生成"一律不得构造 guard。一次会话只使用本次采集的截图。 |
+| 来源 | 源 PRD B2、C4、S1、S3。[ADR-0003](adr/ADR-0003-screen-capture.md) 确立单一采集门禁，当时列举的触发原因未包含打字提问。现有入口见[隐私说明](../PRIVACY.md#what-gets-captured) |
+| 规范性要求 | `ScreenSource::capture_all` 必须传入 `&CaptureGuard`。只有提交语音提问、发送文字提问、手动启动任务或主动运行截屏自检才能触发采集。编辑草稿、预热、缓存刷新、生成建议和定时任务均不得开启门禁。每次提问只用本次截图。 |
 | 适用范围 | 全进程 |
-| 实现策略 | 类型级门禁：`CaptureGate::open(reason)` 是唯一构造入口；`voice` 在采集后立即 `close`；日志记 `capture.gate` 与 `reason` |
+| 实现策略 | 提问时先检查 `PermissionProbe::screen_recording()`。检查通过后，`voice` 调用 `CaptureGate::authorize(reason)` 取得守卫，采集一次后立即关闭。语音用 `Hotkey`，打字用 `TypedQuestion`。手动任务和自检分别用 `Task`、`Calibration`。`OnboardingDemo` 和 `UserRetry` 目前没有调用方。 |
 | 保证边界 | 不阻止 OS 自身截图；不检测其他软件截屏行为；不阻止用户在会话中切屏（只保证"那一刻"） |
 | 责任归属 | `privacy` 所有人；任何新增采集调用需评审 |
-| 验证与证据 | TC-SEC-001（未开 gate 采集次数=0）、TC-PRIV-002（10 分钟静置计数不变） |
-| 关联 | SDD A-02 INV-D1；TDS §12 |
-| 状态与风险 | 已批准/未实现。风险：为"更快"而加速缓存的诱惑 → 代码审查硬阻塞 |
+| 验证与证据 | TC-PRIV-001（未开门禁时零采集）、TC-PRIV-002（一次语音提问开启一次门禁）、TC-CAP-001（仅录音不截屏）、TC-E2E-ASK-005 和 TC-E2E-ASK-009（打字提问与录屏权限）、TC-E2E-ASK-010 和 TC-E2E-ASK-011（采集失败与新录音） |
+| 关联 | TR-11、SDD §09 和 A-02 INV-D1、TDS §02 和 §12 |
+| 状态与风险 | 实现与 ADR-0003 的触发范围和图片上限仍有差异。现行请求可包含所有显示器的图片，不能依赖最多三张的设计上限。离线用例仅覆盖门禁与请求内容，真机授权与截屏仍待 [#67](https://github.com/123oqwe/openclicky2.0/issues/67) 验收。 |
 
 ## TR-03 圈给它看（用户轨迹并入参考）
 
@@ -933,12 +944,12 @@ Wayland 下启动时必须检测并显示"需要 X11 会话（或改用剪贴板
 | 来源 | 源 PRD B4；ADR-0006 |
 | 规范性要求 | 当用户按住 talk 键期间移动鼠标时，系统必须记录轨迹点（≥10Hz），并在提问同时提交：① 合成到截图上的轨迹图 ② 轨迹的全局坐标 ③ 轨迹包围盒。模型回答必须针对包围盒内的目标。 |
 | 适用范围 | macOS（CGEventTap）、Windows（低级钩子）、Linux（XRecord） |
-| 实现策略 | `gesture` 记录 → 生成半透明覆盖图层 → 与截图合并；包围盒用于提示词 |
+| 实现策略 | 桌面端在按住期间记录光标轨迹，松键后交给 `VoiceEngine`。当前提问路径把包围盒换算成图片像素，写入提示词。图片沿用采集结果，未合成轨迹，也未单独发送全局轨迹点 |
 | 保证边界 | 不保证对多显示器跨屏连续轨迹（按屏切分）；不保证极快甩动不丢点 |
-| 责任归属 | `platform::input` 采集，`voice` 合图 |
-| 验证与证据 | TC-GEST-001（三点轨迹→包围盒）、TC-E2E-ASK-003（圈 A 问 A 答 A） |
-| 关联 | SDD §04.2；TDS §02 |
-| 状态与风险 | 已批准/未实现。风险：Wayland 不可用 → 关闭该功能并明示 |
+| 责任归属 | 桌面端采样，`voice` 计算区域，`prompt` 写入提示词 |
+| 验证与证据 | TC-GEST-001（提示词中的包围盒尺寸）、TC-GEST-002（发起采样与录音的先后顺序）。未验证截图与轨迹合成、全局坐标提交、实测采样频率是否达到 10 Hz 或模型能否答对圈选目标 |
+| 关联 | SDD §14；TDS §02 |
+| 状态与风险 | 已批准，部分实现。跨屏圈选和 Wayland 可用性仍需实测，无法使用时应关闭该功能并明示 |
 
 ## TR-05 快/深模型自动路由
 
@@ -1104,7 +1115,7 @@ Wayland 下启动时必须检测并显示"需要 X11 会话（或改用剪贴板
 | 实现策略 | 两文件 + 行级解析 + 压缩函数 |
 | 保证边界 | 不保证模型真的"记住"（只保证注入） |
 | 责任归属 | `memory` |
-| 验证与证据 | TC-MEM-001…004 |
+| 验证与证据 | TC-MEM-001…004（文件操作）、TC-MEM-009（经用户批准的偏好写入文件并进入下一项任务的系统提示词）、TC-MEM-015（手动写入与遗忘）、TC-MEM-016（提问前过滤旧记录）、TC-MEM-017（任务提示词）、TC-MEM-018（写入前校验） |
 | 关联 | SDD §04.7 |
 | 状态与风险 | 已批准/实现中（feat/impl，文件层） |
 
@@ -1226,13 +1237,13 @@ Wayland 下启动时必须检测并显示"需要 X11 会话（或改用剪贴板
 | 字段 | 内容 |
 |---|---|
 | 来源 | SRC-PRD C1–C9 |
-| 规范性要求 | 必须能不经语音提问；支持拖入/粘贴文件与图片；未发送的草稿与附件在切窗口后仍在；聊天向上翻时不自动跳到底部；每条回答整段可复制。 |
-| 适用范围 | 桌面 UI、store、voice::ask_typed |
+| 规范性要求 | 打字提问不启动麦克风。发送时若录屏权限检查通过，按 TR-02 采集一次，成功后每屏一张 JPEG 随问题发给配置的模型服务。权限检查未通过时不开门禁、不截屏。缺少权限或采集失败时仍发送文字问题，不附屏幕图片，也不显示屏幕标注。<br>桌面端须支持拖入或粘贴文件与图片，切换窗口时保留草稿和附件。向上翻阅聊天时不自动跳到底部。每条回答都能整段复制。 |
+| 适用范围 | 桌面 `ask_text` 和终端 `openclicky ask` 都调用 `VoiceEngine::ask_typed`。附件、草稿和滚动位置仅适用于桌面 UI。 |
 | 实现策略 | 现有 `ask_text` 命令 + 前端草稿状态（localStorage 按会话）；附件走 `+` 按钮与粘贴事件；滚动位置按会话记忆 |
 | 保证边界 | 应用退出后草稿不保留（PRD 只要求"应用不退出期间"） |
 | 责任归属 | UI、voice |
-| 验证与证据 | TC-UI-003（草稿/滚动）、TC-E2E-ASK-005（打字不采集） |
-| 关联 | SDD §14；TDS §02 |
+| 验证与证据 | TC-E2E-ASK-005（不录音，授权后采集一次，按屏附图并支持标注）、TC-E2E-ASK-009（语音因缺少录屏权限中止，随后打字提问无图、无标注）、TC-UI-003（草稿/滚动） |
+| 关联 | TR-02、SDD §09 和 §14、TDS §02 |
 | 状态与风险 | 已批准/部分实现（命令在，UI 只有单行输入；附件与草稿未做） |
 
 ## TR-13 讲解卡片、3D、回放与次数

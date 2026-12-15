@@ -1458,10 +1458,12 @@ fn startup_recovery_pauses_stale_running_tasks() {
 /// prove the refusals; this one proves the gate (#42).
 #[test]
 fn a_remembered_line_waits_for_the_person() {
+    let preference = "说话短一点";
     let c = script(vec![
-        tool_call("remember", json!({"text": "说话短一点"})),
-        tool_call("finish", json!({"result": "记下了"})),
+        tool_call("remember", json!({"text": preference})),
+        ScriptedChat::text("你好"),
     ]);
+    let profile = c._dir.path().join("memory/profile.md");
     let task = c.runner.create("记住我喜欢短的回答").unwrap();
 
     let outcome = c.runner.step(&task.id).unwrap();
@@ -1475,11 +1477,22 @@ fn a_remembered_line_waits_for_the_person() {
         "",
         "nothing may be stored before the person answers"
     );
+    if profile.exists() {
+        assert!(std::fs::read_to_string(&profile).unwrap().is_empty());
+    }
+    assert!(!c.chat.last_request().unwrap().system.contains(preference));
 
     c.runner.approve(&task.id).unwrap();
     let outcome = c.runner.step(&task.id).unwrap();
     assert_eq!(outcome.tool.as_deref(), Some("remember"));
-    assert_eq!(c.memory.profile_text(), "说话短一点");
+    assert_eq!(c.memory.profile_text(), preference);
+    let saved = std::fs::read_to_string(profile).unwrap();
+    assert_eq!(saved.lines().collect::<Vec<_>>(), [preference]);
+
+    let next = c.runner.create("打个招呼").unwrap();
+    c.runner.step(&next.id).unwrap();
+    let request = c.chat.last_request().unwrap();
+    assert!(request.system.contains(preference));
 }
 
 /// ... and a refused line stays out of the buffer, which the approval card is for.
@@ -1964,13 +1977,14 @@ fn a_remembered_preference_reaches_the_task_prompt() {
     // side, which is the half that feeds the model.
     let c = script_with_memory(
         vec![tool_call("finish", json!({"result": "done"}))],
-        &["回答用中文，短一点"],
+        &["回答用中文，短一点", "token=fixture-marker"],
     );
 
     let task = c.runner.create("说点什么").unwrap();
     c.runner.step(&task.id).unwrap();
 
     let request = c.chat.last_request().expect("a turn must have happened");
+    assert!(!request.system.contains("fixture-marker"));
     assert!(
         request.system.contains("回答用中文，短一点"),
         "a remembered preference belongs in the system prompt; got: {}",

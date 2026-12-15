@@ -75,7 +75,7 @@ impl AudioSource for CpalAudio {
     fn start(&self) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
         if inner.recording {
-            return Ok(());
+            return Err(Error::State("已经在录音了".into()));
         }
         let host = cpal::default_host();
         let device = host
@@ -200,6 +200,25 @@ fn resample(input: &[f32], from: u32, to: u32) -> Vec<i16> {
         out.push((v.clamp(-1.0, 1.0) * 32767.0) as i16);
     }
     out
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_microphone_keeps_its_original_clip() {
+        let audio = CpalAudio::new();
+        {
+            let mut inner = audio.inner.lock().unwrap();
+            inner.recording = true;
+            inner.sample_rate = 16_000;
+            inner.samples.lock().unwrap().resize(4_000, 0.5);
+        }
+        assert!(matches!(audio.start(), Err(Error::State(_))));
+        assert!(audio.is_recording());
+        assert_eq!(audio.stop().unwrap().duration_ms(), 250);
+    }
 }
 
 #[cfg(test)]

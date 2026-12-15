@@ -3,6 +3,7 @@
 
 mod support;
 
+use openclicky_core::dictation::{DictationEngine, FinishTarget};
 use openclicky_core::ports::{AudioSource, Clock, TargetInfo, TextInjector};
 use openclicky_core::store::UsageRow;
 use openclicky_core::voice::{State, VoiceEngine};
@@ -191,6 +192,273 @@ fn short_press_is_rejected_and_not_charged() {
     assert!(usage.is_empty(), "a 199ms press costs nothing");
 }
 
+fn last_voice_state(h: &Harness) -> Option<State> {
+    let events = h.events.lock().unwrap();
+    events.iter().rev().find_map(|e| match e {
+        AppEvent::State(state) => Some(*state),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_delayed_state_notification_cannot_hide_the_next_recording() {
+    use std::sync::{Arc, Weak};
+
+    let mut h = harness(HarnessOpts::default());
+    let engine = Arc::new_cyclic(|weak: &Weak<VoiceEngine>| {
+        let engine = weak.clone();
+        let deps = Arc::get_mut(&mut h.deps).unwrap();
+        let deliver = deps.events.clone();
+        deps.events = Arc::new(move |event| {
+            if matches!(event, AppEvent::State(State::Thinking)) {
+                engine.upgrade().unwrap().on_hotkey_down().unwrap();
+            }
+            deliver(event);
+        });
+        VoiceEngine::new(h.deps.clone())
+    });
+
+    assert!(engine.ask_typed("first").is_err());
+    assert!(h.audio.is_recording());
+    assert_eq!(engine.state(), State::Listening);
+    assert_eq!(last_voice_state(&h), Some(State::Listening));
+}
+
+#[test]
+fn a_failed_microphone_start_after_interrupting_an_answer_announces_idle() {
+    use std::sync::Arc;
+
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("first")],
+        ..Default::default()
+    });
+    let engine = Arc::new(VoiceEngine::new(h.deps.clone()));
+    let weak = Arc::downgrade(&engine);
+    *h.audio.fail_start.lock().unwrap() = true;
+    *h.chat.on_delta.lock().unwrap() = Some(Arc::new(move |_| {
+        assert!(weak.upgrade().unwrap().on_hotkey_down().is_err());
+    }));
+
+    assert!(engine.ask_typed("first").is_err());
+    assert!(!h.audio.is_recording());
+    assert!(!engine.hotkey_held());
+    assert_eq!(engine.state(), State::Idle);
+    assert_eq!(last_voice_state(&h), Some(State::Idle));
+}
+
+fn timed_dictation_after_refused_talk(action: impl FnOnce(&VoiceEngine)) -> Harness {
+    let h = harness(HarnessOpts {
+        transcript: "keep this note".into(),
+        ..Default::default()
+    });
+    let dictation = DictationEngine::new(h.deps.clone());
+    let voice = VoiceEngine::new(h.deps.clone());
+    dictation.start().unwrap();
+    assert!(voice.on_hotkey_down().is_err());
+    action(&voice);
+    assert!(h.audio.is_recording());
+    assert!(voice.on_hotkey_up().is_err());
+    assert!(h.audio.is_recording());
+    let result = dictation.finish_with(FinishTarget::Caller).unwrap();
+    assert_eq!(result.final_text, "keep this note");
+    assert!(h.injector.texts().is_empty());
+    h
+}
+
+#[test]
+fn a_refused_talk_press_cannot_discard_a_timed_dictation() {
+    let h = timed_dictation_after_refused_talk(|voice| voice.cancel().unwrap());
+    assert_eq!(h.screen.capture_count(), 0);
+    assert!(h.chat.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn typing_after_a_refused_talk_press_preserves_timed_dictation() {
+    let h = timed_dictation_after_refused_talk(|voice| {
+        voice.ask_typed("instead").unwrap();
+    });
+    assert_eq!(h.screen.capture_count(), 1);
+    assert_eq!(h.chat.requests.lock().unwrap().len(), 1);
+}
+
+struct TalkRecording {
+    harness: Harness,
+    voice: VoiceEngine,
+    dictation: DictationEngine,
+    stt: std::sync::Arc<FakeTranscriber>,
+}
+
+impl TalkRecording {
+    fn assert_untouched(&self) {
+        assert!(self.harness.audio.is_recording());
+        assert_eq!(*self.stt.calls.lock().unwrap(), 0);
+        assert!(self.harness.injector.texts().is_empty());
+        assert_eq!(self.harness.screen.capture_count(), 0);
+        assert!(self.harness.chat.requests.lock().unwrap().is_empty());
+    }
+}
+
+fn talk_with_refused_dictation() -> TalkRecording {
+    let mut h = harness(HarnessOpts {
+        target: Some(TargetInfo::editor("Notes")),
+        ..Default::default()
+    });
+    let stt = FakeTranscriber::new("only for the model");
+    std::sync::Arc::get_mut(&mut h.deps).unwrap().stt = stt.clone();
+    let voice = VoiceEngine::new(h.deps.clone());
+    let dictation = DictationEngine::new(h.deps.clone());
+    voice.on_hotkey_down().unwrap();
+    assert!(dictation.start().is_err());
+    TalkRecording {
+        harness: h,
+        voice,
+        dictation,
+        stt,
+    }
+}
+
+#[test]
+fn a_refused_dictation_tick_cannot_transcribe_a_talk_recording() {
+    let talk = talk_with_refused_dictation();
+    assert!(talk.dictation.tick().unwrap().is_none());
+    talk.assert_untouched();
+}
+
+#[test]
+fn a_refused_dictation_cannot_read_or_stop_a_talk_recording() {
+    let talk = talk_with_refused_dictation();
+    assert!(talk.dictation.finish().is_err());
+    talk.assert_untouched();
+    talk.dictation.cancel().unwrap();
+    talk.assert_untouched();
+}
+
+fn release_talk_after_refused_dictation() -> TalkRecording {
+    let talk = talk_with_refused_dictation();
+    assert!(talk.dictation.tick().unwrap().is_none());
+    assert!(talk.dictation.finish().is_err());
+    talk.dictation.cancel().unwrap();
+    talk.assert_untouched();
+    let outcome = talk.voice.on_hotkey_up().unwrap();
+    assert_eq!(outcome.transcript, "only for the model");
+    talk
+}
+
+#[test]
+fn talk_submits_once_on_release_after_refusing_dictation() {
+    let talk = release_talk_after_refused_dictation();
+    assert_eq!(*talk.stt.calls.lock().unwrap(), 1);
+    assert_eq!(talk.harness.chat.requests.lock().unwrap().len(), 1);
+    assert_eq!(talk.harness.screen.capture_count(), 1);
+}
+
+#[test]
+fn dictation_can_start_after_talk_releases_the_microphone() {
+    let talk = release_talk_after_refused_dictation();
+    talk.dictation.start().unwrap();
+    assert!(talk.harness.audio.is_recording());
+    talk.dictation.cancel().unwrap();
+    assert!(!talk.harness.audio.is_recording());
+}
+
+#[test]
+fn a_repeated_press_cannot_submit_discarded_audio() {
+    for typed in [false, true] {
+        let h = harness(HarnessOpts::default());
+        let engine = VoiceEngine::new(h.deps.clone());
+        engine.on_hotkey_down().unwrap();
+        if typed {
+            engine.ask_typed("instead").unwrap();
+        } else {
+            engine.cancel().unwrap();
+        }
+
+        assert!(engine.hotkey_held());
+        engine.on_hotkey_down().unwrap();
+        let released = engine.on_hotkey_up();
+        assert!(!engine.hotkey_held());
+        assert_eq!(*h.audio.starts.lock().unwrap(), 1);
+        assert!(released.is_err());
+        assert!(!h.audio.is_recording());
+        assert_eq!(h.screen.capture_count(), u32::from(typed));
+        assert_eq!(h.chat.requests.lock().unwrap().len(), usize::from(typed));
+    }
+}
+
+#[test]
+fn a_queued_release_cannot_stop_or_submit_the_next_recording() {
+    for (typed, cancel) in [(false, true), (true, false), (false, false)] {
+        let h = harness(HarnessOpts {
+            chat: vec![ScriptedChat::text("ok"), ScriptedChat::text("next")],
+            ..Default::default()
+        });
+        let engine = std::sync::Arc::new(VoiceEngine::new(h.deps.clone()));
+        engine.on_hotkey_down().unwrap();
+        if typed {
+            engine.ask_typed("instead").unwrap();
+        } else if cancel {
+            engine.cancel().unwrap();
+        }
+        let old_release = engine.prepare_hotkey_release(Default::default());
+        assert!(!engine.hotkey_held());
+        engine.on_hotkey_down().unwrap();
+        assert_eq!(*h.audio.starts.lock().unwrap(), 2);
+
+        let old = old_release();
+        assert!(h.audio.is_recording());
+        assert!(engine.hotkey_held());
+        assert_eq!(engine.state(), State::Listening);
+        assert!(old.is_err());
+        assert_eq!(h.screen.capture_count(), u32::from(typed));
+        assert_eq!(h.chat.requests.lock().unwrap().len(), usize::from(typed));
+
+        let current_release = engine.prepare_hotkey_release(Default::default());
+        current_release().unwrap();
+        assert!(!engine.hotkey_held());
+        assert!(!h.audio.is_recording());
+        assert_eq!(h.screen.capture_count(), u32::from(typed) + 1);
+        assert_eq!(
+            h.chat.requests.lock().unwrap().len(),
+            usize::from(typed) + 1
+        );
+    }
+}
+
+#[test]
+fn releasing_a_canceled_recording_sends_nothing() {
+    let h = harness(HarnessOpts::default());
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    engine.cancel().unwrap();
+    assert!(!h.audio.is_recording());
+    let released = engine.on_hotkey_up();
+
+    assert!(!h.audio.is_recording());
+    assert_eq!(h.screen.capture_count(), 0);
+    assert!(h.chat.last_request().is_none());
+    assert!(released.is_err());
+    assert_eq!(engine.state(), State::Idle);
+}
+
+#[test]
+fn a_typed_question_does_not_submit_the_held_recording_on_release() {
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("typed"), ScriptedChat::text("old")],
+        ..Default::default()
+    });
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    assert_eq!(engine.ask_typed("first").unwrap().answer_text, "typed");
+    assert!(!h.audio.is_recording());
+    let released = engine.on_hotkey_up();
+
+    assert!(!h.audio.is_recording());
+    assert_eq!(h.screen.capture_count(), 1);
+    assert_eq!(h.chat.requests.lock().unwrap().len(), 1);
+    assert!(released.is_err());
+    assert_eq!(engine.state(), State::Idle);
+}
+
 #[test]
 fn silent_tts_falls_back_to_text_and_clipboard() {
     let h = harness(HarnessOpts {
@@ -277,6 +545,48 @@ fn typed_question_captures_once_and_can_point() {
 }
 
 #[test]
+fn spoken_and_typed_prompts_skip_credential_lines_without_rewriting_memory() {
+    use openclicky_core::memory::Memory;
+    use std::{fs, sync::Arc};
+
+    let mut h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("好。"), ScriptedChat::text("好的。")],
+        ..Default::default()
+    });
+    let dir = h._dir.path().join("memory");
+    let long = "详".repeat(1201);
+    let profile =
+        format!("{long}\nprefer short Authorization: Bearer fixture-marker\nUse metric units");
+    let projects = "- 2026-01-01 token=project-marker project-tail\n- 2026-01-02 Export as PDF";
+    fs::write(dir.join("profile.md"), &profile).unwrap();
+    fs::write(dir.join("projects.md"), projects).unwrap();
+    Arc::get_mut(&mut h.deps).unwrap().memory = Arc::new(Memory::load(&dir).unwrap());
+
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    engine.on_hotkey_up().unwrap();
+    engine.ask_typed("Which format?").unwrap();
+
+    let requests = h.chat.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for req in requests.iter() {
+        assert!(req.system.contains(&long));
+        assert!(req.system.contains("Use metric units"));
+        assert!(req.system.contains("Export as PDF"));
+        assert!(!req.system.contains("fixture-marker"));
+        assert!(!req.system.contains("prefer short"));
+        assert!(!req.system.contains("2026-01-01"));
+        assert!(!req.system.contains("project-marker"));
+        assert!(!req.system.contains("project-tail"));
+    }
+    assert_eq!(fs::read_to_string(dir.join("profile.md")).unwrap(), profile);
+    assert_eq!(
+        fs::read_to_string(dir.join("projects.md")).unwrap(),
+        projects
+    );
+}
+
+#[test]
 fn first_typed_question_works_after_a_spoken_question_is_denied_screen_access() {
     use openclicky_core::ports::ChatMessage;
     use openclicky_core::{Error, Permission};
@@ -312,6 +622,62 @@ fn first_typed_question_works_after_a_spoken_question_is_denied_screen_access() 
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].messages, [ChatMessage::user(question)]);
     assert!(requests[0].images.is_empty());
+}
+
+#[test]
+fn a_failed_capture_ends_the_spoken_turn_and_allows_a_text_only_question() {
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("答复。[POINT:100,100:left:0]")],
+        ..Default::default()
+    });
+    h.screen.displays.lock().unwrap().clear();
+    let engine = VoiceEngine::new(h.deps.clone());
+
+    engine.on_hotkey_down().unwrap();
+    assert!(matches!(
+        engine.on_hotkey_up(),
+        Err(openclicky_core::Error::Internal(message)) if message == "no display"
+    ));
+    assert_eq!(engine.state(), State::Idle);
+    assert!(!h.audio.is_recording());
+    assert_eq!(h.screen.capture_count(), 1);
+    assert!(h.chat.last_request().is_none());
+
+    engine.ask_typed("这个按钮是干什么的").unwrap();
+    assert_eq!(engine.state(), State::Idle);
+    assert_eq!(h.screen.capture_count(), 2);
+    assert!(h.chat.last_request().unwrap().images.is_empty());
+    assert!(h.overlay.shown.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_late_capture_failure_does_not_end_the_next_recording() {
+    use std::time::{Duration, Instant};
+
+    let h = harness(HarnessOpts::default());
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+
+    std::thread::scope(|scope| {
+        let mut displays = h.screen.displays.lock().unwrap();
+        displays.clear();
+        let previous = scope.spawn(|| engine.on_hotkey_up());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.screen.capture_count() == 0 {
+            assert!(Instant::now() < deadline, "capture did not start");
+            std::thread::yield_now();
+        }
+        engine.on_hotkey_down().unwrap();
+        drop(displays);
+        assert!(matches!(
+            previous.join().unwrap(),
+            Err(openclicky_core::Error::Internal(message)) if message == "no display"
+        ));
+    });
+
+    assert!(h.audio.is_recording());
+    assert_eq!(engine.state(), State::Listening);
+    assert!(h.chat.last_request().is_none());
 }
 
 #[test]
@@ -621,6 +987,79 @@ fn cancelling_a_typed_answer_stops_the_stream_and_records_the_turn() {
 }
 
 #[test]
+fn releasing_a_new_press_does_not_revive_an_interrupted_stream() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    for typed in [false, true] {
+        let h = harness(HarnessOpts {
+            chat: vec![
+                ScriptedChat::text("old text that must stay interrupted"),
+                ScriptedChat::text("new"),
+            ],
+            ..Default::default()
+        });
+        let engine = Arc::new(VoiceEngine::new(h.deps.clone()));
+        let weak = Arc::downgrade(&engine);
+        let first = AtomicBool::new(true);
+        *h.chat.on_delta.lock().unwrap() = Some(Arc::new(move |_| {
+            if first.swap(false, Ordering::SeqCst) {
+                let engine = weak.upgrade().unwrap();
+                engine.on_hotkey_down().unwrap();
+                assert_eq!(engine.on_hotkey_up().unwrap().answer_text, "new");
+            }
+        }));
+
+        let previous = if typed {
+            engine.ask_typed("first")
+        } else {
+            engine.on_hotkey_down().unwrap();
+            engine.on_hotkey_up()
+        };
+
+        let events = h.events.lock().unwrap();
+        let answers: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AppEvent::Answer { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, ["new"], "typed first: {typed}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, AppEvent::Delta { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(previous.unwrap_err().code(), "E_STATE");
+        assert_eq!(h.speech.said(), ["new"]);
+        assert_eq!(engine.state(), State::Idle);
+        drop(events);
+
+        let now = h.clock.now();
+        let rows = h
+            .store
+            .usage_between(
+                now - chrono::Duration::hours(1),
+                now + chrono::Duration::hours(1),
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        let cancelled = rows
+            .iter()
+            .filter(|row| {
+                row.meta_json
+                    .as_deref()
+                    .is_some_and(|meta| meta.contains("cancelled"))
+            })
+            .count();
+        assert_eq!(cancelled, 1);
+    }
+}
+
+#[test]
 fn a_speech_handle_can_be_cancelled_before_it_finishes() {
     // The contract the engine relies on: `speak` hands back something that can be stopped
     // from another thread while `wait` is in progress. When the handle was a `Box` owned
@@ -743,6 +1182,44 @@ fn the_ledger_keeps_the_tokens_the_provider_reported() {
 }
 
 #[test]
+fn a_typed_answer_cancelled_after_generation_keeps_the_reported_tokens() {
+    use std::sync::{Arc, Weak};
+
+    let mut h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::priced("already generated", 800, 90)],
+        ..Default::default()
+    });
+    let engine = Arc::new_cyclic(|weak: &Weak<VoiceEngine>| {
+        let engine = weak.clone();
+        let deps = Arc::get_mut(&mut h.deps).unwrap();
+        let deliver = deps.events.clone();
+        deps.events = Arc::new(move |event| {
+            if matches!(event, AppEvent::Answer { .. }) {
+                engine.upgrade().unwrap().cancel().unwrap();
+            }
+            deliver(event);
+        });
+        VoiceEngine::new(h.deps.clone())
+    });
+
+    assert_eq!(engine.ask_typed("first").unwrap_err().code(), "E_STATE");
+    let now = h.clock.now();
+    let rows = h
+        .store
+        .usage_between(
+            now - chrono::Duration::hours(1),
+            now + chrono::Duration::hours(1),
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let meta: serde_json::Value =
+        serde_json::from_str(rows[0].meta_json.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["outcome"], "cancelled");
+    assert_eq!(meta["input_tokens"], 800);
+    assert_eq!(meta["output_tokens"], 90);
+}
+
+#[test]
 fn a_press_during_playback_keeps_the_tokens_it_cost() {
     // The answer was generated and spoken before it was interrupted, so the provider
     // billed those tokens. The cancelled row has to carry the count or the cost vanishes.
@@ -804,8 +1281,6 @@ fn cancelling_silences_the_answer_that_is_still_speaking() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         waited += 1;
     }
-    // `cancel` routes through `stop_live`, which is the one place that stops a live
-    // utterance; `begin_request` (the next press) uses the same door.
     engine.cancel().unwrap();
     assert_eq!(h.speech.cancels(), 1, "cancel silences the utterance");
     let _ = asking.join();
@@ -904,6 +1379,32 @@ fn a_long_gap_starts_a_new_conversation() {
         first.session_id, second.session_id,
         "two hours later is a different conversation, not a follow-up"
     );
+}
+
+#[test]
+fn a_typed_question_retires_the_pointer_of_the_speech_it_stopped() {
+    let h = harness(HarnessOpts {
+        chat: vec![
+            ScriptedChat::text("Here.[POINT:100,100:left:0]"),
+            ScriptedChat::text("No pointer needed."),
+        ],
+        ..Default::default()
+    });
+    let engine = VoiceEngine::new(h.deps.clone());
+    engine.on_hotkey_down().unwrap();
+    std::thread::scope(|scope| {
+        let speaking = scope.spawn(|| engine.on_hotkey_up());
+        h.speech.wait_until_speaking();
+        assert_eq!(h.overlay.shown.lock().unwrap().len(), 1);
+        assert_eq!(*h.overlay.clears.lock().unwrap(), 0);
+        let answer = engine.ask_typed("another question").unwrap();
+        assert_eq!(answer.answer_text, "No pointer needed.");
+        assert!(speaking.join().unwrap().is_err());
+    });
+    assert_eq!(h.speech.cancels(), 1);
+    assert_eq!(h.overlay.shown.lock().unwrap().len(), 1);
+    assert_eq!(*h.overlay.clears.lock().unwrap(), 1);
+    assert_eq!(engine.state(), State::Idle);
 }
 
 #[test]

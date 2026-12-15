@@ -236,15 +236,14 @@ impl DictationEngine {
     }
 
     pub fn start(&self) -> Result<()> {
-        // The audio source accepts a second start and the engine then loses the first
-        // session, so the hotkey and the window could both record and each would stop
-        // the other's microphone. Refusing here is the only place that sees both.
-        if self.started.lock().unwrap().is_some() {
+        let mut started = self.started.lock().unwrap();
+        if started.is_some() {
             return Err(Error::State("已经在录音了".into()));
         }
         self.deps.audio.start()?;
-        *self.started.lock().unwrap() = Some(std::time::Instant::now());
+        *started = Some(std::time::Instant::now());
         self.injected.lock().unwrap().clear();
+        drop(started);
         self.deps
             .emit(AppEvent::State(crate::voice::State::Dictating));
         Ok(())
@@ -252,7 +251,13 @@ impl DictationEngine {
 
     /// Called by the shell every ~700ms. Returns the newly typed suffix.
     pub fn tick(&self) -> Result<Option<String>> {
-        let clip = self.deps.audio.snapshot()?;
+        let (session, clip) = {
+            let started = self.started.lock().unwrap();
+            let Some(session) = *started else {
+                return Ok(None);
+            };
+            (session, self.deps.audio.snapshot()?)
+        };
         if clip.duration_ms() < 300 {
             return Ok(None);
         }
@@ -281,12 +286,20 @@ impl DictationEngine {
         }
         let transcript = self.deps.stt.transcribe(&clip, hint.as_deref())?;
         let text = apply_dictionary(&transcript.text, &pairs);
-        let mut injected = self.injected.lock().unwrap();
+        // A release can finish this dictation while transcription is in flight.
+        let mut injected = {
+            let started = self.started.lock().unwrap();
+            if *started != Some(session) {
+                return Ok(None);
+            }
+            self.injected.lock().unwrap()
+        };
         let (_common, suffix) = merge_partial(&injected, &text);
         if suffix.trim().is_empty() {
             return Ok(None);
         }
         if looks_secret(&text) {
+            drop(injected);
             self.deps.emit(AppEvent::Notice {
                 code: "E_SECRET".into(),
                 message: format!(
@@ -307,14 +320,16 @@ impl DictationEngine {
             suffix.clone()
         };
         if let Some(t) = &target {
-            self.deps.emit(AppEvent::Dictation {
-                text: payload.clone(),
-                partial: true,
-            });
             let _ = self.deps.injector.inject(&payload, t);
         }
         injected.push_str(&suffix);
         drop(injected);
+        if target.is_some() {
+            self.deps.emit(AppEvent::Dictation {
+                text: payload.clone(),
+                partial: true,
+            });
+        }
         Ok(Some(payload))
     }
 
@@ -323,8 +338,15 @@ impl DictationEngine {
     }
 
     pub fn finish_with(&self, target_kind: FinishTarget) -> Result<DictationResult> {
-        let clip = self.deps.audio.stop()?;
-        *self.started.lock().unwrap() = None;
+        let (clip, injected) = {
+            let mut started = self.started.lock().unwrap();
+            if started.take().is_none() {
+                return Err(Error::State("尚未开始录音".into()));
+            }
+            let clip = self.deps.audio.stop()?;
+            let injected = std::mem::take(&mut *self.injected.lock().unwrap());
+            (clip, injected)
+        };
         if clip.duration_ms() < 200 {
             self.deps.emit(AppEvent::State(crate::voice::State::Idle));
             return Err(Error::TooShort);
@@ -340,13 +362,12 @@ impl DictationEngine {
         }
         let transcript = self.deps.stt.transcribe(&clip, None)?;
         let raw = if transcript.text.trim().is_empty() {
-            self.injected.lock().unwrap().clone()
+            injected.clone()
         } else {
             transcript.text
         };
 
         // Tail correction: only when the edit is small, to avoid flicker.
-        let injected = self.injected.lock().unwrap().clone();
         let mut final_text = apply_dictionary(&raw, &pairs);
         if !injected.is_empty() {
             let tail: String = injected
@@ -507,9 +528,13 @@ impl DictationEngine {
     }
 
     pub fn cancel(&self) -> Result<()> {
+        let mut started = self.started.lock().unwrap();
+        if started.take().is_none() {
+            return Ok(());
+        }
         let _ = self.deps.audio.stop();
-        *self.started.lock().unwrap() = None;
         self.injected.lock().unwrap().clear();
+        drop(started);
         self.deps.emit(AppEvent::State(crate::voice::State::Idle));
         Ok(())
     }

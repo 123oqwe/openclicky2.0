@@ -10,6 +10,7 @@ use crate::error::{Error, Reason, Result};
 
 pub const PROFILE_MAX_CHARS: usize = 1200;
 pub const PROJECTS_MAX_CHARS: usize = 2000;
+pub(crate) const MAX_LINE_CHARS: usize = 200;
 
 pub struct Memory {
     root: PathBuf,
@@ -37,7 +38,7 @@ impl Memory {
     }
 
     pub fn add_preference(&self, line: &str) -> Result<()> {
-        let line = line.trim();
+        let line = check_line(line)?;
         if line.is_empty() {
             return Ok(());
         }
@@ -62,7 +63,7 @@ impl Memory {
     }
 
     pub fn add_project_fact(&self, line: &str) -> Result<()> {
-        let line = line.trim();
+        let line = check_line(line)?;
         if line.is_empty() {
             return Ok(());
         }
@@ -107,14 +108,13 @@ impl Memory {
         Ok(removed)
     }
 
-    /// Preference text is never truncated (SRC-PRD N4); over budget it is still
-    /// returned in full and the caller logs a warning.
+    /// Keep every visible preference in full, even over budget (SRC-PRD N4).
     pub fn profile_text(&self) -> String {
-        self.profile.lock().unwrap().join("\n")
+        visible_text(&self.profile.lock().unwrap())
     }
 
     pub fn projects_text(&self) -> String {
-        self.projects.lock().unwrap().join("\n")
+        visible_text(&self.projects.lock().unwrap())
     }
 
     pub fn profile_over_budget(&self) -> bool {
@@ -185,6 +185,44 @@ impl std::fmt::Debug for Memory {
     }
 }
 
+pub(crate) fn check_line(text: &str) -> Result<&str> {
+    let line = text.trim();
+    if line.chars().count() > MAX_LINE_CHARS {
+        return Err(Error::BadRequest(Reason::arg(
+            "一句话最多 {} 个字符，把要点压缩一下",
+            "one line holds at most {} characters; compress it",
+            MAX_LINE_CHARS,
+        )));
+    }
+    if would_redact(line) {
+        return Err(Error::BadRequest(Reason::new(
+            "这一行里有看起来像密钥的东西，不写进记忆",
+            "this line contains something that looks like a credential, so it is not written to memory",
+        )));
+    }
+    if line.chars().any(char::is_control) {
+        return Err(Error::BadRequest(Reason::new(
+            "记忆是一句话，不能带控制字符",
+            "a remembered line must be one sentence without control characters",
+        )));
+    }
+    Ok(line)
+}
+
+fn would_redact(line: &str) -> bool {
+    crate::security::redact(line) != line
+}
+
+// Keep hidden lines in the raw buffers so forget can still remove them.
+fn visible_text(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !would_redact(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn read_lines(path: &Path) -> Vec<String> {
     std::fs::read_to_string(path)
         .unwrap_or_default()
@@ -222,6 +260,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let m = Memory::load(dir.path()).unwrap();
         (dir, m)
+    }
+
+    #[test]
+    fn both_memory_writers_reject_unsafe_lines_before_persisting() {
+        let (dir, m) = mem();
+        let too_long = "长".repeat(MAX_LINE_CHARS + 1);
+        for line in ["token=fixture-marker", "first\nsecond", &too_long] {
+            assert!(m.add_preference(line).is_err());
+            assert!(m.add_project_fact(line).is_err());
+        }
+        assert!(!dir.path().join("profile.md").exists());
+        assert!(!dir.path().join("projects.md").exists());
     }
 
     #[test]
