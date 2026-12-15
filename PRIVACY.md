@@ -126,6 +126,11 @@ full URL before approving one. Hosts on your allowlist can be contacted
 without another prompt. A screenshot or tool result can include private text
 even if you did not type it into OpenClicky.
 
+**What stays local.** Chat and transcription requests do not automatically
+attach your database, raw keystrokes, clipboard contents or whole files.
+Text you paste, information visible in a screenshot, memory excerpts and
+file contents returned by tools can still reach the model.
+
 ## Deleting it
 
 ```bash
