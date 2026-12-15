@@ -102,7 +102,7 @@ const T = window.__TAURI__;
     // created once per id and patched in place; the host is never emptied.
     const lastMsg = new Map();   // id -> 最近一条 TaskUpdated.message
     const expanded = new Set();  // 详情 打开着的任务
-    const cards = new Map();     // id -> { node, parts, pendingSig, actionsSig }
+    const cards = new Map();     // id -> { node, parts, approval, pendingSig, actionsSig }
     const LIVE = ['running', 'queued', 'waiting_user', 'waiting_approval'];
     const PILL = {
       waiting_approval: 'warn',
@@ -179,7 +179,10 @@ const T = window.__TAURI__;
       const actions = el('div', { class: 'actions' });
       body.append(title, msg, broken, code, pending, detail);
       node.append(body, actions);
-      const card = { node, parts: { name, pill, msg, broken, code, pending, detail, actions }, pendingSig: null, actionsSig: null };
+      const card = {
+        node, parts: { name, pill, msg, broken, code, pending, detail, actions },
+        approval: null, pendingSig: null, actionsSig: null,
+      };
       cards.set(task.id, card);
       return card;
     }
@@ -210,11 +213,15 @@ const T = window.__TAURI__;
         p.code.append(document.createTextNode(' ' + status));
       }
 
-      const pendingSig = task.pending ? JSON.stringify(task.pending) : '';
+      const approval = task.pending && task.pending.kind === 'approval';
+      const pendingSig = JSON.stringify(approval ? [task.name, task.state, task.pending] : task.pending);
       if (pendingSig !== card.pendingSig) {
         card.pendingSig = pendingSig;
         p.pending.textContent = '';
         if (task.pending) p.pending.append(pendingBlock(task));
+        if (card.approval) card.approval.remove();
+        card.approval = approval ? approvalCard(task) : null;
+        if (card.approval) $('approvals').prepend(card.approval);
       }
 
       const actionsSig = LIVE.includes(task.state) ? 'live' : '';
@@ -237,6 +244,7 @@ const T = window.__TAURI__;
       for (const [id, card] of cards) {
         if (alive.has(id)) continue;
         card.node.remove();
+        if (card.approval) card.approval.remove();
         cards.delete(id);
         expanded.delete(id);
         lastMsg.delete(id);
@@ -249,53 +257,14 @@ const T = window.__TAURI__;
         host.insertBefore(node, cursor);
       }
       $('tasksEmpty').hidden = tasks.length > 0;
-      pruneApprovals(tasks);
     }
 
-    // ── 批准卡：急事先亮出来 ────────────────────────────────────────
-    // ApprovalRequest is pushed the moment a tool asks for a human, which can
-    // land before the task poll sees `pending`. The card is built from the
-    // event alone and back-filled with the task's 来历 (name + arguments).
-    async function approvalCard(d) {
-      const id = String((d && d.id) || '');
-      if (!id) return;
-      const host = $('approvals');
-      if ($('approval-' + id)) return;
-      const card = el('div', { class: 'card', attrs: { id: 'approval-' + id } });
-      card.dataset.born = String(Date.now());
-      const head = el('div');
-      head.append(el('span', { class: 'pill warn', text: t('needs_you') }));
-      head.append(document.createTextNode(' '));
-      head.append(el('b', { text: t('tool_risk', { tool: (d && d.tool) || '?', risk: (d && d.risk) || '?' }) }));
-      card.append(head);
-      card.append(el('div', { text: t('needs_you') }));
-      const from = el('div', { class: 'muted', text: t('origin_loading') });
-      card.append(from);
-      const row = el('div', { class: 'row' });
-      row.append(act(t('approve'), () => invoke('approve_task', { id })));
-      row.append(act(t('deny'), () => invoke('deny_task', { id })));
-      card.append(row);
-      host.prepend(card);
-      try {
-        const full = await invoke('task_detail', { id });
-        const bits = [full.name || id.slice(0, 8), t('state', { state: full.state })];
-        if (full.pending && full.pending.summary) bits.push(full.pending.summary);
-        from.textContent = t('origin', { origin: '' }) + bits.join(' · ');
-        lastMsg.set(id, lastMsg.get(id) || full.name || '');
-      } catch (e) {
-        from.textContent = t('origin_task', { id: id.slice(0, 8), why: String(e) });
-      }
-    }
-
-    function pruneApprovals(tasks) {
-      const pending = new Set(tasks.filter((t) => t.pending && t.pending.kind === 'approval').map((t) => t.id));
-      for (const card of [...$('approvals').children]) {
-        const id = card.id.replace('approval-', '');
-        if (pending.has(id)) continue;
-        // Young cards are kept: the event may beat the next poll to the row.
-        if (Date.now() - Number(card.dataset.born || 0) < 3000) continue;
-        card.remove();
-      }
+    function approvalCard(task) {
+      const origin = [task.name || task.id.slice(0, 8), t('state', { state: task.state })].join(' · ');
+      return el('div', { class: 'card', attrs: { id: 'approval-' + task.id } },
+        el('span', { class: 'pill warn', text: t('needs_you') }),
+        el('div', { class: 'muted', text: t('origin', { origin }, origin) }),
+        pendingBlock(task));
     }
 
     // ── 标注：overlay 画画，这里只给一张能读的清单 ──────────────────
@@ -347,6 +316,8 @@ const T = window.__TAURI__;
       showTarget();
     };
 
+    let taskRequest = 0;
+    let appliedTaskRequest = 0;
     async function refresh() {
       try {
         const s = await invoke('app_state');
@@ -381,9 +352,14 @@ const T = window.__TAURI__;
           t('today_usage', { used: u.daily_used.toFixed(1), limit: u.daily_limit, percent: u.percent.toFixed(0) }) +
           tokens + t('about_questions', { n: u.about_questions }) + (u.blocked ? ' ' + t('blocked') : '');
 
-        renderTasks(await invoke('tasks'));
+        const request = ++taskRequest;
+        const tasks = await invoke('tasks');
+        if (request > appliedTaskRequest) {
+          renderTasks(tasks);
+          appliedTaskRequest = request;
+        }
         refreshChips();
-    refreshRoutines();
+        refreshRoutines();
       } catch (e) { showError(e); }
     }
 
@@ -786,7 +762,6 @@ const T = window.__TAURI__;
             code: 'E_APPROVAL',
             message: t('task_needs_tool', { id: String((d && d.id) || '').slice(0, 8), tool: (d && d.tool) || '?' }),
           });
-          approvalCard(d);
           refresh();
           break;
         case 'Annotations':
