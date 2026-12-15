@@ -2489,3 +2489,86 @@ fn an_approved_outside_write_still_cannot_touch_the_apps_own_files() {
         .expect("an approved outside write to a file of the user's own must succeed");
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "hello");
 }
+
+#[test]
+fn two_tools_in_one_reply_get_a_step_each() {
+    let mut reply = tool_call("fs_list", json!({"path":"."}));
+    reply.tool_calls.push(ToolCall {
+        id: "c2".into(),
+        name: "fs_write".into(),
+        arguments: json!({"path":"two.txt","content":"hello"}),
+    });
+    reply.tool_calls.push(ToolCall {
+        id: "c3".into(),
+        name: "finish".into(),
+        arguments: json!({"result":"wrote two.txt","artifacts":["two.txt"]}),
+    });
+    let c = script(vec![reply]);
+    let task = c.runner.create("one reply, two tools").unwrap();
+    let outcome = c.runner.step(&task.id).unwrap();
+    assert_eq!(outcome.state, TaskState::Completed);
+    let steps = c.store.steps(&task.id).unwrap();
+    let tools: Vec<_> = steps.iter().filter(|s| s.kind == "tool").collect();
+    assert_eq!(tools.len(), 2, "{steps:?}");
+    assert_ne!(tools[0].step, tools[1].step, "two tools, two step numbers");
+    let written = c.runner.tool_ctx(&task).workspace.join("two.txt");
+    assert_eq!(std::fs::read_to_string(written).unwrap(), "hello");
+}
+
+#[test]
+fn one_reply_with_two_tools_charges_one_step() {
+    let mut reply = tool_call("fs_list", json!({"path":"."}));
+    reply.tool_calls.push(ToolCall {
+        id: "c2".into(),
+        name: "fs_write".into(),
+        arguments: json!({"path":"two.txt","content":"hello"}),
+    });
+    reply.tool_calls.push(ToolCall {
+        id: "c3".into(),
+        name: "finish".into(),
+        arguments: json!({"result":"wrote two.txt","artifacts":["two.txt"]}),
+    });
+    let c = script(vec![reply]);
+    let task = c.runner.create("one reply, two tools").unwrap();
+    c.runner.step(&task.id).unwrap();
+
+    let rows = c
+        .store
+        .usage_between(
+            chrono::Utc::now() - chrono::Duration::hours(1),
+            chrono::Utc::now() + chrono::Duration::hours(1),
+        )
+        .unwrap();
+    let steps: Vec<_> = rows
+        .iter()
+        .filter(|r| r.task_id.as_deref() == Some(task.id.as_str()) && r.kind == "agent_step")
+        .collect();
+    assert_eq!(steps.len(), 1, "one reply, one charge: {steps:?}");
+    let meta = steps[0].meta_json.as_deref().unwrap_or("{}");
+    assert!(meta.contains("\"input_tokens\":10"), "{meta}");
+    assert!(meta.contains("\"output_tokens\":5"), "{meta}");
+}
+
+#[test]
+fn a_second_tool_past_max_steps_does_not_run() {
+    let mut reply = tool_call("fs_write", json!({"path":"a.txt","content":"a"}));
+    reply.tool_calls.push(ToolCall {
+        id: "c2".into(),
+        name: "fs_write".into(),
+        arguments: json!({"path":"b.txt","content":"b"}),
+    });
+    let store = Arc::new(Store::open_memory().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let c = script_configured(store, dir, vec![reply], |deps| deps.max_steps = 1);
+    let task = c.runner.create("step budget").unwrap();
+    let outcome = c.runner.step(&task.id).unwrap();
+
+    let workspace = c.runner.tool_ctx(&task).workspace;
+    assert!(workspace.join("a.txt").exists());
+    assert!(!workspace.join("b.txt").exists(), "past the budget");
+    assert_eq!(outcome.state, TaskState::Failed);
+    assert_eq!(
+        c.runner.get(&task.id).unwrap().error_code.as_deref(),
+        Some(openclicky_core::error::TaskCode::TooManySteps.as_str())
+    );
+}
