@@ -322,7 +322,6 @@ const T = window.__TAURI__;
     // The card above is the only place a provider can be configured, and it used
     // to disappear the moment the app was ready. That left the address with no
     // way in at all after the first run (#143).
-    // The initial config may arrive after the user opens settings manually.
     $('openSettings').disabled = true;
     let settingsOpen = false;
     let providerDirty = false;

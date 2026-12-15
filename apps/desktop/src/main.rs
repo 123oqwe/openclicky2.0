@@ -229,7 +229,6 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
     }
 }
 
-/// Run a task on its own thread with a token the UI can reach later.
 /// Count a routine's run by how its task ended.
 ///
 /// `create` only queues and `spawn_run` discards the result, so counting the enqueue as a
