@@ -511,9 +511,16 @@ const T = window.__TAURI__;
       } catch (e) { showError(e); }
     };
 
+    // Same rule as the task cards and the permission rows: the poll runs every two
+    // seconds, and replacing the buttons each time drops a click that was landing on
+    // one of them. Redraw only when the list actually changed.
+    let lastChipsKey = null;
     async function refreshChips() {
       try {
         const chips = await invoke('suggestions');
+        const key = JSON.stringify(chips);
+        if (key === lastChipsKey) return;
+        lastChipsKey = key;
         const host = $('chips');
         host.textContent = '';
         for (const chip of chips) {
