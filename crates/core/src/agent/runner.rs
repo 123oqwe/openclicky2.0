@@ -369,6 +369,8 @@ impl TaskRunner {
         } else if task.state == TaskState::Paused {
             // An explicit retry after a denial or a pause resumes the task; the
             // 30 minute denial window still applies to the same call.
+            task.error_code = None;
+            task.result = None;
             self.persist(&mut task, TaskState::Running, None, None)?;
         } else if !matches!(
             task.state,

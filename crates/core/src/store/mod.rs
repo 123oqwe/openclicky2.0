@@ -963,6 +963,7 @@ impl Store {
                     SET state=?1, owner=?2, epoch=?3,
                         checkpoint_json=CASE WHEN state IN ('waiting_approval','waiting_user')
                                              THEN ?4 ELSE checkpoint_json END,
+                        error_code=NULL, result=NULL,
                         updated_at=?5, heartbeat_at=?5, waiting_since=NULL
                   WHERE id=?6 AND state=?7 AND owner=?8 AND epoch=?9 AND steps_done=?10",
                 params![
@@ -1046,7 +1047,7 @@ impl Store {
             .execute(
                 "UPDATE tasks
                     SET state='running', retries=retries+1, epoch=epoch+1, owner=?1,
-                        error_code=NULL, updated_at=?2
+                        error_code=NULL, result=NULL, updated_at=?2
                   WHERE id=?3 AND state='failed' AND epoch=?4",
                 params![owner, now.to_rfc3339(), task_id, epoch],
             )
