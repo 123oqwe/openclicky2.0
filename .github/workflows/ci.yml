@@ -188,7 +188,11 @@ jobs:
           python3 scripts/check-coverage.py /tmp/coverage.txt
       - name: invariants
         env:
-          RUN_INVARIANT_MUTATIONS: "1"
+          # The mutation harness rewrites source and re-runs the scripts. Nothing about
+          # it is platform-specific, and on the 07:06 run of 2026-12-15 it cost 21m08s
+          # on windows and 7m45s on macOS in jobs where cargo test had already run.
+          # Linux keeps it; the other two run the invariant scripts without mutations.
+          RUN_INVARIANT_MUTATIONS: ${{ runner.os == 'Linux' && '1' || '0' }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
           HEAD_REV: ${{ github.event.pull_request.head.sha }}
@@ -196,12 +200,14 @@ jobs:
         # default on Windows is PowerShell.
         shell: bash
         run: |
-          # If the env line above disappears, both jobs would print "skipped"
-          # and the most expensive check would vanish quietly.
-          test "${RUN_INVARIANT_MUTATIONS}" = "1" || {
-            echo "::error::the mutation check must run in this job"
-            exit 1
-          }
+          # If the env line above disappears, every job would print "skipped" and the
+          # most expensive check would vanish quietly. Linux is where it has to run.
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            test "${RUN_INVARIANT_MUTATIONS}" = "1" || {
+              echo "::error::the mutation check must run in this job"
+              exit 1
+            }
+          fi
           bash scripts/check-invariants.sh
 
   keystore-restart:
