@@ -121,7 +121,7 @@
 
 | 证据 | 位置 |
 |---|---|
-| 单元/集成测试 | `cargo test --workspace`；源码中带 `#[test]` 的用例共 564 条，由 `scripts/check-test-counts.py` 校验（这不是某一次运行的数字：平台门控的用例会在别的平台上被过滤） |
+| 单元/集成测试 | `cargo test --workspace`；源码中带 `#[test]` 的用例共 565 条，由 `scripts/check-test-counts.py` 校验（这不是某一次运行的数字：平台门控的用例会在别的平台上被过滤） |
 | 文档检查 | `scripts/doc-audit.py`、`criteria-coverage.py`、`ref-check.py`、`tds-evidence.py` |
 | 结构不变量 | `scripts/check-invariants.sh` |
 | 复核原始数据 | `docs/reviews/audit/findings-2026-11-23.json` |
@@ -147,6 +147,7 @@
 | 数据库句柄先关再删文件（Windows os error 32） | `store/mod.rs` `close()`、`deletion.rs` 第 1 步 | `deletion` › `deletion_releases_the_database_handle_before_removing_files` |
 | 删除报告不再吞掉失败的逐表结果 | `deletion.rs` | `deletion` › `a_table_that_refuses_to_empty_fails_step_one` |
 | 迁移 v3：`approvals`/`artifacts` 表、`pause_reason`、FTS5 与三个触发器 | `store/migrations.rs` M003、`store/mod.rs` | `store mod` › `migration_reaches_v3_and_adds_the_pause_reason`、`migrating_twice_is_a_no_op`、`full_text_search_finds_a_message_and_the_delete_trigger_clears_it`、`pause_reason_round_trips_and_clears` |
+| 拒绝任务时，暂停与拒绝记录一起提交。失去执行权或记录失败时保留原状态 | `store/mod.rs` `claim_task` | `store mod` › `a_denial_commits_the_task_and_decision_together`、`e2e_agent` › `destructive_tool_waits_for_approval_and_denial_prevents_execution` |
 | 批准落账，单次可用 | `agent/runner.rs` `note_approval` | `store mod` › `an_approval_is_decided_once_and_used_once`、`a_denied_approval_cannot_be_consumed`、`asking_twice_about_the_same_step_keeps_one_row`；`e2e_agent` › `approval_lets_the_action_run_once` |
 | release 流水线可运行且能变绿 | `.github/workflows/release.yml` | run 45531794731：六个构建 job 成功，`publish` 因无 tag 被跳过，整体 success（此前手动派发必然红在 tag 上，等于没有信号） |
 | G3 复核：三条 ✅ 降级为 ⚠️ | 本文件 §3 | 一次只读审计（8 个并行 worker）指出三处"绿灯靠的是测试存在而不是测试能失败"：覆盖率无 CI job、INV-1 的用例不会失败、结论绑定的 commit 已过期 |
