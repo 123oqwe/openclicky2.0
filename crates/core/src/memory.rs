@@ -263,6 +263,18 @@ mod tests {
     }
 
     #[test]
+    fn both_memory_writers_reject_unsafe_lines_before_persisting() {
+        let (dir, m) = mem();
+        let too_long = "长".repeat(MAX_LINE_CHARS + 1);
+        for line in ["token=fixture-marker", "first\nsecond", &too_long] {
+            assert!(m.add_preference(line).is_err());
+            assert!(m.add_project_fact(line).is_err());
+        }
+        assert!(!dir.path().join("profile.md").exists());
+        assert!(!dir.path().join("projects.md").exists());
+    }
+
+    #[test]
     fn preferences_are_deduplicated_and_persisted() {
         let (dir, m) = mem();
         m.add_preference("说话短一点").unwrap();
