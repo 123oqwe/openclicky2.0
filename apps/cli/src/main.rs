@@ -1241,26 +1241,22 @@ fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
             println!("routine {} fired as task {task_id}", routine.name);
             match runner.run(&task_id, &cancel) {
                 Ok(done) => {
-                    // TaskState has no `Done`: a verified success is `Completed` and an
-                    // unverified one is `CompletedUnverified`. Comparing the Debug
-                    // string against "Done" marked every success as a failure, and three
-                    // of those pause a healthy routine.
-                    let failed = !matches!(
-                        done.state,
-                        openclicky_core::agent::TaskState::Completed
-                            | openclicky_core::agent::TaskState::CompletedUnverified
-                    );
+                    // One table decides what a state means: `routines::outcome_of` counts
+                    // both completions as success, only `failed` as a strike, and keeps a
+                    // waiting, paused or cancelled task neutral. Counting every other
+                    // state as a failure used to pause a healthy routine that was merely
+                    // waiting for approval.
                     let outcome = done
                         .error_code
                         .clone()
                         .or_else(|| done.result.clone())
                         .unwrap_or_else(|| format!("{:?}", done.state));
-                    if failed {
-                        let _ =
-                            openclicky_core::routines::mark_failed(&app.store, &routine, &outcome);
-                    } else {
-                        let _ = openclicky_core::routines::mark_succeeded(&app.store, &routine);
-                    }
+                    let _ = openclicky_core::routines::record_outcome(
+                        &app.store,
+                        &routine,
+                        done.state,
+                        &outcome,
+                    );
                     println!("  {outcome}");
                 }
                 Err(e) => {

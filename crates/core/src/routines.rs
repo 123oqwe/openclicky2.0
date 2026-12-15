@@ -325,6 +325,54 @@ pub fn mark_failed(
     store.set_routine_failures(&routine.id, routine.failures + 1, Some(why))
 }
 
+/// What a task's state means for the routine that fired it.
+///
+/// One table for both dispatchers. The desktop watcher used to match the strings
+/// `done` and `cancelled`, neither of which is a persisted state (`completed` and
+/// `canceled` are), so a success never cleared the failure streak; the daemon counted
+/// every state that was not a completion as a failure, so a task waiting for a person
+/// added a strike and three of those paused a healthy routine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    /// `Completed` or `CompletedUnverified`: the streak is over.
+    Succeeded,
+    /// `Failed`: the only state that counts towards the three-strike pause.
+    Failed,
+    /// Waiting for a person, paused, cancelled, or not finished yet.
+    Neutral,
+}
+
+/// The one place a persisted task state becomes a routine outcome.
+pub fn outcome_of(state: crate::agent::TaskState) -> RunOutcome {
+    use crate::agent::TaskState as S;
+    match state {
+        S::Completed | S::CompletedUnverified => RunOutcome::Succeeded,
+        S::Failed => RunOutcome::Failed,
+        S::WaitingUser | S::WaitingApproval | S::Paused | S::Canceled | S::Queued | S::Running => {
+            RunOutcome::Neutral
+        }
+    }
+}
+
+/// Count how a run ended against the routine.
+///
+/// A neutral state writes nothing; the return value says which it was, and that is also
+/// how a watcher learns the run is not over yet.
+pub fn record_outcome(
+    store: &crate::store::Store,
+    routine: &crate::store::RoutineRow,
+    state: crate::agent::TaskState,
+    why: &str,
+) -> Result<RunOutcome> {
+    let outcome = outcome_of(state);
+    match outcome {
+        RunOutcome::Succeeded => mark_succeeded(store, routine)?,
+        RunOutcome::Failed => mark_failed(store, routine, why)?,
+        RunOutcome::Neutral => {}
+    }
+    Ok(outcome)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoutineDecision {
     RunNow,
@@ -612,6 +660,88 @@ mod tests {
     }
 
     #[test]
+    fn every_stored_task_state_has_one_outcome() {
+        use crate::agent::TaskState as S;
+        assert_eq!(outcome_of(S::Completed), RunOutcome::Succeeded);
+        assert_eq!(outcome_of(S::CompletedUnverified), RunOutcome::Succeeded);
+        assert_eq!(outcome_of(S::Failed), RunOutcome::Failed);
+        for state in [
+            S::Queued,
+            S::Running,
+            S::WaitingUser,
+            S::WaitingApproval,
+            S::Paused,
+            S::Canceled,
+        ] {
+            assert_eq!(
+                outcome_of(state),
+                RunOutcome::Neutral,
+                "{state:?} is neither a success nor a failure"
+            );
+        }
+        // The strings a persisted row carries are the ones to classify from: the
+        // desktop watcher matched `done` and `cancelled`, and neither is one of them.
+        for state in [
+            S::Queued,
+            S::Running,
+            S::WaitingUser,
+            S::WaitingApproval,
+            S::Completed,
+            S::CompletedUnverified,
+            S::Failed,
+            S::Paused,
+            S::Canceled,
+        ] {
+            let parsed = S::parse(state.as_str()).unwrap();
+            assert_eq!(outcome_of(parsed), outcome_of(state), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_successful_completion_clears_the_streak_and_a_waiting_turn_adds_no_strike() {
+        let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+        mark_failed(&store, &row, "第一次").unwrap();
+        let after_one = store.routines().unwrap();
+        mark_failed(&store, &after_one[0], "第二次").unwrap();
+        let after_two = store.routines().unwrap();
+        assert_eq!(after_two[0].failures, 2);
+
+        // A task waiting for approval has not failed at anything: the daemon used to
+        // count it as a strike, and three busy ticks paused a healthy routine.
+        assert_eq!(
+            record_outcome(
+                &store,
+                &after_two[0],
+                crate::agent::TaskState::WaitingApproval,
+                "等批准"
+            )
+            .unwrap(),
+            RunOutcome::Neutral
+        );
+        assert_eq!(
+            store.routines().unwrap()[0].failures,
+            2,
+            "a waiting turn adds no strike"
+        );
+
+        assert_eq!(
+            record_outcome(
+                &store,
+                &after_two[0],
+                crate::agent::TaskState::Completed,
+                "ok"
+            )
+            .unwrap(),
+            RunOutcome::Succeeded
+        );
+        assert_eq!(
+            store.routines().unwrap()[0].failures,
+            0,
+            "a completed run clears the streak"
+        );
+    }
+
+    #[test]
     fn a_tick_creates_one_task_per_due_routine_and_moves_the_clock() {
         let store = mem();
         let now = Local::now();
@@ -770,6 +900,26 @@ mod tests {
             resume(&store, "nope").is_err(),
             "an unknown id has to say so rather than silently do nothing"
         );
+    }
+
+    #[test]
+    fn two_dispatchers_reading_one_due_row_enqueue_it_once() {
+        // The window and the daemon both call `tick` now. The desktop used to call
+        // `due_now` + `create` + `mark_ran`, so a window and a daemon could each read
+        // the same due row and enqueue the same slot twice.
+        let now = at(2026, 11, 30, 10, 0);
+        let (store, _row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+        let enqueued = std::cell::Cell::new(0u32);
+        let enqueue = |_: &str| -> crate::Result<String> {
+            enqueued.set(enqueued.get() + 1);
+            Ok(format!("task-{}", enqueued.get()))
+        };
+
+        let first = tick(&store, now, true, true, true, &enqueue).unwrap();
+        let second = tick(&store, now, true, true, true, &enqueue).unwrap();
+        assert_eq!(first.len(), 1, "the due row fires for the first dispatcher");
+        assert!(second.is_empty(), "the slot is already claimed");
+        assert_eq!(enqueued.get(), 1, "one slot, one enqueue");
     }
 
     #[test]

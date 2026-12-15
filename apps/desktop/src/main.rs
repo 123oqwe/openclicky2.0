@@ -232,9 +232,10 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
 
 /// Count a routine's run by how its task ended.
 ///
-/// `create` only queues and `spawn_run` discards the result, so counting the enqueue as a
-/// success left `failures` at zero and made the three-strike pause unreachable. A task
-/// waiting for approval is not a failure, so only `failed` counts.
+/// The classification lives in `routines::outcome_of`, shared with the CLI daemon: this
+/// used to match the strings `done` and `cancelled`, and neither is a persisted state
+/// (`completed` and `canceled` are), so a success never cleared the failure streak and
+/// a cancelled task was watched for the full hour.
 fn watch_routine_run(
     store: Arc<Store>,
     task_id: String,
@@ -246,19 +247,25 @@ fn watch_routine_run(
             let Ok(Some(row)) = store.task(&task_id) else {
                 continue;
             };
-            match row.state.as_str() {
-                "failed" => {
-                    let _ = openclicky_core::routines::mark_failed(&store, &routine, "任务失败");
-                    return;
+            let Ok(state) = openclicky_core::agent::TaskState::parse(&row.state) else {
+                continue;
+            };
+            let outcome = openclicky_core::routines::record_outcome(&store, &routine, state, "任务失败");
+            match outcome {
+                // `waiting_user`, `waiting_approval`, `queued` and `running` are not the
+                // end of the run: keep watching.
+                Ok(openclicky_core::routines::RunOutcome::Neutral) => {
+                    // `paused` and `canceled` are the end of the watch, not a strike.
+                    if matches!(
+                        state,
+                        openclicky_core::agent::TaskState::Paused
+                            | openclicky_core::agent::TaskState::Canceled
+                    ) {
+                        return;
+                    }
                 }
-                "done" => {
-                    let _ = openclicky_core::routines::mark_succeeded(&store, &routine);
-                    return;
-                }
-                "cancelled" => return,
-                // `waiting` is an approval wait and `paused` is a resumable one; both
-                // keep the routine's record untouched.
-                _ => {}
+                // Counted, or the row could not be written: nothing left to watch.
+                _ => return,
             }
         }
     });
@@ -1227,30 +1234,23 @@ fn main() {
                     .usage_meter()
                     .can_start(chrono::Utc::now())
                     .unwrap_or(false);
-                let due = openclicky_core::routines::due_now(&state.store, now, true, true, budget_ok)
-                    .unwrap_or_default();
-                for routine in due {
-                    match state.runner.create(&routine.task_template) {
-                        Ok(task) => {
-                            // Advance the slot now so the next tick does not enqueue the
-                            // same run; the outcome is counted when the task reaches a
-                            // terminal state, because `create` only queues.
-                            let _ = openclicky_core::routines::mark_ran(&state.store, &routine, now);
-                            spawn_run(&state, task.id.clone(), TaskInput::NoScreen);
-                            watch_routine_run(state.store.clone(), task.id, routine);
-                        }
-                        Err(e) if e.code() == "E_QUEUE" => {
-                            // A full queue is a wait, not a failed run: three ticks with
-                            // three tasks running used to pause the routine.
-                        }
-                        Err(e) => {
-                            let _ = openclicky_core::routines::mark_failed(
-                                &state.store,
-                                &routine,
-                                &e.user_message(),
-                            );
-                        }
-                    }
+                // Both schedulers go through `tick`: it claims the slot before the
+                // enqueue, so a window and a daemon reading the same due row cannot
+                // enqueue it twice, and a full queue costs the slot without a strike.
+                let fired = openclicky_core::routines::tick(
+                    &state.store,
+                    now,
+                    true,
+                    true,
+                    budget_ok,
+                    &|goal: &str| state.runner.create(goal).map(|t| t.id),
+                )
+                .unwrap_or_default();
+                for (routine, task_id) in fired {
+                    // The outcome is counted when the task reaches a terminal state,
+                    // because `create` only queues.
+                    spawn_run(&state, task_id.clone(), TaskInput::NoScreen);
+                    watch_routine_run(state.store.clone(), task_id, routine);
                 }
             });
 
