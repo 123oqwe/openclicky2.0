@@ -168,6 +168,7 @@ struct TaskView {
 #[derive(serde::Serialize)]
 struct PendingView {
     kind: &'static str,
+    step: i64,
     tool: Option<String>,
     risk: Option<&'static str>,
     summary: Option<String>,
@@ -188,6 +189,7 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
         let risk = tools.risk_of(&call.name, &call.args);
         PendingView {
             kind: "approval",
+            step: row.steps_done,
             tool: Some(call.name.clone()),
             risk: Some(risk.as_str()),
             summary: Some({
@@ -208,6 +210,7 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
     });
     let question = checkpoint.pending_question.as_ref().map(|q| PendingView {
         kind: "question",
+        step: row.steps_done,
         tool: None,
         risk: None,
         summary: None,

@@ -122,8 +122,8 @@ const T = window.__TAURI__;
           text: p.undoable ? t('undoable') : t('not_undoable'),
         }));
         const row = el('div', { class: 'row' });
-        row.append(act(t('approve'), () => invoke('approve_task', { id: task.id })));
-        row.append(act(t('deny'), () => invoke('deny_task', { id: task.id })));
+        row.append(act(t('approve'), () => invoke('approve_task', { id: task.id, step: p.step })));
+        row.append(act(t('deny'), () => invoke('deny_task', { id: task.id, step: p.step })));
         box.append(row);
       } else {
         box.append(el('div', { class: 'muted', text: t('waiting_answer') }));
@@ -131,7 +131,7 @@ const T = window.__TAURI__;
         const input = el('input', { attrs: { placeholder: t('answer_here') } });
         const row = el('div', { class: 'row' });
         row.append(input);
-        row.append(act(t('answer'), () => invoke('answer_question', { id: task.id, answer: input.value })));
+        row.append(act(t('answer'), () => invoke('answer_question', { id: task.id, step: p.step, answer: input.value })));
         box.append(row);
       }
       return box;
