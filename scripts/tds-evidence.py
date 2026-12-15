@@ -286,6 +286,8 @@ ROWS = [
   "apps/cli/tests/first_question.rs::a_cli_review_shows_non_object_arguments_with_the_tool", "Linux 下核对工具、步号以及数组中的字符串与布尔值"),
  ("TC-RTN-042", "批准详情区分控制显示方向的字符与普通文件名", "TC-RTN-042", "已实现",
   "crates/core/src/security.rs::invisible_path_characters_are_visible_in_a_review", "核对零宽空格、双向控制符与行分隔符的可见表示，保留中文路径"),
+ ("TC-RTN-043", "非对象参数超出显示上限时给出省略字符数", "TC-RTN-043", "已实现",
+  "crates/core/src/security.rs::a_non_object_review_respects_the_display_limit", "以中文数组核对刚好显示和超过上限一个字符两种情况"),
  ("TC-DICT-007", "窗口听写只把文字交给调用方，不往焦点窗口打字；并发的第二次录音被拒", "TC-DICT-007", "已实现",
   "crates/core/tests/e2e_dictation.rs::a_caller_finish_returns_the_text_and_types_nothing", "FinishTarget::Caller + start 拒绝重叠；桌面只做守卫"),
  ("TC-DICT-008", "窗口只允许录制 1 到 30 秒的听写", "TC-DICT-008", "已实现",
