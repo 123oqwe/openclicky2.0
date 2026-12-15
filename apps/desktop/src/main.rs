@@ -44,13 +44,21 @@ use tauri::{Emitter, Manager, State as TauriState};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use view::*;
 
-struct ReloadableChat {
+struct ReloadableProvider {
+    paths: Paths,
     http: Arc<dyn HttpTransport>,
     secrets: Arc<dyn Secrets>,
     config: Arc<RwLock<Config>>,
 }
 
-impl ChatProvider for ReloadableChat {
+impl ReloadableProvider {
+    fn chat(&self, cfg: &Config) -> openclicky_core::Result<Arc<dyn ChatProvider>> {
+        let _read = self.paths.read_provider(&cfg.provider)?;
+        providers::build(cfg, self.http.clone(), self.secrets.clone())
+    }
+}
+
+impl ChatProvider for ReloadableProvider {
     fn complete(&self, req: &ChatRequest) -> openclicky_core::Result<ChatResponse> {
         let cfg = self.config.read().unwrap().clone();
         // Non-streaming calls belong to the task runner. It may have started before
@@ -59,7 +67,7 @@ impl ChatProvider for ReloadableChat {
         if model.trim().is_empty() {
             return Err(openclicky_core::error::Error::NoModel);
         }
-        let chat = providers::build(&cfg, self.http.clone(), self.secrets.clone())?;
+        let chat = self.chat(&cfg)?;
         if model == req.model {
             return chat.complete(req);
         }
@@ -74,32 +82,26 @@ impl ChatProvider for ReloadableChat {
         stop: &dyn Fn() -> bool,
     ) -> openclicky_core::Result<ChatResponse> {
         let cfg = self.config.read().unwrap().clone();
-        providers::build(&cfg, self.http.clone(), self.secrets.clone())?
-            .complete_stream(req, on_delta, stop)
+        self.chat(&cfg)?.complete_stream(req, on_delta, stop)
     }
     fn list_models(&self) -> openclicky_core::Result<Vec<String>> {
         let cfg = self.config.read().unwrap().clone();
-        providers::build(&cfg, self.http.clone(), self.secrets.clone())?.list_models()
+        self.chat(&cfg)?.list_models()
     }
 }
 
-struct ReloadableStt {
-    http: Arc<dyn HttpTransport>,
-    secrets: Arc<dyn Secrets>,
-    config: Arc<RwLock<Config>>,
-}
-
-impl Transcriber for ReloadableStt {
+impl Transcriber for ReloadableProvider {
     fn transcribe(
         &self,
         clip: &AudioClip,
         prompt: Option<&str>,
     ) -> openclicky_core::Result<Transcript> {
         let cfg = self.config.read().unwrap().clone();
-        // One door, shared with the CLI: an Anthropic key without `stt_base_url`
-        // has no endpoint, and finding that out by speaking is finding out too late.
-        providers::transcriber(&cfg, self.secrets.as_ref(), self.http.clone())?
-            .transcribe(clip, prompt)
+        let stt = {
+            let _read = self.paths.read_provider(&cfg.provider)?;
+            providers::transcriber(&cfg, self.secrets.as_ref(), self.http.clone())?
+        };
+        stt.transcribe(clip, prompt)
     }
 }
 
@@ -379,20 +381,18 @@ fn build_state(
         );
     });
 
+    let provider = Arc::new(ReloadableProvider {
+        paths: paths.clone(),
+        http: http.clone(),
+        secrets: secrets.clone(),
+        config: config.clone(),
+    });
     let deps = Deps::new(
         Arc::new(openclicky_core::clock::SystemClock),
         Arc::from(XcapScreen),
         Arc::from(CpalAudio::default()),
-        Arc::from(ReloadableStt {
-            http: http.clone(),
-            secrets: secrets.clone(),
-            config: config.clone(),
-        }),
-        Arc::from(ReloadableChat {
-            http: http.clone(),
-            secrets: secrets.clone(),
-            config: config.clone(),
-        }),
+        provider.clone(),
+        provider.clone(),
         Arc::from(SystemSpeech),
         Arc::from(WindowOverlay {
             app: app.clone(),
@@ -422,11 +422,7 @@ fn build_state(
     ));
     let runner = Arc::from(TaskRunner::new(Arc::from(AgentDeps {
         store: store.clone(),
-        chat: Arc::from(ReloadableChat {
-            http: http.clone(),
-            secrets: secrets.clone(),
-            config: config.clone(),
-        }),
+        chat: provider,
         tools: tools.clone(),
         clock,
         usage,
@@ -654,17 +650,24 @@ pub(crate) fn permission_snapshot() -> serde_json::Value {
 #[tauri::command]
 async fn health(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
     let permissions = platform_permissions::probe();
-    let key = state
-        .secrets
-        .get(providers::KEY_NAME)
-        .map_err(|e| e.user_message())?;
     let config = state
         .config
         .read()
         .map_err(|_| "配置被污染".to_string())?
         .clone();
+    let key = {
+        let _read = state
+            .paths
+            .read_provider(&config.provider)
+            .map_err(|e| e.user_message())?;
+        state
+            .secrets
+            .get(providers::KEY_NAME)
+            .map_err(|e| e.user_message())?
+    };
+    let has_key = key.is_some();
     let model = config.provider.chat_model.clone();
-    let probe = (key.clone(), model.clone(), state.http.clone(), config);
+    let probe = (key, model.clone(), state.http.clone(), config);
     let listing = tauri::async_runtime::spawn_blocking(move || {
         let (key, model, http, config) = probe;
         match key {
@@ -694,7 +697,7 @@ async fn health(state: TauriState<'_, AppState>) -> Result<serde_json::Value, St
                 openclicky_core::health::MicState::Denied
             }
         },
-        has_key: key.is_some(),
+        has_key,
         model,
         listing,
     });
@@ -1608,9 +1611,10 @@ mod config_issue_tests {
         }
     }
 
-    fn first_run_stt(paths: &Paths) -> (ReloadableStt, Arc<RecordingHttp>, AudioClip) {
+    fn first_run_stt(paths: &Paths) -> (ReloadableProvider, Arc<RecordingHttp>, AudioClip) {
         let http = Arc::new(RecordingHttp::default());
-        let stt = ReloadableStt {
+        let stt = ReloadableProvider {
+            paths: paths.clone(),
             http: http.clone(),
             secrets: Arc::new(AnyKey::default()),
             config: Arc::new(RwLock::new(Config::load(&paths.config_file()).unwrap())),
@@ -1740,17 +1744,19 @@ mod config_issue_tests {
         // The wrapper exists so a config change does not need a relaunch. If it ever
         // builds its provider once and keeps it, the second call still goes to the old
         // address and this test is the only thing that says so.
-        let http = std::sync::Arc::new(RecordingHttp {
-            urls: std::sync::Mutex::new(Vec::new()),
-            models: std::sync::Mutex::new(Vec::new()),
-        });
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(dir.path()));
+        let path = paths.config_file();
+        let http = Arc::new(RecordingHttp::default());
         let mut first = usable();
         first.provider.base_url = "http://one.test".into();
-        let config = std::sync::Arc::new(std::sync::RwLock::new(first));
+        first.save(&path).unwrap();
+        let config = Arc::new(RwLock::new(first));
         let secrets = Arc::new(AnyKey::default());
         let marker = SecretString::new(std::process::id().to_string());
         secrets.set(providers::KEY_NAME, &marker).unwrap();
-        let chat = ReloadableChat {
+        let chat = ReloadableProvider {
+            paths: paths.clone(),
             http: http.clone(),
             secrets,
             config: config.clone(),
@@ -1760,9 +1766,13 @@ mod config_issue_tests {
         let req = openclicky_core::ports::ChatRequest::simple("", "s", "u");
         chat.complete(&req).unwrap();
         {
-            let mut cfg = config.write().unwrap();
-            cfg.provider.base_url = "http://two.test".into();
-            cfg.provider.deep_model = "chosen-deep".into();
+            let _writer = paths.lock_provider().unwrap();
+            assert!(chat.complete(&req).is_err());
+            let mut next = config.read().unwrap().clone();
+            next.provider.base_url = "http://two.test".into();
+            next.provider.deep_model = "chosen-deep".into();
+            next.save(&path).unwrap();
+            *config.write().unwrap() = next;
         }
         chat.complete(&req).unwrap();
 
@@ -1789,7 +1799,9 @@ mod config_issue_tests {
                 serde_json::json!("chosen-deep"),
             ]
         );
-        *config.write().unwrap() = Config::default();
+        let empty = Config::default();
+        empty.save(&path).unwrap();
+        *config.write().unwrap() = empty;
         assert!(matches!(
             chat.complete(&req),
             Err(openclicky_core::error::Error::NoModel)
