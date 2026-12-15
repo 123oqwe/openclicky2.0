@@ -823,15 +823,7 @@ impl Store {
         now: DateTime<Utc>,
     ) -> Result<bool> {
         let conn = self.write_guard()?;
-        let decision = if allowed { "allowed" } else { "denied" };
-        let changed = conn
-            .execute(
-                "UPDATE approvals SET decision=?1, decided_at=?2
-                 WHERE task_id=?3 AND step=?4 AND decision='pending'",
-                params![decision, now.to_rfc3339(), task_id, step],
-            )
-            .map_err(map_err)?;
-        Ok(changed == 1)
+        exec_approval_decision(&conn, task_id, step, allowed, now)
     }
 
     /// An approval is good for one call. Consuming it twice is a no-op, so a
@@ -957,8 +949,9 @@ impl Store {
         error_code: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        let conn = self.write_guard()?;
-        let changed = conn
+        let mut conn = self.write_guard()?;
+        let tx = conn.transaction().map_err(map_err)?;
+        let changed = tx
             .execute(
                 "UPDATE tasks
                     SET state=?1, owner=?2, epoch=?3,
@@ -982,6 +975,10 @@ impl Store {
                 ],
             )
             .map_err(map_err)?;
+        if changed == 1 && error_code == Some(crate::error::TaskCode::Denied.as_str()) {
+            exec_approval_decision(&tx, &task.id, task.steps_done, false, now)?;
+        }
+        tx.commit().map_err(map_err)?;
         Ok(changed > 0)
     }
 
@@ -1141,6 +1138,24 @@ fn exec_message(conn: &Connection, m: &MessageRow) -> Result<()> {
     )
     .map_err(map_err)?;
     Ok(())
+}
+
+fn exec_approval_decision(
+    conn: &Connection,
+    task_id: &str,
+    step: i64,
+    allowed: bool,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let decision = if allowed { "allowed" } else { "denied" };
+    let changed = conn
+        .execute(
+            "UPDATE approvals SET decision=?1, decided_at=?2
+             WHERE task_id=?3 AND step=?4 AND decision='pending'",
+            params![decision, now.to_rfc3339(), task_id, step],
+        )
+        .map_err(map_err)?;
+    Ok(changed == 1)
 }
 
 fn row_to_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRow> {
