@@ -31,6 +31,8 @@ pub mod tools;
 pub mod ui;
 pub mod usage;
 pub mod voice;
+// TR-14 is not wired: the state machine stays compiled under test only (#47, #436).
+#[cfg(test)]
 pub mod walkthrough;
 
 pub use error::{Error, Permission, Result};
