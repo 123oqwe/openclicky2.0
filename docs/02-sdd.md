@@ -309,11 +309,11 @@ pub enum State { Idle, Listening, Thinking, Speaking, Dictating, Driving }
 pub struct AskOutcome {
     pub session_id: String,
     pub transcript: String,
+    pub task_input: TaskInput,    // 桌面交办可复用本轮图像
     pub answer_text: String,      // 已剥离标签
-    pub spoken_text: String,      // 与 answer_text 相同（TTS 前再做剥离）
     pub parsed: ParsedReply,
     pub model: String,
-    pub charged_units: f32,
+    pub charged_units: f64,
     pub timings: Timings,         // capture_ms, stt_ms, first_delta_ms, total_ms
 }
 
@@ -327,32 +327,14 @@ impl VoiceEngine {
 }
 ```
 
-管道（`on_hotkey_up`）伪码：
+语音提问按以下顺序执行。
 
-```
-cancel_check!
-let started = deps.clock.monotonic_ms()
-let clip = deps.audio.stop()?
-self.open_turn(&clip)?                                      // 检查录音时长和预算
-let (shots, capture_ms) = self.capture_for_hotkey(started)?  // 先检查录屏权限，见 §09
-let transcript = deps.stt.transcribe(&clip, dictation_hint)?
-let planned = planning::build(&deps, &transcript, &shots)      // prompt + images + history + memory
-let tier = route(...); let model = choose_model(tier)
-let mut first_delta = None
-let raw = deps.chat.complete_stream(&req, &mut |d| { if first_delta.is_none() {
-        first_delta = Some(now); overlay.show_caption_partial() } emit_subtitle(d) })?
-let parsed = annotations::parse_reply(&raw.text, &displays, cursor_display)
-let spoken = annotations::strip_tags(&raw.text)
-state = Speaking
-let handle = deps.speech.speak(&spoken, opts)?         // 失败→OS 兜底→剪贴板
-if let Some(plan) = annotations::plan_from(&parsed) { deps.overlay.show(&plan)? }
-handle.wait() 或 被 cancel
-deps.usage.meter(MeterInput { kind: Voice, .. })?      // 事务内与消息一起写
-deps.store.commit_turn(...)?
-state = Idle; overlay.clear()?; Ok(outcome)
-```
+1. 松开热键后停止录音。如果已经取消或改用文字提问，到此结束。否则 `open_turn(&clip, &turn)` 检查时长、请求归属和预算。
+2. `capture_for_hotkey` 检查录屏权限并在门禁内采集，见 §09。根据问题和屏幕信息选择模型，结合转写、历史和经过滤的记忆组装请求。
+3. 语音和文字共用 `VoiceRequest::stream`。显示回答前检查请求归属。语音回答可以附标注并朗读，无法朗读时回退到字幕和剪贴板。
+4. 正常结束时把消息和用量一起提交。只有当前请求能在退出时将状态改回空闲。
 
-取消语义：`cancel()` 置 `AtomicBool` + 中止 speech handle + 丢弃后续 delta；`Thinking` 阶段取消 → 不计用量（H3 的 10 秒规则在任务里，语音按"未产出不计"）。
+新按键或文字提问打断回答时，旧请求的取消标记保持生效。服务商已经接收的请求可能继续执行，客户端忽略后续输出。收到流式取消信号或播放中途取消时，引擎尝试将取消结果写入账本。语音取消在开始后不足 3 秒时豁免，见 `usage.rs`。提交完成后保留已有账目。
 
 #### 4.6 `dictation.rs`
 
