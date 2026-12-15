@@ -21,15 +21,29 @@ impl Singleton {
             .truncate(false)
             .open(lock_path)
             .map_err(|e| Error::Io(e.to_string()))?;
-        file.try_lock_exclusive()
-            .map_err(|_| Error::State("已经有一个 OpenClicky 在运行".into()))?;
+        file.try_lock_exclusive().map_err(lock_error)?;
         Ok(Self { _file: file })
     }
+}
+
+fn lock_error(_: std::io::Error) -> Error {
+    Error::State("已经有一个 OpenClicky 在运行".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_lock_contention_means_another_instance_is_running() {
+        let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        let message = unsupported.to_string();
+        assert_eq!(lock_error(unsupported), Error::Io(message));
+        assert!(matches!(
+            lock_error(fs2::lock_contended_error()),
+            Error::State(_)
+        ));
+    }
 
     #[test]
     fn second_instance_is_refused() {
