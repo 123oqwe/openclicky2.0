@@ -298,7 +298,7 @@ def tests_on_branch(branch):
         elif path.endswith(".test.js"):
             # The window's handlers are tested by the shipped `dist/app.js` running in a
             # VM; a row may cite one of those cases, and the title is the name.
-            for m in re.finditer(r"""test\(\s*['"]([^'"]+)['"]""", body):
+            for m in re.finditer(r"""^[ \t]*test\(\s*['"]([^'"]+)['"]""", body, re.M):
                 names.setdefault(path, set()).add(m.group(1).strip())
     return names
 

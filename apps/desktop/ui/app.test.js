@@ -68,7 +68,7 @@ async function openWindow(overrides = {}) {
   return { $, edit, refresh, calls, listeners };
 }
 
-test('opening settings waits for the initial address, even if permissions are slow', async () => {
+test('opening settings waits for app_state to supply the saved address', async () => {
   let ready;
   const { $ } = await openWindow({
     app_state: () => new Promise(resolve => { ready = resolve; }),
