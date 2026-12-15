@@ -404,7 +404,7 @@ impl Memory {
 }
 ```
 
-桌面端和终端的 `remember` 命令可保存用户亲自输入的偏好，`forget` 删除匹配的记录。模型用 `remember` 提议偏好、用 `remember_project` 提议项目事实，每条都需用户批准。任务结束时不会自动提取偏好。偏好写入 `memory/profile.md`，项目事实写入 `memory/projects.md`。新偏好限一行、最多 200 个字符。写入时拒绝命中脱敏规则的内容。列表显示和构造问答或任务请求时，按同一规则跳过整行，保留其余旧偏好的全文。读取不会改写原文件。被隐藏的行仍可用 `forget` 的关键词删除。
+桌面端和终端的 `remember` 命令可保存用户亲自输入的偏好，`forget` 删除匹配的记录。模型用 `remember` 提议偏好、用 `remember_project` 提议项目事实，每条都需用户批准。任务结束时不会自动提取偏好。偏好写入 `memory/profile.md`，项目事实写入 `memory/projects.md`。新增偏好或项目事实限一行、最多 200 个字符。写入时拒绝命中脱敏规则的内容。列表显示和构造问答或任务请求时，按同一规则跳过整行，保留其余旧偏好的全文。读取不会改写原文件。被隐藏的行仍可用 `forget` 的关键词删除。
 
 #### 4.8 `usage.rs`
 
@@ -1112,7 +1112,7 @@ interface_language = "zh"
 
 | 单元 | 前置条件 | 输入约束 | 处理逻辑 | 后置条件 | 副作用 | 失败行为 | 并发约束 | 资源责任 |
 |---|---|---|---|---|---|---|---|---|
-| `VoiceEngine::on_hotkey_up` | 状态=Listening | 录音 ≥200ms | §09 流程 1 | 状态=Idle；返回 `AskOutcome` | 写 messages/usage；播放声音；画面 | 录屏权限检查未通过时回到 Idle，返回 `E_PERM` | 单飞（`SessionGuard`） | 截图/音频随会话释放 |
+| `VoiceEngine::on_hotkey_up` | 状态=Listening | 录音 ≥200ms | §09 流程 1 | 状态=Idle；返回 `AskOutcome` | 写 messages/usage；播放声音；画面 | 录屏权限检查未通过时回到 Idle，返回 `E_PERM` | 共用引擎状态。新按键可打断正在生成或朗读的回答 | 截图/音频随会话释放 |
 | `TaskRunner::step` | 任务 ∈ {Queued,Running,WaitingApproval,WaitingUser} | goal 非空；步数 < max | 取上下文→模型→策略→执行→检查点 | 状态按 §11 迁移；`task_steps` 追加一行 | 工具副作用（按风险） | 写 `Failed/Paused` + `error_code` | 单任务单执行者（见 A-12） | 工具输出截断 8k token |
 | `DictationEngine::tick` | 状态=Dictating | 缓冲 ≥ 300ms | 转写→合并→注入后缀 | 文本已注入 | 写剪贴板（可还原） | 跳过本次，不中断 | 与 `finish` 互斥 | 环形缓冲固定 60s |
 | `tools::fs::write` | 工作区存在 | 路径已 canonicalize 且在根内 | 临时文件→rename | 文件存在且 hash 可回读 | 覆盖目标 | `Denied`/`Io` | 同路径 60s 内二次写产生 `.conflict` | 备份至 `.trash/` |
@@ -1120,7 +1120,7 @@ interface_language = "zh"
 | `deletion::execute` | 用户确认删除 | 路径与 store 可用 | 八步顺序执行，每步独立记录 | 返回 `Report`（8 步 + 范围外） | 删 DB 行、删文件、删钥匙串 | 单步失败不中断，记入报告 | 与运行中的应用互斥（先退出） | 不持有句柄，逐项释放 |
 | `providers::build` | 配置合法 | 有 key、有 model | 按 `ProviderKind` 选协议实现 | 返回 `Arc<dyn ChatProvider>` | 无 | `NoApiKey` / 配置错误 | 无状态，可并发 | 无 |
 | `geom::Trail::push` | — | 相邻点距离 ≥2px | 采样去抖 | 点序列 | 无 | 不适用 | 单线程（壳采样线程） | 上限由会话时长决定，30Hz |
-| 桌面命令 `ask_text` | 壳已启动 | 文本非空 | 调 `VoiceEngine::ask_typed` | 返回回答文本 | 按 §09 采集并附图，落库、计费 | 缺少录屏权限或采集失败时无图提问。其他 `Error` 映射为字符串 | 与语音会话共享单飞 | 无 |
+| 桌面命令 `ask_text` | 壳已启动 | 文本非空 | 调 `VoiceEngine::ask_typed` | 返回回答文本 | 按 §09 采集并附图，落库、计费 | 缺少录屏权限或采集失败时无图提问。其他 `Error` 映射为字符串 | 与语音共用引擎状态 | 无 |
 
 ## A-07 接口语义承诺（"成功"到底意味着什么）
 
