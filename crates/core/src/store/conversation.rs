@@ -38,7 +38,7 @@ impl Store {
             exec_usage(&tx, u)?;
         }
         if let Some(t) = &turn.task_update {
-            routines::settle_routine(&tx, t)?;
+            let pending = routines::pending_outcome(&tx, t)?;
             let changed = tx
                 .execute(
                     "UPDATE tasks SET state=?2, checkpoint_json=?3, heartbeat_at=?4,
@@ -46,7 +46,7 @@ impl Store {
                         result=?7, error_code=?8, updated_at=?9,
                         waiting_since=CASE WHEN ?2 IN ('waiting_user','waiting_approval')
                                            THEN COALESCE(?4, ?9) END
-                     WHERE id=?1 AND epoch=?10
+                     WHERE id=?1 AND epoch=?10 AND state=?11 AND owner=?12
                        AND state NOT IN ('completed','completed_unverified','failed','canceled')",
                     params![
                         t.task_id,
@@ -58,12 +58,17 @@ impl Store {
                         t.result,
                         t.error_code,
                         Utc::now().to_rfc3339(),
-                        t.expected_epoch
+                        t.expected_epoch,
+                        t.expected_state,
+                        t.expected_owner
                     ],
                 )
                 .map_err(map_err)?;
             if changed == 0 {
                 return Err(Error::State("任务所有权已失效（epoch 过期）".into()));
+            }
+            if let Some((id, outcome)) = pending {
+                routines::exec_outcome(&tx, &id, outcome, routines::failure_reason(t))?;
             }
         }
         tx.commit().map_err(map_err)

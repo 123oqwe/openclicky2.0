@@ -32,7 +32,12 @@ fn exec_claim(
     Ok(n == 1)
 }
 
-fn exec_outcome(conn: &Connection, id: &str, outcome: RunOutcome, why: &str) -> Result<()> {
+pub(super) fn exec_outcome(
+    conn: &Connection,
+    id: &str,
+    outcome: RunOutcome,
+    why: &str,
+) -> Result<()> {
     match outcome {
         RunOutcome::Succeeded => {
             conn.execute("UPDATE routines SET failures = 0 WHERE id = ?1", [id])
@@ -52,10 +57,13 @@ fn exec_outcome(conn: &Connection, id: &str, outcome: RunOutcome, why: &str) -> 
 
 /// Read the stored link before the terminal checkpoint clears it. A replay of
 /// the same epoch can no longer find an unfinished task to count.
-pub(super) fn settle_routine(conn: &Connection, update: &TaskStateUpdate) -> Result<()> {
+pub(super) fn pending_outcome(
+    conn: &Connection,
+    update: &TaskStateUpdate,
+) -> Result<Option<(String, RunOutcome)>> {
     let outcome = outcome_of(TaskState::parse(&update.state)?);
     if outcome == RunOutcome::Neutral {
-        return Ok(());
+        return Ok(None);
     }
     let id: Option<String> = conn
         .query_row(
@@ -68,11 +76,19 @@ pub(super) fn settle_routine(conn: &Connection, update: &TaskStateUpdate) -> Res
         )
         .optional()
         .map_err(map_err)?;
-    if let Some(id) = id {
-        let why = update.error_code.as_deref().unwrap_or(&update.state);
-        exec_outcome(conn, &id, outcome, why)?;
+    Ok(id.map(|id| (id, outcome)))
+}
+
+// Only fixed provider messages can be copied into `routine list`. A protocol
+// or I/O failure can contain a response body or a private file path.
+pub(super) fn failure_reason(update: &TaskStateUpdate) -> &str {
+    let code = update.error_code.as_deref().unwrap_or(&update.state);
+    match code {
+        "E_AUTH" | "E_NO_KEY" | "E_MODEL" | "E_REGION" | "E_RATE" | "E_TIMEOUT" | "E_OUTAGE" => {
+            update.result.as_deref().unwrap_or(code)
+        }
+        _ => code,
     }
-    Ok(())
 }
 
 impl Store {
@@ -195,7 +211,8 @@ impl Store {
                     ],
                 )
                 .map_err(map_err)?;
-                exec_outcome(&tx, &routine.id, RunOutcome::Failed, e.code())?;
+                let why = security::redact(&e.user_message());
+                exec_outcome(&tx, &routine.id, RunOutcome::Failed, &why)?;
                 None
             }
         };

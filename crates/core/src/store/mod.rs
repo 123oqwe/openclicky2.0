@@ -110,6 +110,8 @@ pub struct TaskStateUpdate {
     pub result: Option<String>,
     pub error_code: Option<String>,
     pub expected_epoch: i64,
+    pub expected_state: String,
+    pub expected_owner: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

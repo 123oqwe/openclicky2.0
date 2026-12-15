@@ -298,7 +298,8 @@ impl TaskRunner {
         result: Option<String>,
         code: Option<String>,
     ) -> Result<()> {
-        let next = transition(task.state, next)?;
+        let previous = task.state;
+        let next = transition(previous, next)?;
         task.state = next;
         task.updated_at = self.deps.clock.now();
         if result.is_some() {
@@ -322,6 +323,8 @@ impl TaskRunner {
             result: row.result.clone(),
             error_code: row.error_code.clone(),
             expected_epoch: row.epoch,
+            expected_state: previous.as_str().into(),
+            expected_owner: row.owner,
         };
         let waiting = task
             .state
@@ -1521,7 +1524,8 @@ impl TaskRunner {
                     // exists. Re-read the row first: persisting with the new epoch would
                     // pass the fence and fail the attempt someone just resumed.
                     if task.epoch == owned
-                        && crate::agent::transition(task.state, TaskState::Failed).is_ok()
+                        && task.owner == self.instance
+                        && task.state == TaskState::Running
                     {
                         self.persist(
                             &mut task,
