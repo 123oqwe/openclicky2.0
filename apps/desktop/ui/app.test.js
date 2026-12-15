@@ -14,6 +14,9 @@ async function openWindow(overrides = {}) {
       tag, style: {}, dataset: {}, children: [], value: '', label: '',
       set textContent(value) { this.label = value; this.children = []; },
       get textContent() { return this.label + this.children.map(c => c.textContent).join(''); },
+      get innerText() {
+        return this.label + this.children.filter(c => !c.hidden).map(c => c.innerText ?? c.textContent).join('');
+      },
       get firstElementChild() { return this.children[0]; },
       insertBefore(item) { this.children.push(item); },
       addEventListener() {},
@@ -225,10 +228,11 @@ for (const [label, command] of [
 
 async function openApproval(tasks = task => [task]) {
   const task = {
-    id: 'a', name: 'Write', state: 'waiting_approval',
+    id: 'a', name: 'Write', state: 'waiting_approval', waiting_since: '09:00',
     pending: { kind: 'approval', tool: 'fs_write', risk: 'write', summary: 'notes.txt' },
   };
-  const { $, listeners, refresh } = await openWindow({
+  const { $, listeners, refresh, calls } = await openWindow({
+    ui_strings: () => ({ details: 'Details', waiting_since: 'Waiting since {since}', state: 'State {state}' }),
     tasks: () => tasks({ ...task }), task_detail: () => ({ ...task }),
   });
   listeners['app-event']({
@@ -236,8 +240,37 @@ async function openApproval(tasks = task => [task]) {
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.match($('approvals').textContent, /notes\.txt/);
-  return { $, refresh, task };
+  return { $, refresh, task, calls };
 }
+
+test('expanded Details follows the next write on the same task', async () => {
+  const { $, refresh, task, calls } = await openApproval();
+  assert.doesNotMatch($('tasks').innerText, /Waiting since/);
+  await descendants($('tasks')).find(n => n.tag === 'button' && n.textContent === 'Details').onclick();
+  assert.match($('tasks').innerText, /Waiting since 09:00.*\nnotes\.txt/);
+
+  task.pending = { ...task.pending, summary: 'draft.txt' };
+  task.waiting_since = '09:05';
+  await refresh();
+  assert.match($('tasks').innerText, /Waiting since 09:05.*\ndraft\.txt/);
+  assert.doesNotMatch($('tasks').innerText, /notes\.txt|09:00/);
+  assert.equal(calls.some(([cmd]) => cmd === 'task_detail'), false);
+});
+
+test('Details opens on the latest poll and drops the pending write on cancellation', async () => {
+  const { $, refresh, task } = await openApproval();
+  task.waiting_since = '09:05';
+  await refresh();
+  await descendants($('tasks')).find(n => n.tag === 'button' && n.textContent === 'Details').onclick();
+  assert.match($('tasks').innerText, /Waiting since 09:05/);
+
+  task.state = 'canceled';
+  task.pending = null;
+  task.waiting_since = null;
+  await refresh();
+  assert.match($('tasks').innerText, /State canceled/);
+  assert.doesNotMatch($('tasks').innerText, /Waiting since|notes\.txt/);
+});
 
 test('both approval cards show the next write when a poll misses the running state', async () => {
   const { $, refresh, task } = await openApproval();
