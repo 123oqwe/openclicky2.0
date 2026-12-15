@@ -65,4 +65,17 @@ fn concurrent_provider_writes_are_refused_while_doctor_still_works() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("provider"));
     }
     assert!(run(&["doctor"]).output().unwrap().status.success());
+    for args in [
+        &["ask", "--text", "Which button?"][..],
+        &["voice"],
+        &["dictate"],
+        &["doctor", "--online"],
+    ] {
+        let out = run(args).output().unwrap();
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && message.contains("Another operation is changing"),
+            "{args:?} read the profile during a save: {message}"
+        );
+    }
 }
