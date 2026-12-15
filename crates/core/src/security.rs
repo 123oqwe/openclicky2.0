@@ -54,7 +54,7 @@ pub fn looks_like_key(s: &str) -> bool {
     // JSON and shell punctuation can surround a key inside one whitespace token.
     // Keep the whole-field check for opaque blobs, so a long path stays readable.
     let boundary = |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_';
-    let s = s.trim_matches(boundary);
+    let s = s.trim_matches(['"', '\'', ',', ';', '[', ']', '(', ')', '{', '}', '`']);
     if s.len() < 12 {
         return false;
     }
@@ -340,6 +340,10 @@ mod approval_tests {
         }
         let plain = "[notes.txt] (draft)";
         assert_eq!(render_review_text(plain), plain);
+
+        let path = "../customer-support-incident-report-2026-12-15";
+        let args = serde_json::json!({ "path": path });
+        assert_eq!(approval_fields(&args, 200).0, format!("path: {path}"));
     }
 
     #[test]
