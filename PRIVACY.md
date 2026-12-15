@@ -5,8 +5,8 @@ applications. This page says exactly what that means, where each thing goes, and
 remove it. Every claim below is traceable to the code in this repository at this commit.
 Where the code and an older document disagree, this page follows the code.
 
-No account. No analytics. No crash reporting. The only network traffic is to the model
-endpoint you configured yourself.
+OpenClicky has no account system, analytics or crash reporting. Your model and
+transcription services receive requests. Tasks can also contact other sites.
 
 ## What gets captured
 
@@ -16,8 +16,8 @@ call it. The gate records which action opened it.
 
 | Reason | Trigger |
 |---|---|
-| `hotkey` | you held the talk key and asked a question |
-| `typed` | you sent a question from the input box |
+| `hotkey` | you held the talk key or ran a voice question from the CLI |
+| `typed` | you sent a question from the input box or ran `openclicky ask` |
 | `calibration` | you ran the self-test, from the CLI or from settings |
 | `task` | you explicitly started a task from the window or CLI |
 
@@ -95,29 +95,36 @@ masks bearer tokens and key-shaped values.
 
 ## What leaves your machine
 
-One destination: `provider.base_url`, plus `provider.stt_base_url` for dictation when it is
-set. Both are yours to choose. `docs/07-compatible-endpoints.md` covers what changes when
-you point them somewhere else.
+**Before you enter a key**, check both `provider.base_url` for chat and
+`provider.stt_base_url` for transcription. When the latter is empty, speech
+uses the chat address if the service supports it. Both receive the same key
+when used. OpenAI-compatible chat and transcription use `Authorization`.
+Native Anthropic chat uses `x-api-key`. See [compatible endpoints](docs/07-compatible-endpoints.md).
 
-Each question sends:
+**Setup and diagnostics.** Listing models and checking a key send it to the
+selected service. `openclicky doctor --online` can also send a generated test
+image to check vision support. It does not need a screenshot for that check.
 
-- the question itself, typed or transcribed;
-- one JPEG per display;
-- a system prompt that contains the frontmost application's name, a short teaching note for
-  known apps, every line in `memory/profile.md` and `memory/projects.md`, the number and
-  resolution of your displays and which one your cursor is on, and your language setting;
-- the earlier turns of the same conversation, when it is a follow-up.
+**Questions.** Chat receives your typed or transcribed question. The prompt can
+include the active app's name, teaching notes, memory entries, your language
+setting and display information. Voice follow-ups can include earlier turns.
+When capture succeeds, the request includes one JPEG per display. A typed
+question can proceed with no images if permission is missing or capture fails.
 
-A dictation sends the WAV of what you said and nothing else.
+**Speech.** Voice questions and dictation send WAV audio and the selected model
+name to the transcription service. Live dictation can include words from your
+correction dictionary as a transcription hint.
 
-A background task additionally sends the list of tools and the output of each tool it was
-allowed to run. That output can contain file contents, because reading files is what those
-tools do. The approval prompt is the place that decision is yours.
+**Tasks.** A manually started task can send one JPEG per display in its first
+model request. A spoken handoff sends the talk-key images again to the task
+model. The task model also receives the goal, memory entries, available tools
+and recent progress. Progress can include file contents or your answers.
+Scheduled runs and continuations do not capture another screen.
 
-Your API key travels in the `Authorization` header of every one of those requests.
-
-What is never sent: your clipboard contents, your keystrokes, the database, the memory
-files as files, and any file a tool did not open.
+Web tools can send requests to sites outside your model service. Check the
+full URL before approving one. Hosts on your allowlist can be contacted
+without another prompt. A screenshot or tool result can include private text
+even if you did not type it into OpenClicky.
 
 ## Deleting it
 

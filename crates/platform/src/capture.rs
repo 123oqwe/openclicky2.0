@@ -4,6 +4,7 @@
 use openclicky_core::error::{Error, Permission, Result};
 use openclicky_core::ports::{DisplayInfo, DisplayShot, ScreenSource};
 
+/// This adapter supplies JPEG bytes through the legacy `DisplayShot.png` field.
 pub struct XcapScreen;
 
 impl XcapScreen {
