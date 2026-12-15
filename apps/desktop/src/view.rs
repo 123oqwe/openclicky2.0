@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use openclicky_core::config::{Config, ProviderConfig};
-use openclicky_core::error::{Lang, Reason};
+use openclicky_core::error::Lang;
 use openclicky_core::memory::Memory;
 use openclicky_core::ports::SecretString;
 
@@ -126,14 +126,7 @@ pub(crate) fn provider_draft(
     address: Option<&str>,
     key: Option<&str>,
 ) -> Result<(Config, Option<SecretString>), String> {
-    let mut config = Config::load(path).map_err(|e| e.user_message())?;
-    if &config.provider != loaded {
-        let reason = Reason::new(
-            "服务商设置已更改。请在系统托盘菜单中选择「退出」，重新打开 OpenClicky，核对服务地址和模型。",
-            "Provider settings changed. Choose Quit (退出) in the tray menu, reopen OpenClicky and verify the service address and model.",
-        );
-        return Err(reason.in_lang(Lang::from_env()).into());
-    }
+    let mut config = Config::load_for_provider(path, loaded).map_err(|e| e.user_message())?;
     apply_provider_target(&mut config, address);
     let key = key.map(str::trim).filter(|k| !k.is_empty());
     let changed =

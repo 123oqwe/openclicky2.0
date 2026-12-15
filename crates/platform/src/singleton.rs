@@ -11,6 +11,14 @@ pub struct Singleton {
 
 impl Singleton {
     pub fn acquire(lock_path: &Path) -> Result<Self> {
+        Self::lock(lock_path, FileExt::try_lock_exclusive)
+    }
+
+    pub(crate) fn acquire_shared(lock_path: &Path) -> Result<Self> {
+        Self::lock(lock_path, FileExt::try_lock_shared)
+    }
+
+    fn lock(lock_path: &Path, try_lock: fn(&File) -> std::io::Result<()>) -> Result<Self> {
         if let Some(dir) = lock_path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| Error::Io(e.to_string()))?;
         }
@@ -21,7 +29,7 @@ impl Singleton {
             .truncate(false)
             .open(lock_path)
             .map_err(|e| Error::Io(e.to_string()))?;
-        file.try_lock_exclusive().map_err(lock_error)?;
+        try_lock(&file).map_err(lock_error)?;
         Ok(Self { _file: file })
     }
 }
