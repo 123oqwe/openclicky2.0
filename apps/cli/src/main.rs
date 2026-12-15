@@ -74,7 +74,7 @@ enum ModelAction {
     Use {
         name: String,
         /// Set the provider address before storing your first key. To change
-        /// providers with a saved key, enter the address and key together in Settings.
+        /// providers with a saved key, enter the address and key together in the desktop app's Settings.
         #[arg(long)]
         base_url: Option<String>,
     },
@@ -245,9 +245,7 @@ struct App {
     http: Arc<dyn HttpTransport>,
 }
 
-fn load(data_dir: Option<PathBuf>) -> anyhow::Result<App> {
-    let paths = Paths::resolve(data_dir.as_deref());
-    paths.ensure().context("creating data directory")?;
+fn load(paths: Paths) -> anyhow::Result<App> {
     let config = Config::load(&paths.config_file())?;
     let secrets = Arc::new(PlatformSecrets::new(&paths.data_dir));
     let store = Arc::new(Store::open(&paths.db_file())?);
@@ -288,7 +286,7 @@ fn command_transcriber(
 }
 
 const API_KEY_HINT: &str =
-    "Check the provider address, then add your API key in Settings or run `openclicky set-key`.";
+    "Check the provider address, then add your API key in the desktop app's Settings or run `openclicky set-key`.";
 
 impl App {
     fn provider(&self) -> anyhow::Result<Arc<dyn ChatProvider>> {
@@ -348,7 +346,21 @@ impl App {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let app = load(cli.data_dir.clone())?;
+    let paths = Paths::resolve(cli.data_dir.as_deref());
+    paths.ensure().context("creating data directory")?;
+    let _write = match &cli.command {
+        Command::SetKey { .. }
+        | Command::Model {
+            action: Some(ModelAction::Use { .. }),
+        }
+        | Command::Delete { yes: true } => Some(
+            paths
+                .lock_provider()
+                .map_err(|e| anyhow!(e.user_message()))?,
+        ),
+        _ => None,
+    };
+    let app = load(paths)?;
     match cli.command {
         Command::Doctor { online } => doctor(&app, online),
         Command::Ask { ref text } => {
@@ -1004,7 +1016,7 @@ fn model_candidate(
         != current.provider.base_url.trim_end_matches('/')
     {
         return Err(anyhow!(
-            "The current provider has a saved key. Set the new address and key together in Settings."
+            "The current provider has a saved key. Set the new address and key together in the desktop app's Settings."
         ));
     }
 
@@ -1499,7 +1511,9 @@ mod tests {
     #[test]
     fn voice_and_dictation_still_report_a_missing_transcription_endpoint() {
         let root = tempfile::tempdir().unwrap();
-        let mut app = load(Some(root.path().to_owned())).unwrap();
+        let paths = Paths::resolve(Some(root.path()));
+        paths.ensure().unwrap();
+        let mut app = load(paths).unwrap();
         app.config.provider.kind = openclicky_core::config::ProviderKind::Anthropic;
         app.config.provider.stt_base_url.clear();
         for name in ["voice", "dictate"] {

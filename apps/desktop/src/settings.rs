@@ -70,6 +70,7 @@ pub(crate) fn save_provider(
     model: String,
     base_url: Option<String>,
 ) -> Result<(), String> {
+    let _write = state.paths.lock_provider().map_err(|e| e.user_message())?;
     let (mut cfg, candidate) = provider_draft(
         state.config.read().unwrap().clone(),
         base_url.as_deref(),

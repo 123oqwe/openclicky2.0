@@ -39,7 +39,10 @@ fn concurrent_provider_writes_are_refused_while_doctor_still_works() {
     paths.ensure().unwrap();
     let run = |args: &[&str]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_openclicky"));
-        cmd.arg("--data-dir").arg(root.path()).args(args);
+        cmd.env("OPENCLICKY_LANG", "en")
+            .arg("--data-dir")
+            .arg(root.path())
+            .args(args);
         cmd
     };
     let _save = Singleton::acquire(&paths.data_dir.join("provider.lock")).unwrap();

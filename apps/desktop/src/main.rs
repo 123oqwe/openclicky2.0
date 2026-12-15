@@ -736,6 +736,7 @@ async fn wipe_all_data(
     confirmed: bool,
 ) -> Result<serde_json::Value, String> {
     wipe_guard(confirmed)?;
+    let _write = state.paths.lock_provider().map_err(|e| e.user_message())?;
     if state
         .wiping
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -821,6 +822,7 @@ impl Drop for WipingGuard {
 /// because it puts the key on disk.
 #[tauri::command]
 fn allow_file_store(state: TauriState<'_, AppState>) -> Result<(), String> {
+    let _write = state.paths.lock_provider().map_err(|e| e.user_message())?;
     state
         .secrets
         .allow_file_store()

@@ -1,3 +1,5 @@
+use crate::singleton::Singleton;
+use openclicky_core::error::{Error, Reason};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -54,6 +56,16 @@ impl Paths {
     pub fn workspace_dir(&self) -> PathBuf {
         self.data_dir.join("workspace")
     }
+    pub fn lock_provider(&self) -> openclicky_core::Result<Singleton> {
+        match Singleton::acquire(&self.data_dir.join("provider.lock")) {
+            Err(Error::State(_)) => Err(Error::BadRequest(Reason::new(
+                "另一个操作正在修改服务商设置或密钥，请稍后再试。",
+                "Another operation is changing the provider settings or key. Try again shortly.",
+            ))),
+            other => other,
+        }
+    }
+
     pub fn lock_file(&self) -> PathBuf {
         self.data_dir.join("openclicky.lock")
     }
