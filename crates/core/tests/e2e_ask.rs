@@ -357,6 +357,32 @@ fn first_typed_question_works_after_a_spoken_question_is_denied_screen_access() 
 }
 
 #[test]
+fn a_failed_capture_ends_the_spoken_turn_and_allows_a_text_only_question() {
+    let h = harness(HarnessOpts {
+        chat: vec![ScriptedChat::text("答复。[POINT:100,100:left:0]")],
+        ..Default::default()
+    });
+    h.screen.displays.lock().unwrap().clear();
+    let engine = VoiceEngine::new(h.deps.clone());
+
+    engine.on_hotkey_down().unwrap();
+    assert!(matches!(
+        engine.on_hotkey_up(),
+        Err(openclicky_core::Error::Internal(message)) if message == "no display"
+    ));
+    assert_eq!(engine.state(), State::Idle);
+    assert!(!h.audio.is_recording());
+    assert_eq!(h.screen.capture_count(), 1);
+    assert!(h.chat.last_request().is_none());
+
+    engine.ask_typed("这个按钮是干什么的").unwrap();
+    assert_eq!(engine.state(), State::Idle);
+    assert_eq!(h.screen.capture_count(), 2);
+    assert!(h.chat.last_request().unwrap().images.is_empty());
+    assert!(h.overlay.shown.lock().unwrap().is_empty());
+}
+
+#[test]
 fn pointing_on_a_negative_origin_display_uses_the_right_offset() {
     let h = harness(HarnessOpts {
         chat: vec![ScriptedChat::text("在左边那块屏。[POINT:100,100:left:1]")],

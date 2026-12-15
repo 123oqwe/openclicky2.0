@@ -76,10 +76,11 @@ impl ScreenSource for FakeScreen {
     ) -> Result<Vec<DisplayShot>> {
         let _ = guard.reason();
         *self.captures.lock().unwrap() += 1;
-        Ok(self
-            .displays
-            .lock()
-            .unwrap()
+        let displays = self.displays.lock().unwrap();
+        if displays.is_empty() {
+            return Err(openclicky_core::Error::Internal("no display".into()));
+        }
+        Ok(displays
             .iter()
             .map(|d| DisplayShot {
                 display: d.clone(),
