@@ -734,11 +734,11 @@ fn install_talk_shortcut(
             ShortcutState::Released => {
                 recording.store(false, Ordering::SeqCst);
                 let _ = app.emit("recording", false);
-                let engine = release_engine.clone();
                 let handle = handle.clone();
                 let sampled = trail.lock().unwrap().clone();
+                let release = release_engine.prepare_hotkey_release(sampled);
                 std::thread::spawn(move || {
-                    let outcome = engine.on_hotkey_up_with_trail(Some(sampled), false);
+                    let outcome = release();
                     // The turn is over, so a key change that waited for it applies now.
                     apply_pending_talk(&handle.state::<AppState>());
                     match outcome {

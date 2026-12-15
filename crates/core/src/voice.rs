@@ -487,6 +487,14 @@ impl VoiceEngine {
         self.on_hotkey_up_with_trail(None, false)
     }
 
+    pub fn prepare_hotkey_release(
+        self: &Arc<Self>,
+        trail: crate::geom::Trail,
+    ) -> impl FnOnce() -> Result<AskOutcome> + Send + 'static {
+        let engine = self.clone();
+        move || engine.on_hotkey_up_with_trail(Some(trail), false)
+    }
+
     /// Finish a session: transcribe, capture, ask, point, speak.
     /// `trail` is the mouse path recorded while the key was held (SRC-PRD B4).
     pub fn on_hotkey_up_with_trail(

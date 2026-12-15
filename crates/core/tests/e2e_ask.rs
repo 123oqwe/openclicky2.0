@@ -245,6 +245,58 @@ fn a_failed_microphone_start_after_interrupting_an_answer_announces_idle() {
 }
 
 #[test]
+fn a_repeated_press_cannot_submit_discarded_audio() {
+    for typed in [false, true] {
+        let h = harness(HarnessOpts::default());
+        let engine = VoiceEngine::new(h.deps.clone());
+        engine.on_hotkey_down().unwrap();
+        if typed {
+            engine.ask_typed("instead").unwrap();
+        } else {
+            engine.cancel().unwrap();
+        }
+
+        engine.on_hotkey_down().unwrap();
+        let released = engine.on_hotkey_up();
+        assert_eq!(*h.audio.starts.lock().unwrap(), 1);
+        assert!(released.is_err());
+        assert!(!h.audio.is_recording());
+        assert_eq!(h.screen.capture_count(), u32::from(typed));
+        assert_eq!(h.chat.requests.lock().unwrap().len(), usize::from(typed));
+    }
+}
+
+#[test]
+fn a_queued_release_cannot_stop_or_submit_the_next_recording() {
+    for typed in [false, true] {
+        let h = harness(HarnessOpts {
+            chat: vec![ScriptedChat::text("ok"), ScriptedChat::text("next")],
+            ..Default::default()
+        });
+        let engine = std::sync::Arc::new(VoiceEngine::new(h.deps.clone()));
+        engine.on_hotkey_down().unwrap();
+        if typed {
+            engine.ask_typed("instead").unwrap();
+        } else {
+            engine.cancel().unwrap();
+        }
+        let old_release = engine.prepare_hotkey_release(Default::default());
+        engine.on_hotkey_down().unwrap();
+
+        let old = old_release();
+        assert!(h.audio.is_recording());
+        assert_eq!(engine.state(), State::Listening);
+        assert!(old.is_err());
+        assert_eq!(h.screen.capture_count(), u32::from(typed));
+        assert_eq!(h.chat.requests.lock().unwrap().len(), usize::from(typed));
+
+        engine.on_hotkey_up().unwrap();
+        assert_eq!(h.screen.capture_count(), u32::from(typed) + 1);
+        assert_eq!(h.chat.requests.lock().unwrap().len(), usize::from(typed) + 1);
+    }
+}
+
+#[test]
 fn releasing_a_canceled_recording_sends_nothing() {
     let h = harness(HarnessOpts::default());
     let engine = VoiceEngine::new(h.deps.clone());
