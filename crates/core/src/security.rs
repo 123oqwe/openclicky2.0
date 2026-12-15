@@ -319,6 +319,24 @@ mod approval_tests {
     }
 
     #[test]
+    fn approval_reviews_mask_credentials_inside_punctuation() {
+        let key = format!("sk-{}", "a".repeat(20));
+        for value in [
+            format!("[{key}]"),
+            format!("('{key}')"),
+            format!(r#"{{"data":["{key}"]}}"#),
+            format!("--value={key}"),
+        ] {
+            let args = serde_json::json!({ "command": format!("echo {value} done") });
+            let (shown, hidden) = approval_fields(&args, 200);
+            assert_eq!(shown, "command: echo *** done");
+            assert_eq!(hidden, 0);
+        }
+        let plain = "[notes.txt] (draft)";
+        assert_eq!(render_review_text(plain), plain);
+    }
+
+    #[test]
     fn a_token_after_a_control_character_is_still_redacted() {
         // `redact` only recognises a token that follows whitespace, and a backspace is a
         // boundary the shell honours, so a key behind one used to be printed in full.

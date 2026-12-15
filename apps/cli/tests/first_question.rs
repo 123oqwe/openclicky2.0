@@ -399,12 +399,14 @@ fn a_cli_review_renders_approval_fields_exactly_once() {
     let args = serde_json::json!({
         "path": "folder\\draft\tnote",
         "mode": "overwrite",
-        "extra\u{1b}": "visible",
+        "extra\u{1b}": format!("visible [sk-{}]", "a".repeat(20)),
     });
     let (fields, hidden) = openclicky_core::security::approval_fields(&args, 200);
     let review = cli.review_with(|cp| cp.pending_call.as_mut().unwrap().args = args);
     assert_eq!(hidden, 0);
     assert_eq!(fields.lines().count(), 3);
+    assert!(review.contains("visible ***"));
+    assert!(!review.contains(&"a".repeat(20)));
     assert_eq!(review.matches(fields.as_str()).count(), 1);
     assert!(review.contains(r"path: folder\\draft\tnote"));
     assert!(!review.contains('\u{1b}'));
