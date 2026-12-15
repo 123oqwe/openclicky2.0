@@ -955,7 +955,7 @@ impl VoiceEngine {
         };
         let (response, first_delta_at) =
             turn.stream(&request, config.voice.captions, &session_id, started_at)?;
-        let cancelled = |_| turn.record_cancelled(&session_id, started_at, None);
+        let cancelled = |_| turn.record_cancelled(&session_id, started_at, Some(response.usage));
         let parsed = annotations::parse_reply(&response.text, &displays, cursor_display);
         turn.publish_answer(&parsed.plain_text).map_err(cancelled)?;
         if let Some(plan) = annotations::plan_from(
