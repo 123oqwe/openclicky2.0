@@ -139,7 +139,7 @@ pub fn render_review_text(raw: &str) -> String {
         if c.is_whitespace() && !c.is_control() {
             out.push_str(&render_token(&token));
             token.clear();
-            out.push(c);
+            out.extend(c.escape_debug());
         } else {
             token.push(c);
         }
@@ -169,6 +169,7 @@ fn render_token(token: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if !c.is_ascii() => out.extend(c.escape_debug()),
             c => out.push(c),
         }
     }
