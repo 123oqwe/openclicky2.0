@@ -719,6 +719,59 @@ fn cancelling_a_typed_answer_stops_the_stream_and_records_the_turn() {
 }
 
 #[test]
+fn releasing_a_new_press_does_not_revive_an_interrupted_stream() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    for typed in [false, true] {
+        let h = harness(HarnessOpts {
+            chat: vec![
+                ScriptedChat::text("old text that must stay interrupted"),
+                ScriptedChat::text("new"),
+            ],
+            ..Default::default()
+        });
+        let engine = Arc::new(VoiceEngine::new(h.deps.clone()));
+        let weak = Arc::downgrade(&engine);
+        let first = AtomicBool::new(true);
+        *h.chat.on_delta.lock().unwrap() = Some(Arc::new(move |_| {
+            if first.swap(false, Ordering::SeqCst) {
+                let engine = weak.upgrade().unwrap();
+                engine.on_hotkey_down().unwrap();
+                assert_eq!(engine.on_hotkey_up().unwrap().answer_text, "new");
+            }
+        }));
+
+        let previous = if typed {
+            engine.ask_typed("first")
+        } else {
+            engine.on_hotkey_down().unwrap();
+            engine.on_hotkey_up()
+        };
+
+        let events = h.events.lock().unwrap();
+        let answers: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AppEvent::Answer { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, ["new"], "typed first: {typed}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, AppEvent::Delta { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(previous.unwrap_err().code(), "E_STATE");
+        assert_eq!(h.speech.said(), ["new"]);
+        assert_eq!(engine.state(), State::Idle);
+    }
+}
+
+#[test]
 fn a_speech_handle_can_be_cancelled_before_it_finishes() {
     // The contract the engine relies on: `speak` hands back something that can be stopped
     // from another thread while `wait` is in progress. When the handle was a `Box` owned

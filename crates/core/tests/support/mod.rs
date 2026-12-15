@@ -324,6 +324,7 @@ impl ChatProvider for ScriptedChat {
             ));
         }
         let resp = r.remove(0);
+        drop(r);
         let hook = self.on_delta.lock().unwrap().clone();
         for chunk in resp.text.as_bytes().chunks(8) {
             let s = String::from_utf8_lossy(chunk).to_string();
