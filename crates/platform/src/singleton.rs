@@ -26,8 +26,12 @@ impl Singleton {
     }
 }
 
-fn lock_error(_: std::io::Error) -> Error {
-    Error::State("已经有一个 OpenClicky 在运行".into())
+fn lock_error(error: std::io::Error) -> Error {
+    if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+        Error::State("已经有一个 OpenClicky 在运行".into())
+    } else {
+        Error::Io(error.to_string())
+    }
 }
 
 #[cfg(test)]
