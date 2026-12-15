@@ -15,7 +15,7 @@ use crate::error::{Error, Reason, Result};
 
 /// One line, so a model that dumps a summary into memory cannot push the profile
 /// past the budget in a single call.
-pub const MAX_LINE_CHARS: usize = 200;
+pub const MAX_LINE_CHARS: usize = crate::memory::MAX_LINE_CHARS;
 
 pub struct Remember;
 
@@ -70,8 +70,7 @@ impl Tool for Remember {
         let text = args
             .get("text")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| Error::BadRequest(Reason::new("缺少 text", "missing text")))?
-            .trim();
+            .ok_or_else(|| Error::BadRequest(Reason::new("缺少 text", "missing text")))?;
         let line = check(text)?;
         let memory = ctx.memory.as_ref().ok_or_else(|| {
             Error::BadRequest(Reason::new(
@@ -124,8 +123,7 @@ impl Tool for RememberProject {
         let text = args
             .get("text")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| Error::BadRequest(Reason::new("缺少 text", "missing text")))?
-            .trim();
+            .ok_or_else(|| Error::BadRequest(Reason::new("缺少 text", "missing text")))?;
         let line = check(text)?;
         let memory = ctx.memory.as_ref().ok_or_else(|| {
             Error::BadRequest(Reason::new(
@@ -141,40 +139,17 @@ impl Tool for RememberProject {
     }
 }
 
-/// The line, or why it cannot be stored.
-///
-/// Separate from the tool body so the three refusals are testable without a store,
-/// and so a caller that already has the text can ask the same question.
+/// Check a model-proposed line before storing it.
 pub fn check(text: &str) -> Result<String> {
-    let line = text.trim();
+    let line = crate::memory::check_line(text)?;
     if line.is_empty() {
         return Err(Error::BadRequest(Reason::new(
             "要记的内容是空的",
             "there is nothing to remember",
         )));
     }
-    if line.chars().count() > MAX_LINE_CHARS {
-        return Err(Error::BadRequest(Reason::arg(
-            "一句话最多 {} 个字符，把要点压缩一下",
-            "one line holds at most {} characters; compress it",
-            MAX_LINE_CHARS,
-        )));
-    }
-    // `contains_secret`, not `looks_like_key`: the line is a sentence, and the key
-    // is one word inside it.
-    // Anything the approval card would mask must not be stored: the card is the only
-    // place a person could catch it, and a masked line is one they cannot read and
-    // still approve. `redact` is the same function the card uses, so the two cannot
-    // disagree about what a credential looks like.
-    if crate::security::redact(line) != line {
-        return Err(Error::BadRequest(Reason::new(
-            "这一行里有看起来像密钥的东西，不写进记忆",
-            "this line contains something that looks like a credential, so it is not written to memory",
-        )));
-    }
-    // Controls and backslashes are escaped on the card, so their width is not the
-    // width of the line: a line that fits 200 characters can still hide itself.
-    if line.chars().any(|c| c.is_control() || c == '\\') {
+    // Escaping backslashes can push text past the end of the approval card.
+    if line.contains('\\') {
         return Err(Error::BadRequest(Reason::new(
             "记忆是一句话，不能带控制字符或反斜杠",
             "a remembered line is one sentence; controls and backslashes are not allowed",

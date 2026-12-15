@@ -456,7 +456,7 @@ fn main() -> anyhow::Result<()> {
         Command::Forget { needle } => {
             let memory = Memory::load(&app.paths.memory_dir())?;
             let removed = memory.forget(&needle)?;
-            println!("forgot {removed} line(s) matching {needle:?}");
+            println!("forgot {removed} line(s)");
             Ok(())
         }
         Command::Dictate { seconds } => {
