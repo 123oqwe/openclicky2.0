@@ -203,6 +203,25 @@ fn resample(input: &[f32], from: u32, to: u32) -> Vec<i16> {
 }
 
 #[cfg(test)]
+mod recording_tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_microphone_keeps_its_original_clip() {
+        let audio = CpalAudio::new();
+        {
+            let mut inner = audio.inner.lock().unwrap();
+            inner.recording = true;
+            inner.sample_rate = 16_000;
+            inner.samples.lock().unwrap().resize(4_000, 0.5);
+        }
+        assert!(matches!(audio.start(), Err(Error::State(_))));
+        assert!(audio.is_recording());
+        assert_eq!(audio.stop().unwrap().duration_ms(), 250);
+    }
+}
+
+#[cfg(test)]
 mod poison_tests {
     use super::lock_or_recover;
 

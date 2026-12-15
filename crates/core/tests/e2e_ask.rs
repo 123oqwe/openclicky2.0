@@ -246,6 +246,68 @@ fn a_failed_microphone_start_after_interrupting_an_answer_announces_idle() {
 }
 
 #[test]
+fn a_refused_talk_press_cannot_discard_a_timed_dictation() {
+    use openclicky_core::dictation::{DictationEngine, FinishTarget};
+
+    for typed in [false, true] {
+        let h = harness(HarnessOpts {
+            transcript: "keep this note".into(),
+            ..Default::default()
+        });
+        let dictation = DictationEngine::new(h.deps.clone());
+        let voice = VoiceEngine::new(h.deps.clone());
+        dictation.start().unwrap();
+        let press = voice.on_hotkey_down();
+        if typed {
+            voice.ask_typed("instead").unwrap();
+        } else {
+            voice.cancel().unwrap();
+        }
+        assert!(h.audio.is_recording());
+        assert!(press.is_err());
+        assert!(voice.on_hotkey_up().is_err());
+        assert!(h.audio.is_recording());
+        let result = dictation.finish_with(FinishTarget::Caller).unwrap();
+        assert_eq!(result.final_text, "keep this note");
+        assert!(h.injector.texts().is_empty());
+        assert_eq!(h.screen.capture_count(), u32::from(typed));
+        assert_eq!(h.chat.requests.lock().unwrap().len(), usize::from(typed));
+    }
+}
+
+#[test]
+fn a_refused_dictation_cannot_read_or_stop_a_talk_recording() {
+    use openclicky_core::dictation::DictationEngine;
+
+    let mut h = harness(HarnessOpts {
+        target: Some(TargetInfo::editor("Notes")),
+        ..Default::default()
+    });
+    let stt = FakeTranscriber::new("only for the model");
+    std::sync::Arc::get_mut(&mut h.deps).unwrap().stt = stt.clone();
+    let voice = VoiceEngine::new(h.deps.clone());
+    let dictation = DictationEngine::new(h.deps.clone());
+    voice.on_hotkey_down().unwrap();
+    let start = dictation.start();
+    let tick = dictation.tick().unwrap();
+    let finish = dictation.finish();
+    dictation.cancel().unwrap();
+
+    assert!(h.audio.is_recording());
+    assert!(start.is_err());
+    assert!(tick.is_none());
+    assert!(finish.is_err());
+    assert_eq!(*stt.calls.lock().unwrap(), 0);
+    assert!(h.injector.texts().is_empty());
+    voice.on_hotkey_up().unwrap();
+    assert_eq!(*stt.calls.lock().unwrap(), 1);
+    assert_eq!(h.chat.requests.lock().unwrap().len(), 1);
+    assert_eq!(h.screen.capture_count(), 1);
+    dictation.start().unwrap();
+    dictation.cancel().unwrap();
+}
+
+#[test]
 fn a_repeated_press_cannot_submit_discarded_audio() {
     for typed in [false, true] {
         let h = harness(HarnessOpts::default());
