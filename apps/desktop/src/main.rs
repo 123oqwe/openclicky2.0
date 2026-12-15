@@ -904,7 +904,7 @@ impl ShortcutKind {
             Self::Dictation => dictation_shortcut(spec),
         };
         let change = next.filter(|key| previous.as_ref() != Some(key));
-        (change, fell_back && next.is_some())
+        (change, fell_back && change.is_some())
     }
 
     fn replace(self, state: &AppState, previous: Option<Shortcut>, spec: &str) -> Option<Shortcut> {
