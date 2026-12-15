@@ -664,6 +664,87 @@ fn a_resume_alone_cannot_decide_a_waiting_task() {
 }
 
 #[test]
+fn a_stale_decision_cannot_approve_or_deny_the_next_write() {
+    let c = script(vec![
+        tool_call("fs_write", json!({"path":"../one.txt","content":"one"})),
+        tool_call("fs_write", json!({"path":"../two.txt","content":"two"})),
+    ]);
+    let id = c.runner.create("write two files").unwrap().id;
+    let first = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(first.state, TaskState::WaitingApproval);
+    c.runner.approve(&id).unwrap();
+    let second = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(second.state, TaskState::WaitingApproval);
+    let dir = c.runner.tool_ctx(&second).workspace.join("..");
+    assert_eq!(std::fs::read_to_string(dir.join("one.txt")).unwrap(), "one");
+
+    // A lagging window still shows the first write. Both commands send just the task id.
+    for approve in [true, false] {
+        assert!(matches!(
+            if approve {
+                c.runner.approve(&id)
+            } else {
+                c.runner.deny(&id)
+            },
+            Err(openclicky_core::Error::State(_))
+        ));
+        assert_eq!(c.runner.get(&id).unwrap(), second);
+        assert!(!dir.join("two.txt").exists());
+    }
+
+    c.runner.deny(&id).unwrap();
+    let paused = c.runner.get(&id).unwrap();
+    assert_eq!(paused.state, TaskState::Paused);
+    assert_eq!(paused.error_code.as_deref(), Some("denied"));
+    assert!(paused.checkpoint.pending_call.is_none());
+    assert!(!dir.join("two.txt").exists());
+}
+
+#[test]
+fn a_stale_answer_cannot_answer_the_next_question() {
+    let c = script(vec![
+        tool_call("ask_user", json!({"question":"Which file?"})),
+        tool_call("ask_user", json!({"question":"Which folder?"})),
+        ScriptedChat::text("done"),
+    ]);
+    let id = c.runner.create("choose a destination").unwrap().id;
+    let first = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(first.state, TaskState::WaitingUser);
+    c.runner.answer_question(&id, "one.txt").unwrap();
+    let second = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(second.state, TaskState::WaitingUser);
+    assert!(matches!(
+        c.runner.answer_question(&id, "one.txt"),
+        Err(openclicky_core::Error::State(_))
+    ));
+    assert_eq!(c.runner.get(&id).unwrap(), second);
+
+    c.runner.answer_question(&id, "project-archive").unwrap();
+    let done = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    let request = c.chat.last_request().unwrap();
+    assert!(request
+        .messages
+        .iter()
+        .any(|m| m.content.contains("project-archive")));
+}
+
+#[test]
+fn a_late_denial_cannot_change_a_canceled_task() {
+    let c = script(vec![tool_call("fs_delete", json!({"path":"one.txt"}))]);
+    let id = c.runner.create("remove one file").unwrap().id;
+    let waiting = c.runner.step(&id).unwrap();
+    assert_eq!(waiting.state, TaskState::WaitingApproval);
+    c.runner.cancel(&id).unwrap();
+    let canceled = c.runner.get(&id).unwrap();
+    assert!(matches!(
+        c.runner.deny(&id),
+        Err(openclicky_core::Error::State(_))
+    ));
+    assert_eq!(c.runner.get(&id).unwrap(), canceled);
+}
+
+#[test]
 fn answering_a_waiting_question_hands_the_task_to_the_new_runner() {
     let first = script(vec![tool_call(
         "ask_user",
