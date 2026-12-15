@@ -1,6 +1,8 @@
 //! A fresh Linux profile has no system keychain. Stop before any network or capture.
 #![cfg(target_os = "linux")]
 
+use openclicky_core::agent::runner::{from_row, to_row};
+use openclicky_core::agent::{Checkpoint, PendingCall, Task, TaskState};
 use openclicky_core::store::Store;
 use openclicky_platform::paths::Paths;
 use std::process::Command;
@@ -142,17 +144,34 @@ fn concurrent_provider_writes_are_refused_while_doctor_still_works() {
     assert_eq!(tasks[0].state, "queued");
 }
 
-#[test]
-fn local_task_decisions_work_during_a_provider_save() {
-    use openclicky_core::agent::runner::{from_row, to_row};
-    use openclicky_core::agent::{Checkpoint, PendingCall, Task, TaskState};
+struct TaskCli {
+    _save: openclicky_platform::singleton::Singleton,
+    store: Store,
+    root: tempfile::TempDir,
+}
 
-    let decide = |state, checkpoint, args: &[&str]| {
+impl TaskCli {
+    fn waiting(state: TaskState, routine: Option<&str>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let paths = Paths::resolve(Some(root.path()));
         let store = Store::open(&paths.db_file()).unwrap();
-        let _save = paths.lock_provider().unwrap();
+        let save = paths.lock_provider().unwrap();
         let now = chrono::Utc::now();
+        let mut checkpoint = Checkpoint {
+            step: 1,
+            routine_id: routine.map(str::to_owned),
+            ..Checkpoint::default()
+        };
+        match state {
+            TaskState::WaitingApproval => {
+                checkpoint.pending_call = Some(PendingCall {
+                    name: "fs_write".into(),
+                    args: serde_json::json!({"path": "notes.txt", "content": "hello"}),
+                });
+            }
+            TaskState::WaitingUser => checkpoint.pending_question = Some("Where?".into()),
+            _ => unreachable!(),
+        }
         let task = Task {
             id: "one".into(),
             name: "notes".into(),
@@ -170,69 +189,119 @@ fn local_task_decisions_work_during_a_provider_save() {
             retries: 0,
         };
         store.upsert_task(&to_row(&task).unwrap()).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_openclicky"))
+        Self {
+            _save: save,
+            store,
+            root,
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_openclicky"))
             .env("OPENCLICKY_LANG", "en")
             .arg("--data-dir")
-            .arg(root.path())
+            .arg(self.root.path())
             .args(args)
             .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        from_row(store.task(&task.id).unwrap().unwrap()).unwrap()
-    };
+            .unwrap()
+    }
 
-    let call = Checkpoint {
-        pending_call: Some(PendingCall {
-            name: "fs_write".into(),
-            args: serde_json::json!({"path": "notes.txt", "content": "hello"}),
-        }),
-        ..Checkpoint::default()
-    };
-    let approved = decide(
-        TaskState::WaitingApproval,
-        call.clone(),
-        &["approve", "one"],
-    );
+    fn decide(&self, args: &[&str]) -> Task {
+        let out = self.run(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        from_row(self.store.task("one").unwrap().unwrap()).unwrap()
+    }
+
+    fn displayed_step(&self) -> String {
+        let out = self.run(&["tasks"]);
+        assert!(out.status.success(), "{out:?}");
+        let listing = String::from_utf8(out.stdout).unwrap();
+        let mut words = listing.split_whitespace();
+        assert!(words.any(|word| word == "--step"), "{listing}");
+        words.next().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn local_task_decisions_work_during_a_provider_save() {
+    let approved = TaskCli::waiting(TaskState::WaitingApproval, None)
+        .decide(&["approve", "one", "--step", "1"]);
     assert_eq!(approved.state, TaskState::Running);
     assert_eq!(approved.checkpoint.actions.len(), 1);
-    let denied = decide(TaskState::WaitingApproval, call, &["deny", "one"]);
+    assert_ne!(approved.owner, "routine-reply");
+    let denied = TaskCli::waiting(TaskState::WaitingApproval, None)
+        .decide(&["deny", "one", "--step", "1"]);
     assert_eq!(denied.state, TaskState::Paused);
     assert!(denied.checkpoint.pending_call.is_none());
 
-    let question = Checkpoint {
-        pending_question: Some("Where?".into()),
-        ..Checkpoint::default()
-    };
-    let answered = decide(
-        TaskState::WaitingUser,
-        question,
-        &["answer", "one", "notes.txt"],
-    );
+    let answered = TaskCli::waiting(TaskState::WaitingUser, None)
+        .decide(&["answer", "one", "notes.txt", "--step", "1"]);
     assert_eq!(answered.state, TaskState::Running);
+    assert_ne!(answered.owner, "routine-reply");
     assert!(answered.checkpoint.pending_question.is_none());
     assert!(answered
         .checkpoint
         .facts
         .iter()
         .any(|s| s.contains("notes.txt")));
+}
 
-    let linked = Checkpoint {
-        routine_id: Some("daily".into()),
-        pending_question: Some("Which note?".into()),
-        ..Checkpoint::default()
-    };
-    let reply = decide(TaskState::WaitingUser, linked, &["answer", "one", "note"]);
-    assert_eq!(reply.state, TaskState::Running);
-    assert_eq!(reply.owner, "routine-reply");
-    let linked = Checkpoint {
-        routine_id: Some("daily".into()),
-        pending_call: Some(PendingCall {
-            name: "fs_write".into(),
-            args: serde_json::json!({"path": "notes.txt", "content": "hello"}),
-        }),
-        ..Checkpoint::default()
-    };
-    let grant = decide(TaskState::WaitingApproval, linked, &["approve", "one"]);
-    assert_eq!(grant.owner, "routine-reply");
-    assert_eq!(grant.checkpoint.actions.len(), 1);
+#[test]
+fn a_cli_approval_hands_the_linked_routine_to_the_scheduler() {
+    let task = TaskCli::waiting(TaskState::WaitingApproval, Some("daily"))
+        .decide(&["approve", "one", "--step", "1"]);
+    assert_eq!(task.state, TaskState::Running);
+    assert_eq!(task.owner, "routine-reply");
+    assert_eq!(task.checkpoint.routine_id.as_deref(), Some("daily"));
+    assert_eq!(task.checkpoint.actions.len(), 1);
+    assert!(task.checkpoint.actions[0].starts_with("grant:fs_write:"));
+}
+
+#[test]
+fn a_cli_answer_hands_the_linked_routine_to_the_scheduler() {
+    let task = TaskCli::waiting(TaskState::WaitingUser, Some("daily"))
+        .decide(&["answer", "one", "notes.txt", "--step", "1"]);
+    assert_eq!(task.state, TaskState::Running);
+    assert_eq!(task.owner, "routine-reply");
+    assert_eq!(task.checkpoint.routine_id.as_deref(), Some("daily"));
+    assert!(task.checkpoint.pending_question.is_none());
+    assert_eq!(task.checkpoint.facts.len(), 1);
+    assert!(task.checkpoint.facts[0].contains("notes.txt"));
+}
+
+#[test]
+fn tasks_shows_the_step_for_each_waiting_decision() {
+    for state in [TaskState::WaitingApproval, TaskState::WaitingUser] {
+        assert_eq!(TaskCli::waiting(state, None).displayed_step(), "1");
+    }
+}
+
+#[test]
+fn a_missing_or_stale_cli_step_cannot_change_the_next_prompt() {
+    for (state, args) in [
+        (TaskState::WaitingApproval, &["approve", "one"][..]),
+        (TaskState::WaitingApproval, &["deny", "one"][..]),
+        (TaskState::WaitingUser, &["answer", "one", "notes.txt"][..]),
+    ] {
+        let cli = TaskCli::waiting(state, Some("daily"));
+        let step = cli.displayed_step();
+        assert_eq!(step, "1");
+        let mut next = from_row(cli.store.task("one").unwrap().unwrap()).unwrap();
+        next.steps_done = 2;
+        next.checkpoint.step = 2;
+        if let Some(call) = &mut next.checkpoint.pending_call {
+            call.args["path"] = "other.txt".into();
+        } else {
+            next.checkpoint.pending_question = Some("Which folder?".into());
+        }
+        cli.store.upsert_task(&to_row(&next).unwrap()).unwrap();
+        let before = cli.store.task("one").unwrap().unwrap();
+        let mut stale = args.to_vec();
+        stale.extend(["--step", step.as_str()]);
+        for attempt in [args, stale.as_slice()] {
+            let out = cli.run(attempt);
+            assert!(!out.status.success(), "{attempt:?}: {out:?}");
+            assert_eq!(cli.store.task("one").unwrap().unwrap(), before);
+        }
+    }
 }

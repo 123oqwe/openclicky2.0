@@ -1338,7 +1338,7 @@ fn a_scheduler_claims_a_local_reply_once_and_finishes_the_same_task() {
     assert_eq!(wait.state, TaskState::WaitingUser);
     first
         .runner
-        .reply_for_dispatch(&id, WaitingResponse::Answer("one.txt"))
+        .reply_for_dispatch(&id, wait.steps_done, WaitingResponse::Answer("one.txt"))
         .unwrap();
 
     let next = script_with(
@@ -1361,22 +1361,42 @@ fn a_scheduler_claims_a_local_reply_once_and_finishes_the_same_task() {
     assert_eq!(next.gate.opens(), 0);
 }
 
-#[test]
-fn a_denied_run_does_not_block_the_next_slot_or_count_on_manual_resume() {
+fn denied_routine() -> (Ctx, String) {
     let c = script(vec![tool_call("fs_delete", json!({"path":"one.txt"}))]);
     let id = enqueue_due_routine(&c, 1);
     let waiting = c.runner.run(&id, &Default::default()).unwrap();
     assert_eq!(waiting.state, TaskState::WaitingApproval);
     c.runner
-        .reply_for_dispatch(&id, WaitingResponse::Deny)
+        .reply_for_dispatch(&id, waiting.steps_done, WaitingResponse::Deny)
         .unwrap();
+    (c, id)
+}
+
+#[test]
+fn denying_a_routine_pauses_it_without_a_strike() {
+    let (c, id) = denied_routine();
     assert_eq!(c.runner.get(&id).unwrap().state, TaskState::Paused);
     assert!(tick_routines(&c).is_empty());
-    c.clock
-        .set(c.clock.now_utc() + chrono::Duration::minutes(30));
+    let row = &c.store.routines().unwrap()[0];
+    assert_eq!((row.run_count, row.failures), (1, 1));
+}
+
+#[test]
+fn a_denied_routine_can_run_at_the_next_slot() {
+    let (c, id) = denied_routine();
+    c.clock.advance(chrono::Duration::minutes(30));
     let fired = tick_routines(&c);
     assert_eq!(fired.len(), 1);
     assert_ne!(fired[0].1, id);
+    let row = &c.store.routines().unwrap()[0];
+    assert_eq!((row.run_count, row.failures), (2, 1));
+}
+
+#[test]
+fn resuming_a_denied_task_after_a_new_slot_keeps_it_detached() {
+    let (c, id) = denied_routine();
+    c.clock.advance(chrono::Duration::minutes(30));
+    assert_eq!(tick_routines(&c).len(), 1);
     let retried = c.runner.resume(&id).unwrap();
     assert!(retried.checkpoint.routine_id.is_none());
     let row = &c.store.routines().unwrap()[0];

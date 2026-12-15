@@ -1184,8 +1184,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_the_observed_owner_and_state_can_settle_a_routine() {
+    fn routine_failure_turn() -> (Store, TaskRow, RoutineRow, Turn) {
         let store = mem();
         let now = chrono::Local::now();
         let routine = crate::routines::draft("every 1 minute", "notes", None, now).unwrap();
@@ -1195,33 +1194,48 @@ mod tests {
         row.checkpoint_json = serde_json::json!({"routine_id": routine.id}).to_string();
         store.upsert_task(&row).unwrap();
 
-        let finish = |owner: &str, state: &str| {
-            store.commit_turn(&Turn {
-                task_update: Some(TaskStateUpdate {
-                    task_id: row.id.clone(),
-                    state: "failed".into(),
-                    checkpoint_json: "{}".into(),
-                    heartbeat_at: Some(row.updated_at),
-                    units: None,
-                    steps_done: None,
-                    result: Some(Error::AuthFailed.user_message()),
-                    error_code: Some(Error::AuthFailed.code().into()),
-                    expected_epoch: row.epoch,
-                    expected_state: state.into(),
-                    expected_owner: owner.into(),
-                }),
-                ..Turn::default()
-            })
+        let turn = Turn {
+            task_update: Some(TaskStateUpdate {
+                task_id: row.id.clone(),
+                state: "failed".into(),
+                checkpoint_json: "{}".into(),
+                heartbeat_at: Some(row.updated_at),
+                units: None,
+                steps_done: None,
+                result: Some(Error::AuthFailed.user_message()),
+                error_code: Some(Error::AuthFailed.code().into()),
+                expected_epoch: row.epoch,
+                expected_state: row.state.clone(),
+                expected_owner: row.owner.clone(),
+            }),
+            ..Turn::default()
         };
-        assert!(matches!(finish("other", &row.state), Err(Error::State(_))));
-        assert!(matches!(
-            finish(&row.owner, "running"),
-            Err(Error::State(_))
-        ));
+        (store, row, routine, turn)
+    }
+
+    #[test]
+    fn a_different_owner_cannot_settle_a_routine() {
+        let (store, row, routine, mut turn) = routine_failure_turn();
+        turn.task_update.as_mut().unwrap().expected_owner = "other".into();
+        assert!(matches!(store.commit_turn(&turn), Err(Error::State(_))));
         assert_eq!(store.task(&row.id).unwrap().unwrap(), row);
         assert_eq!(store.routines().unwrap()[0], routine);
-        finish(&row.owner, &row.state).unwrap();
-        assert!(finish(&row.owner, &row.state).is_err());
+    }
+
+    #[test]
+    fn a_stale_running_turn_cannot_settle_a_waiting_routine() {
+        let (store, row, routine, mut turn) = routine_failure_turn();
+        turn.task_update.as_mut().unwrap().expected_state = "running".into();
+        assert!(matches!(store.commit_turn(&turn), Err(Error::State(_))));
+        assert_eq!(store.task(&row.id).unwrap().unwrap(), row);
+        assert_eq!(store.routines().unwrap()[0], routine);
+    }
+
+    #[test]
+    fn replaying_a_routine_failure_does_not_add_a_second_strike() {
+        let (store, _, _, turn) = routine_failure_turn();
+        store.commit_turn(&turn).unwrap();
+        assert!(matches!(store.commit_turn(&turn), Err(Error::State(_))));
         let after = &store.routines().unwrap()[0];
         assert_eq!(after.failures, 1);
         assert_eq!(after.last_result, Some(Error::AuthFailed.user_message()));
