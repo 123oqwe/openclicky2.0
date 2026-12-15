@@ -245,9 +245,9 @@ impl VoiceEngine {
 
     /// Authorise the capture, take it, and report how long it took.
     ///
-    /// The gate is opened here and closed before the result is handled, and the
-    /// permission refusal leaves the engine idle rather than thinking: a key press
-    /// that ends in "no capture permission" has not started a turn.
+    /// The gate is opened here and closed before the result is handled, and any
+    /// capture failure or permission refusal leaves the engine idle rather than
+    /// thinking: a key press that cannot capture has not started a turn.
     pub(crate) fn capture_for_hotkey(
         &self,
         started: u64,
@@ -263,7 +263,13 @@ impl VoiceEngine {
             let guard = self.deps.gate.authorize(CaptureReason::Hotkey);
             let result = self.deps.screen.capture_all(&guard);
             guard.close();
-            result?
+            match result {
+                Ok(shots) => shots,
+                Err(err) => {
+                    self.set_state(State::Idle);
+                    return Err(err);
+                }
+            }
         };
         let capture_ms = self.deps.clock.monotonic_ms().saturating_sub(started);
         Ok((shots, capture_ms))
