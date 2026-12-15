@@ -220,6 +220,17 @@ impl TaskCli {
         assert!(words.any(|word| word == "--step"), "{listing}");
         words.next().unwrap().to_owned()
     }
+
+    fn review_with(&self, edit: impl FnOnce(&mut Checkpoint)) -> String {
+        let mut task = from_row(self.store.task("one").unwrap().unwrap()).unwrap();
+        edit(&mut task.checkpoint);
+        self.store.upsert_task(&to_row(&task).unwrap()).unwrap();
+        let out = self.run(&["tasks", "--review", "one"]);
+        assert!(out.status.success(), "{out:?}");
+        let review = String::from_utf8(out.stdout).unwrap();
+        assert!(review.contains("--step 1"));
+        review
+    }
 }
 
 #[test]
@@ -380,4 +391,51 @@ fn a_cli_review_shows_the_path_and_warns_about_omitted_content() {
     assert!(review.contains("characters not shown"), "{review}");
     assert!(!review.contains("long filler"));
     assert!(!review.contains('\u{1b}'));
+}
+
+#[test]
+fn a_cli_review_renders_approval_fields_exactly_once() {
+    let cli = TaskCli::waiting(TaskState::WaitingApproval, None);
+    let args = serde_json::json!({
+        "path": "folder\\draft\tnote",
+        "mode": "overwrite",
+        "extra\u{1b}": "visible",
+    });
+    let (fields, hidden) = openclicky_core::security::approval_fields(&args, 200);
+    let review = cli.review_with(|cp| cp.pending_call.as_mut().unwrap().args = args);
+    assert_eq!(hidden, 0);
+    assert_eq!(fields.lines().count(), 3);
+    assert_eq!(review.matches(fields.as_str()).count(), 1);
+    assert!(review.contains(r"path: folder\\draft\tnote"));
+    assert!(!review.contains('\u{1b}'));
+}
+
+#[test]
+fn a_cli_review_masks_a_token_after_a_control_in_a_question() {
+    let cli = TaskCli::waiting(TaskState::WaitingUser, None);
+    let marker = format!("sk-{}", "a".repeat(40));
+    let review = cli.review_with(|cp| {
+        cp.pending_question = Some(format!("Where? echo\u{8}{marker}"));
+    });
+    assert!(!review.contains(&marker));
+    assert!(!review.contains('\u{8}'));
+    assert!(review.contains("***"));
+    assert!(review.contains("Where?"));
+}
+
+#[test]
+fn a_whitespace_only_question_still_has_a_review_step() {
+    let cli = TaskCli::waiting(TaskState::WaitingUser, None);
+    let review = cli.review_with(|cp| cp.pending_question = Some("   ".into()));
+    assert!(review.contains("question"));
+}
+
+#[test]
+fn a_cli_review_shows_non_object_arguments_with_the_tool() {
+    let cli = TaskCli::waiting(TaskState::WaitingApproval, None);
+    let review = cli.review_with(|cp| {
+        cp.pending_call.as_mut().unwrap().args = serde_json::json!(["visible-fixture"]);
+    });
+    assert!(review.contains("fs_write"));
+    assert!(review.contains("visible-fixture"));
 }
