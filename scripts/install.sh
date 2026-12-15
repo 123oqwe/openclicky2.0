@@ -218,7 +218,8 @@ install_desktop() {
         if [ -e "$mac_app" ] || [ -L "$mac_app" ]; then
             if ! mv "$mac_app" "$stage/previous"; then
                 rm -rf "$stage"
-                die "could not move the existing app aside. The CLI still works."
+                say "  could not move the existing app aside. The CLI still works."
+                return 0
             fi
         fi
         if ! mv "$stage/new/OpenClicky.app" "$mac_app"; then
@@ -227,7 +228,8 @@ install_desktop() {
                     die "restore the previous app from $stage/previous to $mac_app"
             fi
             rm -rf "$stage"
-            die "could not install the new app. The CLI still works."
+            say "  could not install the new app. The CLI still works."
+            return 0
         fi
         rm -rf "$stage"
         # The bundle is ad-hoc signed, and anything downloaded carries the quarantine
@@ -322,8 +324,9 @@ case ":$PATH:" in
     *":$PREFIX:"*) ;;
     *)
         say ""
-        say "  ${PREFIX} is not on PATH. Add it:"
+        say "  ${PREFIX} is not on PATH. Run this in the current terminal."
         say "    export PATH=\"${PREFIX}:\$PATH\""
+        say "  For new terminals, add that line to your shell's startup file."
         ;;
 esac
 

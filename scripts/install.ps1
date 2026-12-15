@@ -121,6 +121,7 @@ if ($userPath -notlike "*$Prefix*") {
     Write-Host ""
     Write-Host "  $Prefix is not on your user PATH. For this session, run:"
     Write-Host "    `$env:Path = `"$Prefix;`$env:Path`""
+    Write-Host "  For new terminals, open Environment Variables and add $Prefix to Path under User variables."
 }
 
 Write-Host ""
