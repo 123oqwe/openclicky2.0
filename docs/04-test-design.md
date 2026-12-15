@@ -59,7 +59,7 @@
 | TC-OBS-001 | 一轮问答写入四个延迟样本，均值可读 | TC-OBS-001 | **已实现** | `crates/core/src/metrics.rs::a_turn_leaves_four_samples_and_a_mean` | — |
 | TC-OBS-002 | 没有轮次的一天没有均值，而不是 0 | TC-OBS-002 | **已实现** | `crates/core/src/metrics.rs::a_day_with_no_turns_has_no_mean_rather_than_zero` | — |
 | TC-PRIV-001 | INV-1 未开启采集门禁时零采集 | TC-PRIV-001 | **已实现** | `crates/core/tests/security.rs::no_capture_without_a_gate` | — |
-| TC-PRIV-002 | 门禁只由用户动作开启 | TC-PRIV-002 | **已实现** | `crates/core/tests/security.rs::capture_gate_counts_only_user_actions` | — |
+| TC-PRIV-002 | 一次语音提问只开启一次采集门禁 | TC-PRIV-002 | **已实现** | `crates/core/tests/security.rs::capture_gate_counts_only_user_actions` | — |
 | TC-CAP-001 | 一次提问只采集一次 | TC-CAP-001 | **已实现** | `crates/core/tests/e2e_ask.rs::capture_happens_exactly_once_per_question` | — |
 | TC-CAP-002 | 副屏负原点坐标换算（按图片比例） | TC-CAP-002 | **已实现** | `crates/core/tests/e2e_ask.rs::pointing_on_a_negative_origin_display_uses_the_right_offset` | 缩比在 annotations::picture_shrink 中锁定 |
 | TC-HK-001 | 默认 talk 键解析 | TC-HK-001 | **已实现** | `crates/core/src/hotkey.rs::parses_mac_default_talk_binding` | — |
@@ -68,7 +68,7 @@
 | TC-HK-004 | 双击手势 | TC-HK-004 | **已实现** | `crates/core/src/hotkey.rs::parses_double_tap_gesture` | — |
 | TC-HK-005 | 非法组合被拒 | TC-HK-005 | **已实现** | `crates/core/src/hotkey.rs::rejects_mid_typo` | — |
 | TC-HK-006 | 按住期间的改绑请求在松键后交付一次 | TC-HK-006 | **已实现** | `apps/desktop/src/main.rs::a_key_change_while_speaking_waits_for_the_turn_to_end` | 在 Rebinder 中按下、请求改绑再松开。只检查待处理的键值 |
-| TC-HK-007 | 决定换键后到注销旧键前不能再开始录音 | TC-HK-007 | **已实现** | `apps/desktop/src/main.rs::a_press_cannot_start_between_a_rebind_decision_and_unregister` | 先取得换键决定，再尝试按下旧键。只验证应用内的状态变化，不模拟原生事件顺序 |
+| TC-HK-007 | 改绑期间不接受新的按下事件 | TC-HK-007 | **已实现** | `apps/desktop/src/main.rs::a_press_cannot_start_between_a_rebind_decision_and_unregister` | Rebinder 进入改绑状态后，尝试按下会返回 None。未注册原生快捷键 |
 | TC-HK-008 | 再次按下热键不能恢复上一轮采样 | TC-HK-008 | **已实现** | `apps/desktop/src/main.rs::the_next_press_cannot_restart_the_old_sampler` | 松开再按下，旧采样标记保持关闭。新采样在本轮松开前有效 |
 | TC-HK-009 | 迟到的工作线程不能收走下一次按键 | TC-HK-009 | **已实现** | `apps/desktop/src/main.rs::only_the_matching_release_can_finish_a_press` | 再次按下后执行旧回调，新按键仍然保持按下状态 |
 | TC-HK-010 | 改绑完成后仍采用最后一次保存的按键 | TC-HK-010 | **已实现** | `apps/desktop/src/main.rs::a_save_during_replacement_keeps_the_last_requested_key` | 更换快捷键过程中又保存两次，最后一次改回原键，确认最终可用的是原键 |
