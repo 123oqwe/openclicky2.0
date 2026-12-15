@@ -28,7 +28,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 
 use openclicky_core::error::{Error, Result};
@@ -348,9 +348,9 @@ impl PlatformSecrets {
         let body = serde_json::to_vec(&json).map_err(|e| Error::Internal(e.to_string()))?;
 
         let mut salt = [0u8; SALT_LEN];
-        rand::thread_rng().fill_bytes(&mut salt);
+        rand::rng().fill_bytes(&mut salt);
         let mut nonce_bytes = [0u8; NONCE_LEN];
-        rand::thread_rng().fill_bytes(&mut nonce_bytes);
+        rand::rng().fill_bytes(&mut nonce_bytes);
 
         let cipher = Aes256Gcm::new_from_slice(&file_key(&salt))
             .map_err(|e| Error::Internal(e.to_string()))?;
