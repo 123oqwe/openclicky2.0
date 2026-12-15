@@ -424,7 +424,9 @@ impl Store {
                 .execute(
                     "UPDATE tasks SET state=?2, checkpoint_json=?3, heartbeat_at=?4,
                         units=COALESCE(?5, units), steps_done=COALESCE(?6, steps_done),
-                        result=?7, error_code=?8, updated_at=?9
+                        result=?7, error_code=?8, updated_at=?9,
+                        waiting_since=CASE WHEN ?2 IN ('waiting_user','waiting_approval')
+                                           THEN COALESCE(?4, ?9) END
                      WHERE id=?1 AND epoch=?10",
                     params![
                         t.task_id,
@@ -946,10 +948,45 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn claim_task(
+        &self,
+        task: &TaskRow,
+        next: &str,
+        owner: &str,
+        epoch: i64,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let conn = self.write_guard()?;
+        let changed = conn
+            .execute(
+                "UPDATE tasks
+                    SET state=?1, owner=?2, epoch=?3,
+                        checkpoint_json=CASE WHEN state IN ('waiting_approval','waiting_user')
+                                             THEN ?4 ELSE checkpoint_json END,
+                        updated_at=?5, heartbeat_at=?5, waiting_since=NULL
+                  WHERE id=?6 AND state=?7 AND owner=?8 AND epoch=?9 AND steps_done=?10",
+                params![
+                    next,
+                    owner,
+                    epoch,
+                    task.checkpoint_json,
+                    now.to_rfc3339(),
+                    task.id,
+                    task.state,
+                    task.owner,
+                    task.epoch,
+                    task.steps_done
+                ],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
     pub(crate) fn cancel_if_owned(
         &self,
         task_id: &str,
         epoch: i64,
+        allow_failed: bool,
         result: &str,
         now: DateTime<Utc>,
     ) -> Result<bool> {
@@ -957,11 +994,12 @@ impl Store {
         let changed = conn
             .execute(
                 "UPDATE tasks
-                    SET state='canceled', result=?1, epoch=epoch+1, waiting_since=NULL,
+                    SET state='canceled', result=?1, error_code=NULL, epoch=epoch+1, waiting_since=NULL,
                         heartbeat_at=?2, updated_at=?2
                   WHERE id=?3 AND epoch=?4
-                    AND state IN ('queued','running','waiting_user','waiting_approval','paused')",
-                params![result, now.to_rfc3339(), task_id, epoch],
+                    AND (state IN ('queued','running','waiting_user','waiting_approval','paused')
+                         OR (state='failed' AND ?5))",
+                params![result, now.to_rfc3339(), task_id, epoch, allow_failed],
             )
             .map_err(map_err)?;
         Ok(changed > 0)

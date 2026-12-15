@@ -272,28 +272,23 @@ impl TaskRunner {
             error_code: row.error_code.clone(),
             expected_epoch: row.epoch,
         };
+        let waiting = task
+            .state
+            .is_waiting()
+            .then(|| self.cancels.lock().unwrap());
         self.deps.store.commit_turn(&crate::store::Turn {
             session_id: String::new(),
             messages: Vec::new(),
             usage: None,
             task_update: Some(update),
         })?;
-        // Record (or clear) the waiting marker in the same step as the state
-        // change, so the watchdog can expire tasks nobody answers.
-        let waiting = matches!(
-            task.state,
-            TaskState::WaitingApproval | TaskState::WaitingUser
-        );
-        if waiting {
-            // Best effort: a lost epoch means another runner owns the row now.
-            let _ = self
-                .deps
-                .store
-                .mark_waiting(&task.id, task.epoch, self.deps.clock.now());
-            // A listener can answer synchronously and continue at this same epoch.
-            self.release_run(&task.id, task.epoch, None);
-        } else {
-            self.deps.store.clear_waiting(&task.id)?;
+        if let Some(mut cancels) = waiting {
+            if cancels
+                .get(&task.id)
+                .is_some_and(|(epoch, _)| *epoch == task.epoch)
+            {
+                cancels.remove(&task.id);
+            }
         }
         self.emit(crate::AppEvent::TaskUpdated {
             id: task.id.clone(),
@@ -344,16 +339,15 @@ impl TaskRunner {
         input: &mut TaskInput,
     ) -> Result<Option<StepOutcome>> {
         let mut task = self.get(task_id)?;
+        if task.owner != self.instance {
+            return Ok(None);
+        }
         if let Some(epoch) = expected_epoch {
             if task.epoch != epoch {
                 return Ok(None);
             }
         }
-        if task.state != TaskState::Queued
-            || task.epoch != 1
-            || task.owner != self.instance
-            || task.steps_done != 0
-        {
+        if task.state != TaskState::Queued || task.epoch != 1 || task.steps_done != 0 {
             *input = TaskInput::NoScreen;
         }
         if task.state == TaskState::Queued {
@@ -566,6 +560,9 @@ impl TaskRunner {
             Approval::Ask => {
                 let (name, pending_args) = (pending.name.clone(), pending.args.clone());
                 self.note_approval(task, &name, &pending_args, None)?;
+                if task.state == TaskState::Running {
+                    self.persist(task, TaskState::WaitingApproval, None, None)?;
+                }
                 Ok(Some(StepOutcome {
                     state: task.state,
                     tool: Some(pending.name),
@@ -1121,12 +1118,7 @@ impl TaskRunner {
             }
         }
         task.checkpoint.denied_until = None;
-        if task.state == TaskState::WaitingApproval {
-            task.state = transition(task.state, TaskState::Running)?;
-        }
-        task.updated_at = self.deps.clock.now();
-        self.deps.store.upsert_task(&to_row(&task)?)?;
-        Ok(())
+        self.continue_waiting(&task, TaskState::WaitingApproval)
     }
 
     /// `Not now`: never ask again for 30 minutes; the pending call is dropped.
@@ -1152,16 +1144,24 @@ impl TaskRunner {
 
     pub fn cancel(&self, task_id: &str) -> Result<()> {
         let task = self.get(task_id)?;
-        self.cancel_if_owned(task_id, task.epoch)
+        if !self.cancel_if_owned(task_id, task.epoch, task.state == TaskState::Failed)?
+            && !self.get(task_id)?.state.is_terminal()
+        {
+            return Err(Error::State("任务已重新启动，请再次取消".into()));
+        }
+        Ok(())
     }
 
-    fn cancel_if_owned(&self, task_id: &str, epoch: i64) -> Result<()> {
+    fn cancel_if_owned(&self, task_id: &str, epoch: i64, allow_failed: bool) -> Result<bool> {
         let message = "已取消";
-        if self
-            .deps
-            .store
-            .cancel_if_owned(task_id, epoch, message, self.deps.clock.now())?
-        {
+        let canceled = self.deps.store.cancel_if_owned(
+            task_id,
+            epoch,
+            allow_failed,
+            message,
+            self.deps.clock.now(),
+        )?;
+        if canceled {
             if let Some((_, token)) = self
                 .cancels
                 .lock()
@@ -1177,13 +1177,14 @@ impl TaskRunner {
                 message: message.into(),
             });
         }
-        Ok(())
+        Ok(canceled)
     }
 
     /// Retry/resume: bump epoch so any stale runner loses write ownership.
     pub fn resume(&self, task_id: &str) -> Result<Task> {
-        let mut task = self.get(task_id)?;
-        if task.state.is_terminal() && task.state != TaskState::Failed {
+        let task = self.get(task_id)?;
+        if task.state.is_waiting() || (task.state.is_terminal() && task.state != TaskState::Failed)
+        {
             return Ok(task);
         }
         if task.state == TaskState::Failed {
@@ -1205,22 +1206,21 @@ impl TaskRunner {
             let _ = won;
             return self.get(task_id);
         }
-        task.epoch += 1;
         let next = match task.state {
             // `Queued` stays queued. `step()` is what moves it to `Running`, and it
             // charges the task-level unit while doing so; promoting it here skipped
             // that charge for anyone who resumed a task before its first step (#41).
             TaskState::Queued => TaskState::Queued,
-            TaskState::Paused
-            | TaskState::Failed
-            | TaskState::WaitingApproval
-            | TaskState::WaitingUser => TaskState::Running,
-            other => other,
+            state => transition(state, TaskState::Running)?,
         };
-        task.state = next;
-        task.updated_at = self.deps.clock.now();
-        self.deps.store.upsert_task(&to_row(&task)?)?;
-        Ok(task)
+        self.deps.store.claim_task(
+            &to_row(&task)?,
+            next.as_str(),
+            &self.instance,
+            task.epoch + 1,
+            self.deps.clock.now(),
+        )?;
+        self.get(task_id)
     }
 
     /// Watchdog: a task that has been waiting for a human for too long is
@@ -1324,7 +1324,11 @@ impl TaskRunner {
         cancel: &Arc<CancelToken>,
         input: TaskInput,
     ) -> Result<Task> {
-        let owned = self.get(task_id)?.epoch;
+        let task = self.get(task_id)?;
+        if task.owner != self.instance || task.state.is_waiting() {
+            return Ok(task);
+        }
+        let owned = task.epoch;
         {
             let mut cancels = self.cancels.lock().unwrap();
             if let Some((epoch, active)) = cancels.get(task_id) {
@@ -1339,17 +1343,14 @@ impl TaskRunner {
             cancels.insert(task_id.to_string(), (owned, cancel.clone()));
         }
         let result = self.run_registered(task_id, owned, cancel, input);
-        self.release_run(task_id, owned, Some(cancel));
-        result
-    }
-
-    fn release_run(&self, task_id: &str, owned: i64, cancel: Option<&Arc<CancelToken>>) {
         let mut cancels = self.cancels.lock().unwrap();
-        if cancels.get(task_id).is_some_and(|(epoch, active)| {
-            *epoch == owned && cancel.is_none_or(|token| Arc::ptr_eq(active, token))
-        }) {
+        if cancels
+            .get(task_id)
+            .is_some_and(|(epoch, active)| *epoch == owned && Arc::ptr_eq(active, cancel))
+        {
             cancels.remove(task_id);
         }
+        result
     }
 
     fn run_registered(
@@ -1361,7 +1362,7 @@ impl TaskRunner {
     ) -> Result<Task> {
         loop {
             if cancel.is_cancelled() {
-                self.cancel_if_owned(task_id, owned)?;
+                self.cancel_if_owned(task_id, owned, false)?;
                 return self.get(task_id);
             }
             // A step that returns an error used to leave the task in whatever state it
@@ -1413,9 +1414,24 @@ impl TaskRunner {
             format!("用户回答：{}", crate::prompt::wrap_user_answer(&answer)),
         );
         task.checkpoint.pending_question = None;
-        task.state = transition(task.state, TaskState::Running)?;
-        task.updated_at = self.deps.clock.now();
-        self.deps.store.upsert_task(&to_row(&task)?)?;
+        self.continue_waiting(&task, TaskState::WaitingUser)
+    }
+
+    fn continue_waiting(&self, task: &Task, waiting: TaskState) -> Result<()> {
+        if task.state != waiting {
+            return Err(Error::State("任务已不再等待此操作".into()));
+        }
+        let next = transition(task.state, TaskState::Running)?;
+        let epoch = task.epoch + i64::from(task.owner != self.instance);
+        if !self.deps.store.claim_task(
+            &to_row(task)?,
+            next.as_str(),
+            &self.instance,
+            epoch,
+            self.deps.clock.now(),
+        )? {
+            return Err(Error::State("任务状态已更改，请刷新后重试".into()));
+        }
         Ok(())
     }
 }

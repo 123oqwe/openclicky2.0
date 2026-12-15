@@ -61,6 +61,10 @@ impl TaskState {
         )
     }
 
+    fn is_waiting(self) -> bool {
+        matches!(self, TaskState::WaitingUser | TaskState::WaitingApproval)
+    }
+
     pub fn is_active(self) -> bool {
         matches!(
             self,
