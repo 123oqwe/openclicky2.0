@@ -289,7 +289,18 @@ const API_KEY_HINT: &str =
     "Check the provider address, then add your API key in the desktop app's Settings or run `openclicky set-key`.";
 
 impl App {
+    fn read_provider(&self) -> anyhow::Result<Singleton> {
+        self.paths
+            .read_provider(&self.config.provider)
+            .map_err(|e| anyhow!(e.user_message()))
+    }
+
     fn provider(&self) -> anyhow::Result<Arc<dyn ChatProvider>> {
+        let _read = self.read_provider()?;
+        self.provider_locked()
+    }
+
+    fn provider_locked(&self) -> anyhow::Result<Arc<dyn ChatProvider>> {
         Ok(providers::build(
             &self.config,
             self.http.clone(),
@@ -297,7 +308,7 @@ impl App {
         )?)
     }
 
-    fn stt(&self) -> anyhow::Result<Arc<dyn Transcriber>> {
+    fn stt_locked(&self) -> anyhow::Result<Arc<dyn Transcriber>> {
         // One door, shared with the shell. `user_message` rather than `?`: the
         // error's Display is the log line ("bad request"), and what a person needs is
         // the sentence naming `stt_base_url`.
@@ -314,11 +325,13 @@ impl App {
         command: &Command,
     ) -> anyhow::Result<(Arc<Deps>, Arc<VoiceEngine>, Arc<Memory>)> {
         let memory = Arc::new(Memory::load(&self.paths.memory_dir())?);
-        let stt = command_transcriber(command, || self.stt())?;
-        let chat = self.provider().map_err(|e| match e.downcast_ref() {
+        let read = self.read_provider()?;
+        let stt = command_transcriber(command, || self.stt_locked())?;
+        let chat = self.provider_locked().map_err(|e| match e.downcast_ref() {
             Some(openclicky_core::Error::NoApiKey) => e.context(API_KEY_HINT),
             _ => e,
         })?;
+        drop(read);
         let events = Arc::new(|e: AppEvent| match e {
             AppEvent::Notice { code, message } => eprintln!("[{code}] {message}"),
             AppEvent::TaskUpdated { state, message, .. } => eprintln!("[{state:?}] {message}"),
@@ -542,7 +555,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 ModelAction::Use { name, base_url } => {
                     let config = model_candidate(&app.config, &name, base_url, || {
-                        let provider = app.provider();
+                        let provider = app.provider_locked();
                         // A failed keychain or file read can also yield NoApiKey.
                         if provider.is_err() {
                             if let Some(why) = app.secrets.file_problem() {
@@ -755,7 +768,15 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
     // asking a provider when the person did not ask for the network turned a
     // diagnostic into a timeout.
     let permissions = openclicky_platform::permissions::probe();
+    let read = online.then(|| app.read_provider()).transpose()?;
     let key = app.secrets.get(providers::KEY_NAME)?;
+    let provider = online.then(|| match &key {
+        Some(key) => {
+            providers::build_with_key(&app.config, app.http.clone(), key).map_err(Into::into)
+        }
+        None => app.provider_locked(),
+    });
+    drop(read);
     let listing = match (&key, online) {
         (Some(secret), true) if !app.config.provider.chat_model.trim().is_empty() => {
             match providers::check_save(
@@ -799,7 +820,6 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
             line.text()
         );
     }
-    let key = app.secrets.get(providers::KEY_NAME)?;
     println!(
         "api key: {}",
         if key.is_some() { "present" } else { "missing" }
@@ -881,8 +901,8 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
         }
         Err(e) => println!("displays: {}", e.user_message()),
     }
-    if online {
-        match app.provider() {
+    if let Some(provider) = provider {
+        match &provider {
             Ok(p) => match p.list_models() {
                 Ok(models) => {
                     println!("models: {} available", models.len());
@@ -903,7 +923,7 @@ fn doctor(app: &App, online: bool) -> anyhow::Result<()> {
         }
         // Outside the listing: an endpoint that answers chat but not /models is
         // exactly the kind that quietly drops image parts, and it must still be asked.
-        if let Ok(p) = app.provider() {
+        if let Ok(p) = provider {
             println!(
                 "vision: {}",
                 vision_probe(p.as_ref(), &app.config.provider.chat_model)
@@ -1516,6 +1536,7 @@ mod tests {
         let mut app = load(paths).unwrap();
         app.config.provider.kind = openclicky_core::config::ProviderKind::Anthropic;
         app.config.provider.stt_base_url.clear();
+        app.config.save(&app.paths.config_file()).unwrap();
         for name in ["voice", "dictate"] {
             let cli = Cli::try_parse_from(["openclicky", name]).unwrap();
             let err = app
