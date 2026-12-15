@@ -736,15 +736,7 @@ async fn wipe_all_data(
     confirmed: bool,
 ) -> Result<serde_json::Value, String> {
     wipe_guard(confirmed)?;
-    let _write = state.paths.lock_provider().map_err(|e| e.user_message())?;
-    if state
-        .wiping
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err("a wipe is already running".into());
-    }
-    let _guard = WipingGuard(state.wiping.clone());
+    let (_write, _guard) = begin_wipe(&state.paths, &state.wiping)?;
 
     let tokens: Vec<Arc<CancelToken>> = state
         .cancels
@@ -806,6 +798,18 @@ async fn wipe_all_data(
             .push(format!("memory: {}", e.user_message()));
     }
     Ok(wipe_report_view(&report))
+}
+
+fn begin_wipe(paths: &Paths, wiping: &Arc<AtomicBool>) -> Result<(Singleton, WipingGuard), String> {
+    let write = paths.lock_provider().map_err(|e| e.user_message())?;
+    if wiping
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("a wipe is already running".into());
+    }
+    let guard = WipingGuard(wiping.clone());
+    Ok((write, guard))
 }
 
 /// Clears the flag even when the command returns early, so a failed wipe does not
@@ -2458,6 +2462,21 @@ mod health_tests {
 #[cfg(test)]
 mod wipe_tests {
     use super::*;
+
+    #[test]
+    fn a_second_wipe_reports_the_wipe_and_a_busy_provider_releases_the_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(dir.path()));
+        let wiping = Arc::new(AtomicBool::new(false));
+        let (_write, guard) = begin_wipe(&paths, &wiping).unwrap();
+        assert_eq!(
+            begin_wipe(&paths, &wiping).err().as_deref(),
+            Some("a wipe is already running")
+        );
+        drop(guard);
+        assert!(begin_wipe(&paths, &wiping).is_err());
+        assert!(!wiping.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn a_wipe_without_a_second_decision_is_refused() {
