@@ -101,7 +101,6 @@ const T = window.__TAURI__;
     // scroll jumped back to the top and any open 详情 collapsed. Cards are now
     // created once per id and patched in place; the host is never emptied.
     const lastMsg = new Map();   // id -> 最近一条 TaskUpdated.message
-    const expanded = new Set();  // 详情 打开着的任务
     const cards = new Map();
     const LIVE = ['running', 'queued', 'waiting_user', 'waiting_approval'];
     const PILL = {
@@ -139,16 +138,14 @@ const T = window.__TAURI__;
       return box;
     }
 
-    async function loadDetail(id, host) {
-      const full = await invoke('task_detail', { id });
-      expanded.add(id);
+    function renderDetail(task, host) {
       host.hidden = false;
       host.textContent = '';
       host.append(el('div', {
         class: 'muted',
-        text: full.waiting_since ? t('waiting_since', { since: full.waiting_since }) : t('state', { state: full.state }),
+        text: task.waiting_since ? t('waiting_since', { since: task.waiting_since }) : t('state', { state: task.state }),
       }));
-      const p = full.pending;
+      const p = task.pending;
       if (p) {
         host.append(el('pre', {
           class: 'args',
@@ -189,6 +186,7 @@ const T = window.__TAURI__;
 
     function patchCard(task) {
       const card = cardFor(task);
+      card.task = task;
       const p = card.parts;
       p.name.textContent = task.name;
       p.pill.textContent = task.state;
@@ -229,11 +227,13 @@ const T = window.__TAURI__;
         card.actionsSig = actionsSig;
         p.actions.textContent = '';
         if (actionsSig) {
-          p.actions.append(act(t('details'), () => loadDetail(task.id, p.detail)));
+          const details = el('button', { text: t('details') });
+          details.onclick = () => renderDetail(card.task, p.detail);
+          p.actions.append(details);
           p.actions.append(act(t('cancel'), () => invoke('cancel_task', { id: task.id })));
         }
       }
-      p.detail.hidden = !expanded.has(task.id);
+      if (!p.detail.hidden) renderDetail(task, p.detail);
       return card;
     }
 
@@ -246,7 +246,6 @@ const T = window.__TAURI__;
         card.node.remove();
         if (card.approval) card.approval.remove();
         cards.delete(id);
-        expanded.delete(id);
         lastMsg.delete(id);
       }
       // Reorder only the nodes that are actually out of place, so untouched
