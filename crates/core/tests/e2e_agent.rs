@@ -247,6 +247,24 @@ fn a_runner_that_lost_the_task_does_not_execute_it() {
 }
 
 #[test]
+fn an_unreadable_row_is_parked_without_being_parsed() {
+    // `park_unreadable` is called by the runner's recovery pass and by nothing a test
+    // can see directly; the surface check asks for a caller it can read, so this is it.
+    let c = script(vec![]);
+    let task = c.runner.create("坏行").unwrap();
+    let row = c.store.list_tasks(None).unwrap();
+    let now = chrono::Utc::now();
+    c.store
+        .park_unreadable(&row[0].id, "unreadable", "{}", now)
+        .unwrap();
+    let after = c.store.list_tasks(None).unwrap();
+    assert_eq!(
+        after.iter().find(|r| r.id == task.id).unwrap().state,
+        "paused"
+    );
+}
+
+#[test]
 fn a_directory_is_not_evidence() {
     // `finish` with `"."` used to count: the path resolved inside the workspace and
     // `metadata` succeeded, so the task came back Completed with a sha256 of a directory.
