@@ -1303,11 +1303,65 @@ fn canceling_a_routine_frees_its_next_slot_without_a_strike() {
     let c = script(vec![]);
     let id = enqueue_due_routine(&c, 1);
     c.runner.cancel(&id).unwrap();
-    c.clock.set(c.clock.now_utc() + chrono::Duration::minutes(30));
+    c.clock
+        .set(c.clock.now_utc() + chrono::Duration::minutes(30));
     let fired = tick_routines(&c);
     assert_eq!(fired.len(), 1);
     assert_ne!(fired[0].1, id);
     assert_eq!(c.store.routines().unwrap()[0].failures, 1);
+}
+
+#[test]
+fn a_scheduler_claims_a_local_reply_once_and_finishes_the_same_task() {
+    let first = script(vec![tool_call(
+        "ask_user",
+        json!({"question":"which file?"}),
+    )]);
+    let id = enqueue_due_routine(&first, 2);
+    let wait = first.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(wait.state, TaskState::WaitingUser);
+    first
+        .runner
+        .reply_for_dispatch(&id, WaitingResponse::Answer("one.txt"))
+        .unwrap();
+
+    let next = script_with(
+        first.store.clone(),
+        tempfile::tempdir().unwrap(),
+        vec![ScriptedChat::text("answered")],
+    );
+    assert!(tick_routines_with_budget(&next, false).is_empty());
+    let fired = tick_routines(&next);
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].1, id);
+    assert!(tick_routines(&first).is_empty());
+    let done = next.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    let row = &next.store.routines().unwrap()[0];
+    assert_eq!((row.run_count, row.failures), (1, 0));
+    assert_eq!(next.gate.opens(), 0);
+}
+
+#[test]
+fn a_denied_run_does_not_block_the_next_slot_or_count_on_manual_resume() {
+    let c = script(vec![tool_call("fs_delete", json!({"path":"one.txt"}))]);
+    let id = enqueue_due_routine(&c, 1);
+    let waiting = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(waiting.state, TaskState::WaitingApproval);
+    c.runner
+        .reply_for_dispatch(&id, WaitingResponse::Deny)
+        .unwrap();
+    assert_eq!(c.runner.get(&id).unwrap().state, TaskState::Paused);
+    assert!(tick_routines(&c).is_empty());
+    c.clock
+        .set(c.clock.now_utc() + chrono::Duration::minutes(30));
+    let fired = tick_routines(&c);
+    assert_eq!(fired.len(), 1);
+    assert_ne!(fired[0].1, id);
+    let retried = c.runner.resume(&id).unwrap();
+    assert!(retried.checkpoint.routine_id.is_none());
+    let row = &c.store.routines().unwrap()[0];
+    assert_eq!((row.run_count, row.failures), (2, 1));
 }
 
 fn enqueue_due_routine(c: &Ctx, failures: i64) -> String {
@@ -1322,12 +1376,16 @@ fn enqueue_due_routine(c: &Ctx, failures: i64) -> String {
     fired.pop().unwrap().1
 }
 
-fn tick_routines(c: &Ctx) -> Vec<(openclicky_core::store::RoutineRow, String)> {
+fn tick_routines(c: &Ctx) -> Vec<(String, String)> {
+    tick_routines_with_budget(c, true)
+}
+
+fn tick_routines_with_budget(c: &Ctx, budget_ok: bool) -> Vec<(String, String)> {
     let mut fired = Vec::new();
     c.runner
         .schedule_due_into(
             c.clock.now_utc().with_timezone(&chrono::Local),
-            true,
+            budget_ok,
             &mut fired,
         )
         .unwrap();

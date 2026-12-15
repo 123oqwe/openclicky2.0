@@ -743,7 +743,9 @@ mod tests {
         use crate::agent::TaskState as S;
         let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
         for state in [S::Completed, S::CompletedUnverified] {
-            mark_failed(&store, &row, "last failure").unwrap();
+            store
+                .set_routine_failures(&row.id, 1, Some("last failure"))
+                .unwrap();
             assert_eq!(store.routines().unwrap()[0].failures, 1);
             record_outcome(&store, &row, state, "finished").unwrap();
             let after = &store.routines().unwrap()[0];

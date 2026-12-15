@@ -215,4 +215,24 @@ fn local_task_decisions_work_during_a_provider_save() {
         .facts
         .iter()
         .any(|s| s.contains("notes.txt")));
+
+    let linked = Checkpoint {
+        routine_id: Some("daily".into()),
+        pending_question: Some("Which note?".into()),
+        ..Checkpoint::default()
+    };
+    let reply = decide(TaskState::WaitingUser, linked, &["answer", "one", "note"]);
+    assert_eq!(reply.state, TaskState::Running);
+    assert_eq!(reply.owner, "routine-reply");
+    let linked = Checkpoint {
+        routine_id: Some("daily".into()),
+        pending_call: Some(PendingCall {
+            name: "fs_write".into(),
+            args: serde_json::json!({"path": "notes.txt", "content": "hello"}),
+        }),
+        ..Checkpoint::default()
+    };
+    let grant = decide(TaskState::WaitingApproval, linked, &["approve", "one"]);
+    assert_eq!(grant.owner, "routine-reply");
+    assert_eq!(grant.checkpoint.actions.len(), 1);
 }
