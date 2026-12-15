@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 156 条：已实现 143、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 159 条：已实现 146、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -132,6 +132,9 @@
 | TC-RTN-005 | 窗口里能加一条定时任务，并显示它的下次运行时间 | TC-RTN-005 | **已实现** | `apps/desktop/ui/app.test.js::a routine is added with its schedule and goal, and listed back` | routines::draft 一个门（CLI 共用） |
 | TC-RTN-006 | 定时任务可以在窗口里关掉和删除 | TC-RTN-006 | **已实现** | `apps/desktop/ui/app.test.js::a routine can be turned off and deleted from its row` | set_routine_enabled(id,false) 与 delete_routine(id) |
 | TC-RTN-007 | 暂停的定时任务在卡片上说出原因 | TC-RTN-007 | **已实现** | `apps/desktop/ui/app.test.js::a paused routine says why it stopped` | paused 时显示 routine_paused 那句 |
+| TC-RTN-008 | 任务的结局只由一个函数归类：两种完成算成功，只有 failed 记一次，等待/暂停/取消都不记 | TC-RTN-008 | **已实现** | `crates/core/src/routines.rs::every_stored_task_state_has_one_outcome` | routines::outcome_of；桌面原来匹配 done/cancelled 两个不存在的字符串，守护进程把等待也算失败 |
+| TC-RTN-009 | 成功一次清掉连续失败，等待批准不记一次失败 | TC-RTN-009 | **已实现** | `crates/core/src/routines.rs::a_successful_completion_clears_the_streak_and_a_waiting_turn_adds_no_strike` | routines::record_outcome 写入与中性分支 |
+| TC-RTN-010 | 桌面与守护进程读到同一条到期行只入队一次 | TC-RTN-010 | **已实现** | `crates/core/src/routines.rs::two_dispatchers_reading_one_due_row_enqueue_it_once` | 桌面改走 routines::tick，由 claim 在入队前占住槽位 |
 | TC-DICT-007 | 窗口听写只把文字交给调用方，不往焦点窗口打字；并发的第二次录音被拒 | TC-DICT-007 | **已实现** | `crates/core/tests/e2e_dictation.rs::a_caller_finish_returns_the_text_and_types_nothing` | FinishTarget::Caller + start 拒绝重叠；桌面只做守卫 |
 | TC-DICT-008 | 窗口只允许录制 1 到 30 秒的听写 | TC-DICT-008 | **已实现** | `apps/desktop/src/main.rs::the_seconds_are_bounded` | 同时断言上下界与越界值 |
 | TC-DICT-013 | 转写结果只有空白时返回错误 | TC-DICT-013 | **已实现** | `apps/desktop/src/main.rs::an_empty_transcript_says_so` | 输入三个空格，断言 dictate_text 返回错误 |
