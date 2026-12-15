@@ -148,7 +148,7 @@ Tauri 2 壳 + Rust 核心 + 无框架 TypeScript；SQLite；TOML 配置；系统
 | TR-23 | K1–K8 | 操作电脑（drive） | 裁剪为"工具 + 批准"，不做全局接管 | TC-POL-* |
 | TR-24 | L1–L9 | 定时任务语义（补跑一次、三连失败暂停、离线不计） | `routines` | TC-RTN-001…004 |
 | TR-25 | M1–M9 | 建议与下一步的打扰预算 | `suggest` | TC-SUG-001…004 |
-| TR-26 | N1–N5 | 记忆双文件、不截断偏好、可遗忘 | `memory` | TC-MEM-001…004、TC-MEM-009、TC-MEM-015、TC-MEM-016 |
+| TR-26 | N1–N5 | 记忆双文件、不截断偏好、可遗忘 | `memory` | TC-MEM-001…004、TC-MEM-009、TC-MEM-015、TC-MEM-016、TC-MEM-017 |
 | TR-27 | Q2–Q6 | 用量语义：共用额度、百分比、10 秒、审批不计 | `usage` | TC-USE-001…006 |
 | TR-28 | S1–S5 | 隐私、删除、密钥 | `security`,`store` | TC-SEC-001…006 |
 | TR-29 | T1–T4 | 更新、单实例、自启 | `updater`,`singleton` | TC-APP-001/002 |
@@ -165,7 +165,7 @@ Tauri 2 壳 + Rust 核心 + 无框架 TypeScript；SQLite；TOML 配置；系统
 |---|---|---|---|---|---|---|
 | `voice.first_delta_ms` | 热键 release（UI 事件时间戳） | 首个 SSE delta 应用完成 | 每次提问 | 7 天 p50/p95 | p50 ≤ 1500ms / p95 ≤ 3500ms | `voice` |
 | `voice.first_audio_ms` | release | 扬声器首帧（播放器回调） | 每次提问 | 7 天 | p50 ≤ 2500ms / p95 ≤ 5000ms | `speech` |
-| `capture.duration_ms` | `gate.authorize` | 所有显示器 JPEG 完成 | 每次采集 | 7 天 | p95 ≤ 250ms（4K×2） | `capture` |
+| `capture.duration_ms` | 目标起点为开启采集门禁。现有语音计时 `capture_ms` 起于松开热键处理，包含停止录音、预算及会话检查 | 所有显示器 JPEG 完成并关闭门禁 | 每次采集。当前只有语音成功路径记录该区间，打字路径未单独计时 | 7 天 | p95 ≤ 250ms（4K×2），验收需单独测采集区间 | `capture` |
 | `stt.latency_ms` | audio.stop | 转写返回 | 每次 | 7 天 | p50 ≤ 900ms（≤12s 音频） | `providers` |
 | `dictation.first_inject_ms` | 录音开始 | 首次注入完成 | 每次 | 7 天 | p50 ≤ 900ms | `dictation` |
 | `task.success_rate` | — | 完成/(完成+失败+取消) | 每任务 | 30 天 | ≥ 85%（基准 10 任务） | `agent` |
@@ -935,7 +935,7 @@ Wayland 下启动时必须检测并显示"需要 X11 会话（或改用剪贴板
 | 责任归属 | `privacy` 所有人；任何新增采集调用需评审 |
 | 验证与证据 | TC-PRIV-001（未开门禁时零采集）、TC-PRIV-002（一次语音提问开启一次门禁）、TC-CAP-001（仅录音不截屏）、TC-E2E-ASK-005 和 TC-E2E-ASK-009（打字提问与录屏权限） |
 | 关联 | TR-11、SDD §09 和 A-02 INV-D1、TDS §02 和 §12 |
-| 状态与风险 | 采集门禁已实现。离线测试不能验证系统授权弹窗或真实截屏，真机验收见 [#67](https://github.com/123oqwe/openclicky2.0/issues/67)。 |
+| 状态与风险 | 实现与 ADR-0003 的触发范围和图片上限仍有差异。现行请求可包含所有显示器的图片，不能依赖最多三张的设计上限。离线用例仅覆盖门禁与请求内容，真机授权与截屏仍待 [#67](https://github.com/123oqwe/openclicky2.0/issues/67) 验收。 |
 
 ## TR-03 圈给它看（用户轨迹并入参考）
 
@@ -1115,7 +1115,7 @@ Wayland 下启动时必须检测并显示"需要 X11 会话（或改用剪贴板
 | 实现策略 | 两文件 + 行级解析 + 压缩函数 |
 | 保证边界 | 不保证模型真的"记住"（只保证注入） |
 | 责任归属 | `memory` |
-| 验证与证据 | TC-MEM-001…004（文件操作）、TC-MEM-009（经用户批准的偏好写入文件并进入下一项任务的系统提示词）、TC-MEM-015（手动写入与遗忘）、TC-MEM-016（提问前过滤旧记录） |
+| 验证与证据 | TC-MEM-001…004（文件操作）、TC-MEM-009（经用户批准的偏好写入文件并进入下一项任务的系统提示词）、TC-MEM-015（手动写入与遗忘）、TC-MEM-016（提问前过滤旧记录）、TC-MEM-017（任务提示词） |
 | 关联 | SDD §04.7 |
 | 状态与风险 | 已批准/实现中（feat/impl，文件层） |
 

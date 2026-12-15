@@ -404,7 +404,7 @@ impl Memory {
 }
 ```
 
-桌面端和终端的 `remember` 命令可保存用户亲自输入的偏好，`forget` 删除匹配的记录。模型用 `remember` 提议偏好、用 `remember_project` 提议项目事实，每条都需用户批准。任务结束时不会自动提取偏好。偏好写入 `memory/profile.md`，项目事实写入 `memory/projects.md`。问答引擎和任务执行器在构造请求时读取记忆。
+桌面端和终端的 `remember` 命令可保存用户亲自输入的偏好，`forget` 删除匹配的记录。模型用 `remember` 提议偏好、用 `remember_project` 提议项目事实，每条都需用户批准。任务结束时不会自动提取偏好。偏好写入 `memory/profile.md`，项目事实写入 `memory/projects.md`。新偏好限一行、最多 200 个字符。写入时拒绝命中脱敏规则的内容。列表显示和构造问答或任务请求时，按同一规则跳过整行，保留其余旧偏好的全文。读取不会改写原文件。被隐藏的行仍可用 `forget` 的关键词删除。
 
 #### 4.8 `usage.rs`
 
@@ -836,7 +836,7 @@ hotkey_up → final transcribe → diff(末 20s) → 需要则改正 → cleanup
 | 取消 | `CancelToken { AtomicBool }`，每个工具调用点检查 |
 | 定时器 | 单 `Scheduler` 线程，每 30s tick；不用 `sleep` 精确计时 |
 | SQLite | 单写 `Mutex<Connection>` + WAL |
-| 提问截图 | `XcapScreen::capture_all` 依次采集各显示器。任一屏报错，整次采集失败，处理见 §09。 |
+| 提问截图 | 设计预算为每屏 1 秒、合计 1.5 秒。当前 `XcapScreen::capture_all` 依次采集各显示器，没有强制超时。任一屏报错，整次采集失败，处理见 §09。 |
 | 听写 tick | 由调用方定时驱动（壳层 `setInterval`），core 不含定时器 |
 | 心跳 | 每次 `record_step` 更新 `heartbeat_at` |
 

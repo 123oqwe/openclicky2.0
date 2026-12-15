@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 127 条：已实现 114、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 129 条：已实现 116、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -66,6 +66,7 @@
 | TC-E2E-ASK-004 | 消息与用量同事务落库 | TC-E2E-ASK-004 | **已实现** | `crates/core/tests/e2e_ask.rs::messages_and_usage_are_persisted_together` | — |
 | TC-E2E-ASK-005 | 打字不录音，授权可附图 | TC-E2E-ASK-005 | **已实现** | `crates/core/tests/e2e_ask.rs::typed_question_captures_once_and_can_point` | 模拟授权，麦克风启动零次，采集一次。两块屏幕的标记各随请求发送一次，回答含有效标注时显示 |
 | TC-E2E-ASK-009 | 语音因缺录屏权限中止后，打字仍可提问 | TC-E2E-ASK-009 | **已实现** | `crates/core/tests/e2e_ask.rs::first_typed_question_works_after_a_spoken_question_is_denied_screen_access` | 同一引擎收到模拟拒绝后回到空闲。打字未再次打开麦克风，未开启采集门禁，只发一次无图文字请求，不显示标注 |
+| TC-E2E-ASK-010 | 权限检查通过但无可用显示器时可改用纯文字提问 | TC-E2E-ASK-010 | **已实现** | `crates/core/tests/e2e_ask.rs::a_failed_capture_ends_the_spoken_turn_and_allows_a_text_only_question` | 首次采集报错后语音回到空闲且未请求模型。下一次打字提问采集也失败，仍发出无图请求，不显示标注 |
 | TC-E2E-ASK-006 | 199ms 短按拒绝（不采集不计费） | TC-E2E-ASK-006 | **已实现** | `crates/core/tests/e2e_ask.rs::short_press_is_rejected_and_not_charged` | — |
 | TC-E2E-ASK-008 | 语音句柄在播报中途可被别的线程叫停 | TC-E2E-ASK-008 | **已实现** | `crates/core/tests/e2e_ask.rs::a_speech_handle_can_be_cancelled_before_it_finishes` | Box 换成 Arc 之后，按键才够得着 |
 | TC-E2E-ASK-007 | 被打断的一轮也要落一行并说明是取消（三秒内免费，超过计费） | TC-E2E-ASK-007 | **已实现** | `crates/core/src/usage.rs::a_cancelled_turn_writes_a_row_that_says_so` | 停止流已有用例；这条管账本 |
@@ -148,7 +149,8 @@
 | TC-MEM-006 | 看起来像凭据的一行不写进记忆，判断复用批准卡的脱敏规则 | TC-MEM-006 | **已实现** | `crates/core/src/tools/memory.rs::a_credential_shaped_line_is_refused` | sk- 前缀、api_key=、Bearer 三种形状都拒；与 approval 卡的 redact 同一函数 |
 | TC-MEM-009 | 用户批准后才保存模型提议的偏好，下一项任务的系统提示词包含该行 | TC-MEM-009 | **已实现** | `crates/core/tests/e2e_agent.rs::a_remembered_line_waits_for_the_person` | remember 在 WaitingApproval 时未写入缓冲或文件。批准后核对 memory/profile.md 和下一项任务发给模拟模型的 ChatRequest.system |
 | TC-MEM-015 | 手动记录偏好检查内容与长度，旧记录依然可按关键词删除 | TC-MEM-015 | **已实现** | `apps/cli/tests/first_question.rs::remember_refuses_unsafe_lines_and_forget_can_remove_a_hidden_one` | Linux 临时目录，逐次启动终端程序。拒绝的输入不回显，原有文件不变，允许正常的路径文本 |
-| TC-MEM-016 | 语音和文字提问都跳过命中脱敏规则的旧偏好和项目行 | TC-MEM-016 | **已实现** | `crates/core/tests/e2e_ask.rs::spoken_and_typed_prompts_skip_credential_lines_without_rewriting_memory` | 核对两次模拟请求的系统提示词，保留正常长偏好和项目事实，不改原文件。任务请求另见 a_remembered_preference_reaches_the_task_prompt |
+| TC-MEM-016 | 语音和文字提问都跳过命中脱敏规则的旧偏好和项目行 | TC-MEM-016 | **已实现** | `crates/core/tests/e2e_ask.rs::spoken_and_typed_prompts_skip_credential_lines_without_rewriting_memory` | 核对同一引擎两次模拟请求的系统提示词，保留正常长偏好和项目事实，不改原文件 |
+| TC-MEM-017 | 任务系统提示词只包含可见的旧偏好 | TC-MEM-017 | **已实现** | `crates/core/tests/e2e_agent.rs::a_remembered_preference_reaches_the_task_prompt` | 临时目录预置两条偏好，正常行进入下一项任务的请求，命中脱敏规则的行不进入 |
 | TC-MEM-010 | 拒绝一条记忆就什么都不写，也不重试那次调用 | TC-MEM-010 | **已实现** | `crates/core/tests/e2e_agent.rs::a_denied_remember_writes_nothing` | deny 之后 tool 不是 remember，缓冲仍为空 |
 | TC-MEM-011 | 超过长度上限的一行被拒，并且句子说出上限是多少 | TC-MEM-011 | **已实现** | `crates/core/src/tools/memory.rs::a_line_over_the_limit_is_refused_and_the_limit_is_named` | MAX_LINE_CHARS 出现在英文句子里 |
 | TC-MEM-012 | 带控制字符或反斜杠的一行被拒，因为卡片会把它们转义 | TC-MEM-012 | **已实现** | `crates/core/src/tools/memory.rs::a_line_the_card_would_escape_is_refused` | 转义后的宽度不是原宽度，所以直接拒绝 |
