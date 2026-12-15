@@ -280,6 +280,15 @@ mod approval_tests {
     }
 
     #[test]
+    fn a_non_object_review_respects_the_display_limit() {
+        let args = serde_json::json!(["中文"]);
+        let shown = r#"["中文"]"#;
+        let width = shown.chars().count();
+        assert_eq!(approval_fields(&args, width), (shown.into(), 0));
+        assert_eq!(approval_fields(&args, width - 1), (String::new(), width));
+    }
+
+    #[test]
     fn invisible_path_characters_are_visible_in_a_review() {
         let args = serde_json::json!({ "path": "项目/a\u{200b}b\u{202e}.txt" });
         let (shown, _) = approval_fields(&args, 200);
