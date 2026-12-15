@@ -51,13 +51,24 @@ fn redact_token(token: &str) -> String {
 
 /// Provider keys, long hex/base64 blobs and `sk-`-style prefixes.
 pub fn looks_like_key(s: &str) -> bool {
-    let s = s.trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c == ';');
-    if s.len() >= 12 {
-        let lowered = s.to_ascii_lowercase();
-        if lowered.starts_with("sk-") || lowered.starts_with("xoxb-") || lowered.starts_with("ghp_")
-        {
-            return true;
-        }
+    // JSON and shell punctuation can surround a key inside one whitespace token.
+    // Keep the whole-field check for opaque blobs, so a long path stays readable.
+    let wrappers = ['"', '\'', ',', ';', '[', ']', '(', ')', '{', '}', '`'];
+    let s = s.trim_matches(wrappers);
+    if s.len() < 12 {
+        return false;
+    }
+    let lowered = s.to_ascii_lowercase();
+    let prefixed = |part: &str| {
+        part.len() >= 12
+            && ["sk-", "xoxb-", "ghp_"]
+                .into_iter()
+                .any(|prefix| part.starts_with(prefix))
+    };
+    // A slash, backslash or dot can introduce an ordinary directory or filename.
+    let boundary = |c| wrappers.contains(&c) || matches!(c, '=' | ':' | '|' | '&' | '<' | '>');
+    if lowered.split(boundary).any(prefixed) {
+        return true;
     }
     let alnum = s
         .chars()
@@ -128,24 +139,9 @@ pub fn log_safe(input: &str, max: usize) -> String {
 // that will be written into every later prompt, whatever else the model sent.
 const DECIDING_KEYS: [&str; 6] = ["path", "command", "url", "target", "mode", "text"];
 
-/// Render tool arguments for the approval card.
-///
-/// `log_safe(args.to_string(), 200)` cut whatever came last, and for `fs_write` that is
-/// the `path`: the card showed 160 characters of harmless `content` and the user approved
-/// a path they never saw. The deciding fields are kept whole and anything left over is
-/// reported rather than dropped, so nothing is silently hidden from the person approving.
-/// Render a value as the shell will read it, without ever deleting a byte.
-///
-/// Controls become `\n`, `\t`, `\x08` — the notation a debugger uses, because a glyph
-/// like ⏎ in the input would be indistinguishable from an escaped newline — and a literal
-/// backslash is doubled for the same reason.
-///
-/// A token is a run of non-whitespace, controls included, because that is what the shell
-/// sees. It is masked whole when *any* reading of it looks like a secret: joined, with
-/// controls as spaces, or as its pieces. Each reading alone misses a case — joined misses
-/// `echo\x08sk-...` because the token starts with `echo`, and pieces miss a key an
-/// attacker split with a control character.
-fn render_value(raw: &str) -> String {
+/// Mask likely credentials and escape controls and literal backslashes for display.
+/// Pass raw text once so a real newline stays distinct from a literal `\n`.
+pub fn render_review_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut token = String::new();
     for c in raw.chars() {
@@ -154,7 +150,7 @@ fn render_value(raw: &str) -> String {
         if c.is_whitespace() && !c.is_control() {
             out.push_str(&render_token(&token));
             token.clear();
-            out.push(c);
+            out.extend(c.escape_debug());
         } else {
             token.push(c);
         }
@@ -184,32 +180,68 @@ fn render_token(token: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if !c.is_ascii() => out.extend(c.escape_debug()),
             c => out.push(c),
         }
     }
     out
 }
 
+fn quoted_text(raw: &str) -> String {
+    let text = render_review_text(raw).replace('"', "\\\"");
+    format!("\"{text}\"")
+}
+
+/// Render strings before enclosing them in JSON punctuation so a leading
+/// bracket or quote cannot hide a credential from the token check.
+fn render_argument(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => quoted_text(text),
+        Value::Array(items) => {
+            let items: Vec<_> = items.iter().map(render_argument).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Object(fields) => {
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|(k, v)| format!("{}: {}", quoted_text(k), render_argument(v)))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// Keep deciding fields visible and count the characters omitted from the review.
 pub fn approval_fields(args: &serde_json::Value, budget: usize) -> (String, usize) {
     let mut lines: Vec<String> = Vec::new();
     let mut spent = 0usize;
     let mut hidden = 0usize;
     if let Some(map) = args.as_object() {
         for (key, value) in map {
-            let raw = match value.as_str() {
-                Some(s) => s.to_string(),
-                None => value.to_string(),
+            let label = render_review_text(key);
+            let cleaned = match value.as_str() {
+                Some(text) => render_review_text(text),
+                None => render_argument(value),
             };
-            let cleaned = render_value(&raw);
             let width = cleaned.chars().count();
             // What the reader loses is the whole line, key and separator included.
-            let line_width = key.chars().count() + 2 + width;
+            let line_width = label.chars().count() + 2 + width;
             if DECIDING_KEYS.contains(&key.as_str()) || spent + width <= budget {
                 spent += width;
-                lines.push(format!("{key}: {cleaned}"));
+                lines.push(format!("{label}: {cleaned}"));
             } else {
                 hidden += line_width;
             }
+        }
+    } else {
+        let rendered = render_argument(args);
+        let width = rendered.chars().count();
+        if width > budget {
+            hidden = width;
+        } else {
+            lines.push(rendered);
         }
     }
     (lines.join("\n"), hidden)
@@ -265,6 +297,23 @@ mod approval_tests {
     }
 
     #[test]
+    fn a_non_object_review_respects_the_display_limit() {
+        let args = serde_json::json!(["中文"]);
+        let shown = r#"["中文"]"#;
+        let width = shown.chars().count();
+        assert_eq!(approval_fields(&args, width), (shown.into(), 0));
+        assert_eq!(approval_fields(&args, width - 1), (String::new(), width));
+    }
+
+    #[test]
+    fn invisible_path_characters_are_visible_in_a_review() {
+        let args = serde_json::json!({ "path": "项目/a\u{200b}b\u{202e}.txt" });
+        let (shown, _) = approval_fields(&args, 200);
+        assert_eq!(shown, r"path: 项目/a\u{200b}b\u{202e}.txt");
+        assert_eq!(render_review_text("a\u{2028}b"), r"a\u{2028}b");
+    }
+
+    #[test]
     fn an_escape_marker_in_the_input_is_not_an_escape() {
         // A literal backslash-n in a command is two characters the shell does not
         // interpret; a real newline is where the shell starts a new command.
@@ -278,6 +327,36 @@ mod approval_tests {
         );
         assert!(split.contains("\\n"), "the newline is escaped: {split}");
         assert_ne!(accepted, split, "the two must not read the same");
+    }
+
+    #[test]
+    fn approval_reviews_mask_credentials_inside_punctuation() {
+        let key = format!("sk-{}", "a".repeat(20));
+        for value in [
+            format!("[{key}]"),
+            format!("('{key}')"),
+            format!(r#"{{"data":["{key}"]}}"#),
+            format!("--value={key}"),
+        ] {
+            let args = serde_json::json!({ "command": format!("echo {value} done") });
+            let (shown, hidden) = approval_fields(&args, 200);
+            assert_eq!(shown, "command: echo *** done");
+            assert_eq!(hidden, 0);
+        }
+        let plain = "[notes.txt] (draft)";
+        assert_eq!(render_review_text(plain), plain);
+
+        for path in [
+            "../customer-support-incident-report-2026-12-15",
+            "/opt/sk-learn-models/data.bin",
+            r"C:\cache\sk-learn-models\file",
+            "project.sk-learn-models.json",
+        ] {
+            let args = serde_json::json!({ "path": path });
+            let display = path.replace('\\', r"\\");
+            assert_eq!(approval_fields(&args, 200).0, format!("path: {display}"));
+            assert_eq!(redact(path), path);
+        }
     }
 
     #[test]
@@ -296,6 +375,9 @@ mod approval_tests {
 
     #[test]
     fn a_token_beside_a_newline_is_still_redacted() {
+        let split = format!("s\nk-{}", "a".repeat(20));
+        assert_eq!(render_review_text(&split), "***");
+
         let key = format!("sk-{}", "a".repeat(40));
         let args = serde_json::json!({ "command": format!("echo {key}\necho done") });
         let (shown, _) = approval_fields(&args, 200);

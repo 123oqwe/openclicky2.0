@@ -7,14 +7,17 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context};
 use clap::{Parser, Subcommand};
 
-use openclicky_core::agent::runner::{AgentDeps, CancelToken, TaskInput};
-use openclicky_core::agent::TaskRunner;
+use openclicky_core::agent::runner::{
+    from_row, AgentDeps, CancelToken, TaskInput, WaitingResponse,
+};
+use openclicky_core::agent::{TaskRunner, TaskState};
 use openclicky_core::config::Config;
 use openclicky_core::deps::Deps;
 use openclicky_core::dictation::DictationEngine;
 use openclicky_core::memory::Memory;
 use openclicky_core::ports::*;
 use openclicky_core::providers;
+use openclicky_core::security;
 use openclicky_core::store::Store;
 use openclicky_core::tools::Registry;
 use openclicky_core::usage::UsageMeter;
@@ -126,24 +129,36 @@ enum Command {
         #[arg(long, default_value_t = false)]
         dry_run: bool,
     },
-    /// Say yes to the call a task is waiting on, from the terminal.
+    /// Approve a pending call. For routines, the next desktop or daemon tick continues it.
     Approve {
         id: String,
+        /// Step shown by `openclicky tasks` for this pending call.
+        #[arg(long)]
+        step: i64,
     },
     /// Say Not now: the task pauses instead of asking again for 30 minutes.
     Deny {
         id: String,
+        /// Step shown by `openclicky tasks` for this pending call.
+        #[arg(long)]
+        step: i64,
     },
-    /// Answer the question a task asked, so it can go on.
+    /// Record an answer. For routines, the next desktop or daemon tick continues the task.
     Answer {
         id: String,
         text: String,
+        /// Step shown by `openclicky tasks` for this question.
+        #[arg(long)]
+        step: i64,
     },
-    /// List the tasks, newest first, so an id can be found without remembering it.
+    /// List tasks newest first. Waiting tasks include the --step needed to reply.
     Tasks {
         /// Only the ones in this state, e.g. waiting_approval.
         #[arg(long)]
         state: Option<String>,
+        /// Show the pending question or tool call and the step needed to reply.
+        #[arg(long, value_name = "TASK_ID", conflicts_with = "state")]
+        review: Option<String>,
     },
     Selftest {
         #[arg(long)]
@@ -397,23 +412,30 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Task { goal, dry_run } => task(&app, &goal, dry_run),
-        Command::Approve { id } => verdict(&app, &id, true),
-        Command::Deny { id } => verdict(&app, &id, false),
-        Command::Tasks { state } => {
+        Command::Approve { id, step } => verdict(&app, &id, step, true),
+        Command::Deny { id, step } => verdict(&app, &id, step, false),
+        Command::Tasks { state, review } => {
+            if let Some(id) = review {
+                return review_task(&app, &id);
+            }
             let rows = app.store.list_tasks(state.as_deref())?;
             if rows.is_empty() {
                 println!("no tasks");
                 return Ok(());
             }
             for t in rows {
-                let goal: String = t.goal.chars().take(60).collect();
-                println!("{}\t{}\t{}", t.id, t.state, goal);
+                let goal = security::render_review_text(&t.goal);
+                let goal: String = goal.chars().take(60).collect();
+                let step = reply_step(&t.state, t.steps_done);
+                let id = t.id.escape_debug();
+                let state = t.state.escape_debug();
+                println!("{id}\t{state}\t{goal}{step}");
             }
             Ok(())
         }
-        Command::Answer { id, text } => {
+        Command::Answer { id, text, step } => {
             let runner = runner_for(&app, app.paths.workspace_dir(), Arc::new(NoChat))?;
-            runner.answer_question(&id, &text)?;
+            runner.reply_for_dispatch(&id, step, WaitingResponse::Answer(&text))?;
             println!("answered: {id}");
             Ok(())
         }
@@ -1140,18 +1162,61 @@ fn runner_for(
     Ok(TaskRunner::new(agent_deps))
 }
 
-/// Approve or deny the call a task is waiting on.
-///
-/// Without this the terminal was a dead end: a task that reached `WaitingApproval`
-/// had nobody to answer it, because only the window could (#57). The work is the
-/// runner's; this is the door.
-fn verdict(app: &App, id: &str, approve: bool) -> anyhow::Result<()> {
+fn review_task(app: &App, id: &str) -> anyhow::Result<()> {
+    let row = app
+        .store
+        .task(id)
+        .map_err(|_| anyhow!("could not read task"))?
+        .context("task not found")?;
+    let task = from_row(row).map_err(|_| anyhow!("could not read task state or checkpoint"))?;
+    let pending = match (
+        task.state,
+        task.checkpoint.pending_question,
+        task.checkpoint.pending_call,
+    ) {
+        (TaskState::WaitingUser, Some(question), _) => {
+            let question = if question.trim().is_empty() {
+                "(blank question)".to_string()
+            } else {
+                security::render_review_text(&question)
+            };
+            format!("question: {question}")
+        }
+        (TaskState::WaitingApproval, _, Some(call)) => {
+            let (fields, hidden) = security::approval_fields(&call.args, 200);
+            let tool = security::render_review_text(&call.name);
+            let mut summary = format!("tool: {tool}\narguments: {fields}");
+            if hidden > 0 {
+                let lang = openclicky_core::error::Lang::from_env();
+                let notice = openclicky_core::ui::label("approval_hidden", lang);
+                summary.push('\n');
+                summary.push_str(&notice.replace("{n}", &hidden.to_string()));
+            }
+            summary
+        }
+        _ => return Err(anyhow!("task has no matching pending question or call")),
+    };
+    let id = task.id.escape_debug();
+    let state = task.state.as_str();
+    let step = reply_step(state, task.steps_done);
+    println!("{id}\t{state}{step}\n{pending}");
+    Ok(())
+}
+
+fn reply_step(state: &str, step: i64) -> String {
+    match state {
+        "waiting_approval" | "waiting_user" => format!("\t--step {step}"),
+        _ => String::new(),
+    }
+}
+
+fn verdict(app: &App, id: &str, step: i64, approve: bool) -> anyhow::Result<()> {
     let runner = runner_for(app, app.paths.workspace_dir(), Arc::new(NoChat))?;
     if approve {
-        runner.approve(id)?;
+        runner.reply_for_dispatch(id, step, WaitingResponse::Approve)?;
         println!("approved: {id}");
     } else {
-        runner.deny(id)?;
+        runner.reply_for_dispatch(id, step, WaitingResponse::Deny)?;
         println!("denied: {id}");
     }
     Ok(())
@@ -1176,7 +1241,8 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
     }
     let cancel = std::sync::Arc::new(CancelToken::new());
     let done = runner.run_with_input(&t.id, &cancel, TaskInput::Manual)?;
-    println!("state: {:?}", done.state);
+    let step = reply_step(done.state.as_str(), done.steps_done);
+    println!("state: {:?}{step}", done.state);
     if let Some(r) = done.result {
         println!("result: {r}");
     }
@@ -1186,25 +1252,13 @@ fn task(app: &App, goal: &str, dry_run: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The scheduler without a window.
-///
-/// Everything this needs already existed: `routines::tick` decides what is due and
-/// queues it, `TaskRunner` runs a task to its end. What was missing was a process that
-/// keeps doing it — the desktop shell did, and only while its window was open.
-///
-/// Each fired task is run to completion here rather than watched from a thread. A
-/// daemon has nothing else to do, and running it inline means the routine's outcome is
-/// recorded before the next tick asks what is due.
+/// Run queued routine tasks inline before checking which routines are due again.
 fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
     let runner = runner_for(app, app.paths.workspace_dir(), app.provider()?)?;
     let cancel = std::sync::Arc::new(CancelToken::new());
     let interval = std::time::Duration::from_secs(interval_secs.max(1));
-    // Parks rows whose checkpoint will not parse -- queued ones included, and that is
-    // the case worth having: such a row holds a slot nobody can use. Running rows with
-    // a heartbeat over twenty minutes old are paused too. A *readable* queued row is
-    // left alone; adopting those is the claim mechanism in #269. The desktop shell has
-    // called this since #204; the daemon did not, so an unreadable row could wedge the
-    // queue for as long as no window was open.
+    // Recover interrupted work before scheduling. A CLI reply can wait for
+    // the next tick even if the daemon was stopped for over twenty minutes.
     match runner.recover_interrupted(chrono::Utc::now()) {
         Ok(0) => {}
         Ok(n) => println!("recovered {n} interrupted task(s)"),
@@ -1229,50 +1283,24 @@ fn daemon(app: &App, interval_secs: u64, once: bool) -> anyhow::Result<()> {
             app.config.budget.monthly_units,
         );
         let budget_ok = meter.can_start(chrono::Utc::now()).unwrap_or(false);
-        let fired = openclicky_core::routines::tick(
-            &app.store,
-            now,
-            true,
-            true,
-            budget_ok,
-            &|goal: &str| runner.create(goal).map(|t| t.id),
-        )?;
-        for (routine, task_id) in fired {
-            println!("routine {} fired as task {task_id}", routine.name);
+        let mut fired = Vec::new();
+        let tick_result = runner.schedule_due_into(now, budget_ok, &mut fired);
+        for (name, task_id) in fired {
+            println!("routine {name} fired as task {task_id}");
             match runner.run(&task_id, &cancel) {
                 Ok(done) => {
-                    // TaskState has no `Done`: a verified success is `Completed` and an
-                    // unverified one is `CompletedUnverified`. Comparing the Debug
-                    // string against "Done" marked every success as a failure, and three
-                    // of those pause a healthy routine.
-                    let failed = !matches!(
-                        done.state,
-                        openclicky_core::agent::TaskState::Completed
-                            | openclicky_core::agent::TaskState::CompletedUnverified
-                    );
                     let outcome = done
                         .error_code
-                        .clone()
-                        .or_else(|| done.result.clone())
+                        .or(done.result)
                         .unwrap_or_else(|| format!("{:?}", done.state));
-                    if failed {
-                        let _ =
-                            openclicky_core::routines::mark_failed(&app.store, &routine, &outcome);
-                    } else {
-                        let _ = openclicky_core::routines::mark_succeeded(&app.store, &routine);
-                    }
                     println!("  {outcome}");
                 }
                 Err(e) => {
-                    let _ = openclicky_core::routines::mark_failed(
-                        &app.store,
-                        &routine,
-                        &e.user_message(),
-                    );
-                    println!("  failed: {}", e.user_message());
+                    eprintln!("could not run the routine task ({})", e.code());
                 }
             }
         }
+        tick_result?;
         if once {
             return Ok(());
         }

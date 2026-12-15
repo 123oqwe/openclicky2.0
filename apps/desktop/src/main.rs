@@ -230,40 +230,6 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
     }
 }
 
-/// Count a routine's run by how its task ended.
-///
-/// `create` only queues and `spawn_run` discards the result, so counting the enqueue as a
-/// success left `failures` at zero and made the three-strike pause unreachable. A task
-/// waiting for approval is not a failure, so only `failed` counts.
-fn watch_routine_run(
-    store: Arc<Store>,
-    task_id: String,
-    routine: openclicky_core::store::RoutineRow,
-) {
-    std::thread::spawn(move || {
-        for _ in 0..360 {
-            std::thread::sleep(std::time::Duration::from_secs(10));
-            let Ok(Some(row)) = store.task(&task_id) else {
-                continue;
-            };
-            match row.state.as_str() {
-                "failed" => {
-                    let _ = openclicky_core::routines::mark_failed(&store, &routine, "任务失败");
-                    return;
-                }
-                "done" => {
-                    let _ = openclicky_core::routines::mark_succeeded(&store, &routine);
-                    return;
-                }
-                "cancelled" => return,
-                // `waiting` is an approval wait and `paused` is a resumable one; both
-                // keep the routine's record untouched.
-                _ => {}
-            }
-        }
-    });
-}
-
 pub(crate) fn spawn_run(state: &AppState, id: String, input: TaskInput) {
     let token = Arc::new(CancelToken::new());
     state
@@ -1209,10 +1175,6 @@ fn main() {
                 let _ = watchdog.expire_stale_queued(now);
             });
 
-            // The scheduler `routines.rs` was written for. Nothing called `decide()`
-            // before this, so a routine stored in the table never ran: "every Monday at
-            // 9" was a row, not a behaviour. Checks once a minute, which is the finest
-            // granularity the schedule syntax offers.
             let routine_handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(60));
@@ -1227,30 +1189,13 @@ fn main() {
                     .usage_meter()
                     .can_start(chrono::Utc::now())
                     .unwrap_or(false);
-                let due = openclicky_core::routines::due_now(&state.store, now, true, true, budget_ok)
-                    .unwrap_or_default();
-                for routine in due {
-                    match state.runner.create(&routine.task_template) {
-                        Ok(task) => {
-                            // Advance the slot now so the next tick does not enqueue the
-                            // same run; the outcome is counted when the task reaches a
-                            // terminal state, because `create` only queues.
-                            let _ = openclicky_core::routines::mark_ran(&state.store, &routine, now);
-                            spawn_run(&state, task.id.clone(), TaskInput::NoScreen);
-                            watch_routine_run(state.store.clone(), task.id, routine);
-                        }
-                        Err(e) if e.code() == "E_QUEUE" => {
-                            // A full queue is a wait, not a failed run: three ticks with
-                            // three tasks running used to pause the routine.
-                        }
-                        Err(e) => {
-                            let _ = openclicky_core::routines::mark_failed(
-                                &state.store,
-                                &routine,
-                                &e.user_message(),
-                            );
-                        }
-                    }
+                let mut fired = Vec::new();
+                let tick_result = state.runner.schedule_due_into(now, budget_ok, &mut fired);
+                for (_, task_id) in fired {
+                    spawn_run(&state, task_id, TaskInput::NoScreen);
+                }
+                if let Err(e) = tick_result {
+                    eprintln!("could not finish scheduling routines ({})", e.code());
                 }
             });
 

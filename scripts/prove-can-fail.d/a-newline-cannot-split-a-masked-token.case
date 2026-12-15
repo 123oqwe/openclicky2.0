@@ -1,0 +1,2 @@
+platform: any
+a-newline-cannot-split-a-masked-token|python3 scripts/break-one.py crates/core/src/security.rs "        if c.is_whitespace() && !c.is_control() {" "        if c.is_whitespace() && true {"|cargo test -q -p openclicky-core --lib a_token_beside_a_newline_is_still_redacted

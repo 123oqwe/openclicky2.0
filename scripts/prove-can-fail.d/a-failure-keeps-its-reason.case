@@ -1,2 +1,2 @@
 platform: any
-a-failure-keeps-the-reason-for-whoever-reads-it|python3 scripts/break-one.py crates/core/src/routines.rs "    store.set_routine_failures(&routine.id, routine.failures + 1, Some(why))" "    store.set_routine_failures(&routine.id, routine.failures + 1, None)"|cargo test -q -p openclicky-core --lib a_failure_keeps_the_reason
+a-failure-keeps-the-reason-for-whoever-reads-it|python3 scripts/break-one.py crates/core/src/store/routines.rs "UPDATE routines SET failures = failures + 1, last_result = ?2 WHERE id = ?1" "UPDATE routines SET failures = failures + 1, last_result = NULL WHERE id = ?1 AND ?2 IS NOT NULL"|cargo test -q -p openclicky-core --lib a_failure_keeps_the_reason

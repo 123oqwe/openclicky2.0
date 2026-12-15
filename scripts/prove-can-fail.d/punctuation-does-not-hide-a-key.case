@@ -1,0 +1,2 @@
+platform: any
+punctuation-does-not-hide-a-key|python3 scripts/break-one.py crates/core/src/security.rs "lowered.split(boundary).any(prefixed)" "false"|cargo test -q -p openclicky-core --lib approval_reviews_mask_credentials_inside_punctuation

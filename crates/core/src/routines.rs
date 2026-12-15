@@ -1,7 +1,4 @@
-//! Scheduled tasks. Time is injected; the module never sleeps.
-
-//! The desktop shell runs `due_now` on a timer; see `apps/desktop/src/main.rs`.
-//! Before this, nothing called `decide()`, so a routine stored in the table never ran.
+//! The desktop scheduler and CLI daemon supply the clock and enqueue due tasks.
 
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Weekday};
 
@@ -164,11 +161,7 @@ pub fn next_run(schedule: &Schedule, after: DateTime<Local>) -> DateTime<Local> 
     }
 }
 
-/// Routines whose next run has arrived, given what the machine can do right now.
-///
-/// Read-only on purpose. Firing is two steps because a routine must not be marked as
-/// run before the task it asked for exists: `due_now` says what is due, `mark_ran`
-/// moves the clock forward once the task was created. The other order loses a run.
+/// List due routines without claiming their slots.
 pub fn due_now(
     store: &crate::store::Store,
     now: DateTime<Local>,
@@ -191,21 +184,9 @@ pub fn due_now(
     Ok(due)
 }
 
-/// One pass of the scheduler: create a task for every routine that is due.
-///
-/// The desktop shell had this loop inside a thread in `main.rs`, where nothing could
-/// reach it: no test, and no second caller. That is why a stored routine only ever ran
-/// while a window was open. Here the loop is a function, the queueing is a callback,
-/// and both the shell and the CLI daemon can drive it.
-///
-/// Returns what it fired so the caller can watch each task to its end and count the
-/// outcome — the two things this function deliberately does not do, because it must not
-/// wait on a task that takes minutes.
-///
-/// A full queue spends the slot rather than deferring it. The claim has to happen before
-/// the enqueue or two schedulers both read the same due row, so a queue with no room
-/// costs one run; it is still not counted as a failure, which is what would pause a
-/// healthy routine after three busy ticks.
+/// Return the tasks queued in one scheduler pass.
+/// For an external queue, claim before invoking the callback. The built-in
+/// runner can insert its task in the same transaction as the claim.
 pub fn tick(
     store: &crate::store::Store,
     now: DateTime<Local>,
@@ -215,51 +196,67 @@ pub fn tick(
     enqueue: &dyn Fn(&str) -> Result<String>,
 ) -> Result<Vec<(crate::store::RoutineRow, String)>> {
     let mut fired = Vec::new();
-    for routine in due_now(store, now, online, awake, budget_ok)? {
-        // Claim the slot before doing anything with it. Two schedulers can read the
-        // same due row; only the one whose UPDATE touches a row goes on to create a
-        // task, and the other skips it rather than enqueueing a duplicate.
-        let Some(written) = claim(store, &routine, now)? else {
-            continue;
+    let dispatch = |routine: &crate::store::RoutineRow| {
+        let Some(written) = claim(store, routine, now)? else {
+            return Ok(None);
         };
         match enqueue(&routine.task_template) {
-            Ok(task_id) => fired.push((routine, task_id)),
-            // The slot is spent and the queue had no room: a wait that cost one run.
-            // Counting it as a failure would pause a healthy routine for being busy.
-            Err(e) if e.code() == "E_QUEUE" => continue,
+            Ok(task_id) => Ok(Some(task_id)),
+            // A full queue consumes the slot without adding a strike.
+            Err(Error::QueueFull) => Ok(None),
             Err(e) => {
-                // Not discarded: a strike that fails to record leaves the routine due,
-                // so it is retried and the three-strike pause never arrives.
-                mark_failed(store, &routine, &e.user_message())?;
-                // And the slot goes back. A transient failure to create the task is
-                // not a reason to skip the run; the claim only exists to stop two
-                // schedulers enqueueing the same slot, and this one created nothing.
-                let _ = store.release_claim(
+                let recorded = mark_failed(store, routine, &e.user_message());
+                store.release_claim(
                     &routine.id,
                     written,
                     routine.next_run_at,
                     routine.run_count,
-                );
+                )?;
+                recorded?;
+                Ok(None)
             }
         }
-    }
+    };
+    let collect = |row, id| fired.push((row, id));
+    tick_into(store, now, online, awake, budget_ok, &dispatch, collect)?;
     Ok(fired)
 }
 
-/// Take ownership of a routine's due slot.
-///
-/// True means this caller moved the clock, so it is the only one allowed to act on that
-/// slot. False means another scheduler got there first: the row no longer reads what
-/// was inspected, and nothing should be enqueued.
+/// Keep earlier enqueues available to the caller if a later dispatch fails.
+pub(crate) fn tick_into(
+    store: &crate::store::Store,
+    now: DateTime<Local>,
+    online: bool,
+    awake: bool,
+    budget_ok: bool,
+    dispatch: &dyn Fn(&crate::store::RoutineRow) -> Result<Option<String>>,
+    mut fired: impl FnMut(crate::store::RoutineRow, String),
+) -> Result<()> {
+    for routine in due_now(store, now, online, awake, budget_ok)? {
+        if let Some(task_id) = dispatch(&routine)? {
+            fired(routine, task_id);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn next_slot(
+    routine: &crate::store::RoutineRow,
+    now: DateTime<Local>,
+) -> DateTime<chrono::Utc> {
+    parse(&routine.schedule)
+        .map(|s| next_run(&s, now))
+        .unwrap_or_else(|_| now + Duration::days(1))
+        .with_timezone(&chrono::Utc)
+}
+
+/// Return the next run time written by this claim, or `None` if the slot changed.
 pub fn claim(
     store: &crate::store::Store,
     routine: &crate::store::RoutineRow,
     now: DateTime<Local>,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
-    let next = parse(&routine.schedule)
-        .map(|s| next_run(&s, now))
-        .unwrap_or_else(|_| now + Duration::days(1))
-        .with_timezone(&chrono::Utc);
+    let next = next_slot(routine, now);
     let won = store.claim_routine(
         &routine.id,
         routine.next_run_at,
@@ -304,16 +301,13 @@ pub fn mark_ran(
     )
 }
 
-/// A run that finished: the streak is over.
-///
-/// Not `mark_ran`. That one runs when the task is queued, and a queued routine that is
-/// still waiting for approval has not succeeded at anything yet. Clearing the streak
-/// there let a routine that failed twice reset itself by being scheduled again.
+/// Clear the failure streak when a task completes.
 pub fn mark_succeeded(
     store: &crate::store::Store,
     routine: &crate::store::RoutineRow,
 ) -> Result<()> {
-    store.set_routine_failures(&routine.id, 0, routine.last_result.as_deref())
+    record_outcome(store, routine, crate::agent::TaskState::Completed, "")?;
+    Ok(())
 }
 
 /// A run that failed counts towards the three-strike pause.
@@ -322,7 +316,41 @@ pub fn mark_failed(
     routine: &crate::store::RoutineRow,
     why: &str,
 ) -> Result<()> {
-    store.set_routine_failures(&routine.id, routine.failures + 1, Some(why))
+    record_outcome(store, routine, crate::agent::TaskState::Failed, why)?;
+    Ok(())
+}
+
+/// How a task state affects its routine's failure streak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    Succeeded,
+    Failed,
+    /// Keep the failure streak and last result unchanged.
+    Neutral,
+}
+
+/// Classify a task state for both schedulers.
+pub fn outcome_of(state: crate::agent::TaskState) -> RunOutcome {
+    use crate::agent::TaskState as S;
+    match state {
+        S::Completed | S::CompletedUnverified => RunOutcome::Succeeded,
+        S::Failed => RunOutcome::Failed,
+        S::WaitingUser | S::WaitingApproval | S::Paused | S::Canceled | S::Queued | S::Running => {
+            RunOutcome::Neutral
+        }
+    }
+}
+
+/// Apply the task's outcome. A canceled task is terminal but neutral.
+fn record_outcome(
+    store: &crate::store::Store,
+    routine: &crate::store::RoutineRow,
+    state: crate::agent::TaskState,
+    why: &str,
+) -> Result<RunOutcome> {
+    let outcome = outcome_of(state);
+    store.apply_routine_outcome(&routine.id, outcome, why)?;
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -612,6 +640,122 @@ mod tests {
     }
 
     #[test]
+    fn every_stored_task_state_has_one_outcome() {
+        use crate::agent::TaskState as S;
+        assert_eq!(outcome_of(S::Completed), RunOutcome::Succeeded);
+        assert_eq!(outcome_of(S::CompletedUnverified), RunOutcome::Succeeded);
+        assert_eq!(outcome_of(S::Failed), RunOutcome::Failed);
+        for state in [
+            S::Queued,
+            S::Running,
+            S::WaitingUser,
+            S::WaitingApproval,
+            S::Paused,
+            S::Canceled,
+        ] {
+            assert_eq!(
+                outcome_of(state),
+                RunOutcome::Neutral,
+                "{state:?} is neither a success nor a failure"
+            );
+        }
+        // The strings a persisted row carries are the ones to classify from: the
+        // desktop watcher matched `done` and `cancelled`, and neither is one of them.
+        for state in [
+            S::Queued,
+            S::Running,
+            S::WaitingUser,
+            S::WaitingApproval,
+            S::Completed,
+            S::CompletedUnverified,
+            S::Failed,
+            S::Paused,
+            S::Canceled,
+        ] {
+            let parsed = S::parse(state.as_str()).unwrap();
+            assert_eq!(outcome_of(parsed), outcome_of(state), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_successful_completion_clears_the_streak_and_a_waiting_turn_adds_no_strike() {
+        use crate::agent::TaskState as S;
+
+        let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+        mark_failed(&store, &row, "第一次").unwrap();
+        let after_one = store.routines().unwrap();
+        assert_eq!(
+            record_outcome(&store, &after_one[0], S::Failed, "第二次").unwrap(),
+            RunOutcome::Failed
+        );
+        let after_two = store.routines().unwrap();
+        assert_eq!(after_two[0].failures, 2);
+        assert_eq!(after_two[0].last_result.as_deref(), Some("第二次"));
+
+        for state in [
+            S::Queued,
+            S::Running,
+            S::WaitingUser,
+            S::WaitingApproval,
+            S::Canceled,
+            S::Paused,
+        ] {
+            assert_eq!(
+                record_outcome(&store, &after_two[0], state, state.as_str()).unwrap(),
+                RunOutcome::Neutral,
+                "{state:?}"
+            );
+            let stored = store.routines().unwrap();
+            assert_eq!(stored[0].failures, 2, "{state:?}");
+            assert_eq!(
+                stored[0].last_result.as_deref(),
+                Some("第二次"),
+                "{state:?}"
+            );
+        }
+
+        assert_eq!(
+            record_outcome(&store, &after_two[0], S::Completed, "ok").unwrap(),
+            RunOutcome::Succeeded
+        );
+        assert_eq!(
+            store.routines().unwrap()[0].failures,
+            0,
+            "a completed run clears the streak"
+        );
+    }
+
+    #[test]
+    fn the_third_failure_blocks_an_already_read_claim() {
+        let now = at(2026, 11, 30, 9, 0);
+        let (store, row) = store_with_due("daily at 09:00", now);
+        for why in ["one", "two", "three"] {
+            mark_failed(&store, &row, why).unwrap();
+        }
+        let stored = &store.routines().unwrap()[0];
+        assert_eq!(stored.failures, 3);
+        assert_eq!(stored.last_result.as_deref(), Some("three"));
+        assert!(claim(&store, &row, now).unwrap().is_none());
+        assert_eq!(store.routines().unwrap()[0], *stored);
+    }
+
+    #[test]
+    fn each_completion_clears_the_current_streak_without_restoring_an_old_reason() {
+        use crate::agent::TaskState as S;
+        let (store, row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+        for state in [S::Completed, S::CompletedUnverified] {
+            store
+                .set_routine_failures(&row.id, 1, Some("last failure"))
+                .unwrap();
+            assert_eq!(store.routines().unwrap()[0].failures, 1);
+            record_outcome(&store, &row, state, "finished").unwrap();
+            let after = &store.routines().unwrap()[0];
+            assert_eq!(after.failures, 0, "{state:?}");
+            assert_eq!(after.last_result.as_deref(), Some("last failure"));
+        }
+    }
+
+    #[test]
     fn a_tick_creates_one_task_per_due_routine_and_moves_the_clock() {
         let store = mem();
         let now = Local::now();
@@ -642,6 +786,27 @@ mod tests {
             again.is_empty(),
             "a routine that already ran this slot is not due"
         );
+    }
+
+    #[test]
+    fn a_later_claim_error_keeps_the_task_already_enqueued() {
+        let store = mem();
+        let now = at(2026, 11, 30, 10, 0);
+        let first = due_row("r1", now);
+        store.upsert_routine(&first).unwrap();
+        store.upsert_routine(&due_row("r2", now)).unwrap();
+        let enqueue = |routine: &crate::store::RoutineRow| {
+            assert!(claim(&store, routine, now)?.is_some());
+            store.drop_table_for_test("routines").unwrap();
+            Ok(Some("task-1".to_string()))
+        };
+
+        let mut fired = Vec::new();
+        let collect = |row, id| fired.push((row, id));
+        let result = tick_into(&store, now, true, true, true, &enqueue, collect);
+
+        assert!(matches!(result, Err(Error::Store(_))));
+        assert_eq!(fired, vec![(first, "task-1".to_string())]);
     }
 
     #[test]
@@ -770,6 +935,31 @@ mod tests {
             resume(&store, "nope").is_err(),
             "an unknown id has to say so rather than silently do nothing"
         );
+    }
+
+    #[test]
+    fn two_dispatchers_reading_one_due_row_enqueue_it_once() {
+        // Both schedulers claim before inserting. The desktop used to call
+        // `due_now` + `create` + `mark_ran`, so a window and a daemon could each read
+        // the same due row and enqueue the same slot twice.
+        let now = at(2026, 11, 30, 10, 0);
+        let (store, _row) = store_with_due("daily at 09:00", at(2026, 11, 30, 9, 0));
+        let enqueued = std::cell::Cell::new(0u32);
+        let enqueue = |_: &str| -> crate::Result<String> {
+            enqueued.set(enqueued.get() + 1);
+            Ok(format!("task-{}", enqueued.get()))
+        };
+
+        let first = tick(&store, now, true, true, true, &|goal| {
+            let task_id = enqueue(goal)?;
+            let second = tick(&store, now, true, true, true, &enqueue)?;
+            assert!(second.is_empty(), "the slot is already claimed");
+            Ok(task_id)
+        })
+        .unwrap();
+        assert_eq!(first.len(), 1, "the due row fires for the first dispatcher");
+        assert_eq!(first[0].1, "task-1");
+        assert_eq!(enqueued.get(), 1, "one slot, one enqueue");
     }
 
     #[test]

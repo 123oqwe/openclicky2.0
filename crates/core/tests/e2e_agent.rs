@@ -1225,6 +1225,216 @@ fn a_routine_runs_without_opening_the_screen_gate() {
 }
 
 #[test]
+fn a_waiting_routine_skips_the_next_slot_and_finishes_on_another_runner() {
+    let first = script(vec![tool_call(
+        "ask_user",
+        json!({"question":"which file?"}),
+    )]);
+    let id = enqueue_due_routine(&first, 2);
+    let waiting = first.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(waiting.state, TaskState::WaitingUser);
+    assert_eq!(first.store.routines().unwrap()[0].failures, 2);
+    assert_eq!((first.gate.opens(), first.screen.capture_count()), (0, 0));
+
+    let next = script_with(
+        first.store.clone(),
+        tempfile::tempdir().unwrap(),
+        vec![ScriptedChat::text("answer received")],
+    );
+    let interval = chrono::Duration::minutes(30);
+    next.clock.set(first.clock.now_utc() + interval);
+    drop(first);
+    assert!(tick_routines(&next).is_empty());
+    assert_eq!(next.store.list_tasks(None).unwrap().len(), 1);
+    let skipped = &next.store.routines().unwrap()[0];
+    assert_eq!((skipped.run_count, skipped.failures), (1, 2));
+    assert_eq!(skipped.last_result.as_deref(), Some("skipped"));
+    assert_eq!(skipped.next_run_at, Some(next.clock.now_utc() + interval));
+
+    next.runner.answer_question(&id, "one.txt").unwrap();
+    assert!(
+        tick_routines(&next).is_empty(),
+        "desktop owns this response"
+    );
+    let done = next.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    assert_eq!(next.store.routines().unwrap()[0].failures, 0);
+    assert_eq!((next.gate.opens(), next.screen.capture_count()), (0, 0));
+}
+
+#[test]
+fn a_manual_retry_cannot_count_a_failed_routine_twice() {
+    let c = script(vec![]);
+    let id = enqueue_due_routine(&c, 0);
+    let run = || c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(run().state, TaskState::Failed);
+    assert_eq!(c.store.routines().unwrap()[0].failures, 1);
+    assert_eq!(c.runner.resume(&id).unwrap().retries, 1);
+    assert_eq!(run().state, TaskState::Failed);
+    let row = &c.store.routines().unwrap()[0];
+    assert_eq!((row.run_count, row.failures), (1, 1));
+}
+
+#[test]
+fn the_routine_verdict_survives_a_failed_read_after_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let store = Arc::new(Store::open(&path).unwrap());
+    let c = script_configured(store, dir, vec![], |deps| {
+        let store = deps.store.clone();
+        deps.events = Some(Arc::new(move |event| {
+            if let openclicky_core::AppEvent::TaskUpdated {
+                state: TaskState::Failed,
+                ..
+            } = event
+            {
+                store.close().unwrap();
+            }
+        }));
+    });
+    let id = enqueue_due_routine(&c, 1);
+    let err = c.runner.run(&id, &Default::default()).unwrap_err();
+    assert!(matches!(err, openclicky_core::Error::Store(_)));
+    c.store.reopen(&path).unwrap();
+    assert_eq!(c.runner.get(&id).unwrap().state, TaskState::Failed);
+    let row = &c.store.routines().unwrap()[0];
+    assert_eq!(row.failures, 2);
+    assert_eq!(row.last_result.as_deref(), Some("E_INTERNAL"));
+}
+
+#[test]
+fn canceling_a_waiting_routine_preserves_its_last_failure() {
+    let c = script(vec![tool_call("ask_user", json!({"question":"which?"}))]);
+    let id = enqueue_due_routine(&c, 2);
+    let wait = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(wait.state, TaskState::WaitingUser);
+    let before = c.store.routines().unwrap();
+    c.runner.cancel(&id).unwrap();
+    assert_eq!(c.runner.get(&id).unwrap().state, TaskState::Canceled);
+    assert_eq!(c.store.routines().unwrap(), before);
+}
+
+#[test]
+fn canceling_a_routine_frees_its_next_slot_without_a_strike() {
+    let c = script(vec![]);
+    let id = enqueue_due_routine(&c, 1);
+    c.runner.cancel(&id).unwrap();
+    c.clock
+        .set(c.clock.now_utc() + chrono::Duration::minutes(30));
+    let fired = tick_routines(&c);
+    assert_eq!(fired.len(), 1);
+    assert_ne!(fired[0].1, id);
+    assert_eq!(c.store.routines().unwrap()[0].failures, 1);
+}
+
+#[test]
+fn a_scheduler_claims_a_local_reply_once_and_finishes_the_same_task() {
+    let first = script(vec![tool_call(
+        "ask_user",
+        json!({"question":"which file?"}),
+    )]);
+    let id = enqueue_due_routine(&first, 2);
+    let wait = first.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(wait.state, TaskState::WaitingUser);
+    first
+        .runner
+        .reply_for_dispatch(&id, wait.steps_done, WaitingResponse::Answer("one.txt"))
+        .unwrap();
+
+    let next = script_with(
+        first.store.clone(),
+        tempfile::tempdir().unwrap(),
+        vec![ScriptedChat::text("answered")],
+    );
+    next.clock.advance(chrono::Duration::minutes(21));
+    let later = next.clock.now_utc();
+    assert_eq!(next.runner.recover_interrupted(later).unwrap(), 0);
+    assert!(tick_routines_with_budget(&next, false).is_empty());
+    let fired = tick_routines(&next);
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].1, id);
+    assert!(tick_routines(&first).is_empty());
+    let done = next.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    let row = &next.store.routines().unwrap()[0];
+    assert_eq!((row.run_count, row.failures), (1, 0));
+    assert_eq!(next.gate.opens(), 0);
+}
+
+fn denied_routine() -> (Ctx, String) {
+    let c = script(vec![tool_call("fs_delete", json!({"path":"one.txt"}))]);
+    let id = enqueue_due_routine(&c, 1);
+    let waiting = c.runner.run(&id, &Default::default()).unwrap();
+    assert_eq!(waiting.state, TaskState::WaitingApproval);
+    c.runner
+        .reply_for_dispatch(&id, waiting.steps_done, WaitingResponse::Deny)
+        .unwrap();
+    (c, id)
+}
+
+#[test]
+fn denying_a_routine_pauses_it_without_a_strike() {
+    let (c, id) = denied_routine();
+    assert_eq!(c.runner.get(&id).unwrap().state, TaskState::Paused);
+    assert!(tick_routines(&c).is_empty());
+    let row = &c.store.routines().unwrap()[0];
+    assert_eq!((row.run_count, row.failures), (1, 1));
+}
+
+#[test]
+fn a_denied_routine_can_run_at_the_next_slot() {
+    let (c, id) = denied_routine();
+    c.clock.advance(chrono::Duration::minutes(30));
+    let fired = tick_routines(&c);
+    assert_eq!(fired.len(), 1);
+    assert_ne!(fired[0].1, id);
+    let row = &c.store.routines().unwrap()[0];
+    assert_eq!((row.run_count, row.failures), (2, 1));
+}
+
+#[test]
+fn resuming_a_denied_task_after_a_new_slot_keeps_it_detached() {
+    let (c, id) = denied_routine();
+    c.clock.advance(chrono::Duration::minutes(30));
+    assert_eq!(tick_routines(&c).len(), 1);
+    let retried = c.runner.resume(&id).unwrap();
+    assert!(retried.checkpoint.routine_id.is_none());
+    let row = &c.store.routines().unwrap()[0];
+    assert_eq!((row.run_count, row.failures), (2, 1));
+}
+
+fn enqueue_due_routine(c: &Ctx, failures: i64) -> String {
+    use openclicky_core::routines;
+    let now = c.clock.now_utc().with_timezone(&chrono::Local);
+    let mut row = routines::draft("every 30 minutes", "summarise", None, now).unwrap();
+    row.next_run_at = Some(c.clock.now_utc());
+    row.failures = failures;
+    if failures > 0 {
+        row.last_result = Some("earlier failure".into());
+    }
+    c.store.upsert_routine(&row).unwrap();
+    let mut fired = tick_routines(c);
+    assert_eq!(fired.len(), 1);
+    fired.pop().unwrap().1
+}
+
+fn tick_routines(c: &Ctx) -> Vec<(String, String)> {
+    tick_routines_with_budget(c, true)
+}
+
+fn tick_routines_with_budget(c: &Ctx, budget_ok: bool) -> Vec<(String, String)> {
+    let mut fired = Vec::new();
+    c.runner
+        .schedule_due_into(
+            c.clock.now_utc().with_timezone(&chrono::Local),
+            budget_ok,
+            &mut fired,
+        )
+        .unwrap();
+    fired
+}
+
+#[test]
 fn an_exhausted_budget_returns_after_one_pause() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let pauses = Arc::new(AtomicUsize::new(0));

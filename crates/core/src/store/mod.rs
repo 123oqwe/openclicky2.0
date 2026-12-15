@@ -110,6 +110,8 @@ pub struct TaskStateUpdate {
     pub result: Option<String>,
     pub error_code: Option<String>,
     pub expected_epoch: i64,
+    pub expected_state: String,
+    pub expected_owner: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -395,30 +397,20 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn queue_task(&self, row: &TaskRow) -> Result<()> {
+        let mut conn = self.write_guard()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        if !exec_enqueue(&tx, row)? {
+            return Err(Error::QueueFull);
+        }
+        tx.commit().map_err(map_err)
+    }
+
     pub fn upsert_task(&self, t: &TaskRow) -> Result<()> {
         let conn = self.write_guard()?;
-        conn.execute(
-            "INSERT INTO tasks (id, name, goal, state, checkpoint_json, created_at, updated_at,
-                                heartbeat_at, epoch, units, steps_done, result, error_code, owner, retries, prompt_version, tool_schema_version, waiting_since)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
-             ON CONFLICT(id) DO UPDATE SET
-                name=excluded.name, goal=excluded.goal, state=excluded.state,
-                checkpoint_json=excluded.checkpoint_json, updated_at=excluded.updated_at,
-                heartbeat_at=excluded.heartbeat_at, epoch=excluded.epoch, units=excluded.units,
-                steps_done=excluded.steps_done, result=excluded.result, error_code=excluded.error_code,
-                retries=excluded.retries, prompt_version=excluded.prompt_version,
-                tool_schema_version=excluded.tool_schema_version,
-                waiting_since=excluded.waiting_since",
-            params![
-                t.id, t.name, t.goal, t.state, t.checkpoint_json,
-                t.created_at.to_rfc3339(), t.updated_at.to_rfc3339(),
-                t.heartbeat_at.map(|h| h.to_rfc3339()), t.epoch, t.units, t.steps_done,
-                t.result, t.error_code, t.owner, t.retries, t.prompt_version,
-                t.tool_schema_version, t.waiting_since.map(|w| w.to_rfc3339())
-            ],
-        )
-        .map_err(map_err)?;
-        Ok(())
+        exec_upsert_task(&conn, t)
     }
 
     pub fn task(&self, id: &str) -> Result<Option<TaskRow>> {
@@ -790,6 +782,39 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// A sweep may have read the task just before another runner finished it.
+    /// Never write the old checkpoint back over an answer or a routine outcome.
+    pub(crate) fn park_if_unchanged(
+        &self,
+        row: &TaskRow,
+        code: &str,
+        result: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let conn = self.write_guard()?;
+        let changed = conn
+            .execute(
+                "UPDATE tasks SET state='paused', epoch=epoch+1, error_code=?1, result=?2,
+                        heartbeat_at=?3, updated_at=?3, waiting_since=NULL
+                  WHERE id=?4 AND epoch=?5 AND state=?6 AND updated_at=?7
+                    AND heartbeat_at IS ?8 AND waiting_since IS ?9
+                    AND state IN ('running','waiting_user','waiting_approval')",
+                params![
+                    code,
+                    result,
+                    now.to_rfc3339(),
+                    row.id,
+                    row.epoch,
+                    row.state,
+                    row.updated_at.to_rfc3339(),
+                    row.heartbeat_at.map(|t| t.to_rfc3339()),
+                    row.waiting_since.map(|t| t.to_rfc3339())
+                ],
+            )
+            .map_err(map_err)?;
+        Ok(changed == 1)
+    }
+
     /// Park a queue row, but only if it is still the row we looked at.
     ///
     /// Reading and writing separately let a worker that had just moved the task to
@@ -910,6 +935,49 @@ fn exec_approval_decision(
         )
         .map_err(map_err)?;
     Ok(changed == 1)
+}
+
+// Count under the same write transaction as the insert. A state we cannot
+// read still holds its place until recovery parks it (INV-8).
+fn exec_enqueue(conn: &Connection, row: &TaskRow) -> Result<bool> {
+    let active: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM tasks
+               WHERE state NOT IN ('paused','completed','completed_unverified','failed','canceled')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if active >= crate::agent::runner::MAX_ACTIVE_TASKS as i64 {
+        return Ok(false);
+    }
+    exec_upsert_task(conn, row)?;
+    Ok(true)
+}
+
+fn exec_upsert_task(conn: &Connection, t: &TaskRow) -> Result<()> {
+    conn.execute(
+        "INSERT INTO tasks (id, name, goal, state, checkpoint_json, created_at, updated_at,
+                            heartbeat_at, epoch, units, steps_done, result, error_code, owner, retries, prompt_version, tool_schema_version, waiting_since)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+         ON CONFLICT(id) DO UPDATE SET
+            name=excluded.name, goal=excluded.goal, state=excluded.state,
+            checkpoint_json=excluded.checkpoint_json, updated_at=excluded.updated_at,
+            heartbeat_at=excluded.heartbeat_at, epoch=excluded.epoch, units=excluded.units,
+            steps_done=excluded.steps_done, result=excluded.result, error_code=excluded.error_code,
+            retries=excluded.retries, prompt_version=excluded.prompt_version,
+            tool_schema_version=excluded.tool_schema_version,
+            waiting_since=excluded.waiting_since",
+        params![
+            t.id, t.name, t.goal, t.state, t.checkpoint_json,
+            t.created_at.to_rfc3339(), t.updated_at.to_rfc3339(),
+            t.heartbeat_at.map(|h| h.to_rfc3339()), t.epoch, t.units, t.steps_done,
+            t.result, t.error_code, t.owner, t.retries, t.prompt_version,
+            t.tool_schema_version, t.waiting_since.map(|w| w.to_rfc3339())
+        ],
+    )
+    .map_err(map_err)?;
+    Ok(())
 }
 
 fn row_to_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRow> {
@@ -1089,6 +1157,108 @@ mod tests {
             ok: true,
             code: None,
             created_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn two_prepared_slots_share_the_last_queue_place() {
+        let store = mem();
+        for id in ["one", "two"] {
+            store.upsert_task(&task_row(id)).unwrap();
+        }
+        let now = chrono::Local::now();
+        let mut claimed = Vec::new();
+        for id in ["third", "fourth"] {
+            let mut row = crate::routines::draft("every 1 minute", id, None, now).unwrap();
+            row.next_run_at = Some(now.with_timezone(&Utc));
+            store.upsert_routine(&row).unwrap();
+            let next = crate::routines::next_slot(&row, now);
+            let mut task = task_row(id);
+            task.checkpoint_json = serde_json::json!({"routine_id": row.id}).to_string();
+            claimed.push(store.claim_and_queue(&row, next, Ok(task)).unwrap());
+        }
+        assert_eq!(claimed, [Some("third".into()), None]);
+        assert_eq!(store.list_tasks(None).unwrap().len(), 3);
+        for row in store.routines().unwrap() {
+            assert_eq!((row.run_count, row.failures), (1, 0));
+        }
+    }
+
+    fn routine_failure_turn() -> (Store, TaskRow, RoutineRow, Turn) {
+        let store = mem();
+        let now = chrono::Local::now();
+        let routine = crate::routines::draft("every 1 minute", "notes", None, now).unwrap();
+        store.upsert_routine(&routine).unwrap();
+        let mut row = task_row("one");
+        row.state = "waiting_approval".into();
+        row.checkpoint_json = serde_json::json!({"routine_id": routine.id}).to_string();
+        store.upsert_task(&row).unwrap();
+
+        let turn = Turn {
+            task_update: Some(TaskStateUpdate {
+                task_id: row.id.clone(),
+                state: "failed".into(),
+                checkpoint_json: "{}".into(),
+                heartbeat_at: Some(row.updated_at),
+                units: None,
+                steps_done: None,
+                result: Some(Error::AuthFailed.user_message()),
+                error_code: Some(Error::AuthFailed.code().into()),
+                expected_epoch: row.epoch,
+                expected_state: row.state.clone(),
+                expected_owner: row.owner.clone(),
+            }),
+            ..Turn::default()
+        };
+        (store, row, routine, turn)
+    }
+
+    #[test]
+    fn a_different_owner_cannot_settle_a_routine() {
+        let (store, row, routine, mut turn) = routine_failure_turn();
+        turn.task_update.as_mut().unwrap().expected_owner = "other".into();
+        assert!(matches!(store.commit_turn(&turn), Err(Error::State(_))));
+        assert_eq!(store.task(&row.id).unwrap().unwrap(), row);
+        assert_eq!(store.routines().unwrap()[0], routine);
+    }
+
+    #[test]
+    fn a_stale_running_turn_cannot_settle_a_waiting_routine() {
+        let (store, row, routine, mut turn) = routine_failure_turn();
+        turn.task_update.as_mut().unwrap().expected_state = "running".into();
+        assert!(matches!(store.commit_turn(&turn), Err(Error::State(_))));
+        assert_eq!(store.task(&row.id).unwrap().unwrap(), row);
+        assert_eq!(store.routines().unwrap()[0], routine);
+    }
+
+    #[test]
+    fn replaying_a_routine_failure_does_not_add_a_second_strike() {
+        let (store, _, _, turn) = routine_failure_turn();
+        store.commit_turn(&turn).unwrap();
+        assert!(matches!(store.commit_turn(&turn), Err(Error::State(_))));
+        let after = &store.routines().unwrap()[0];
+        assert_eq!(after.failures, 1);
+        assert_eq!(after.last_result, Some(Error::AuthFailed.user_message()));
+    }
+
+    #[test]
+    fn a_stale_sweep_cannot_restore_a_finished_routine_link() {
+        let store = mem();
+        for state in ["running", "waiting_approval", "waiting_user"] {
+            let mut seen = task_row(state);
+            seen.state = state.into();
+            seen.checkpoint_json = r#"{"routine_id":"nightly"}"#.into();
+            store.upsert_task(&seen).unwrap();
+
+            let mut done = seen.clone();
+            done.state = "completed".into();
+            done.checkpoint_json = "{}".into();
+            store.upsert_task(&done).unwrap();
+
+            assert!(!store
+                .park_if_unchanged(&seen, "timeout", "paused", seen.updated_at)
+                .unwrap());
+            assert_eq!(store.task(state).unwrap().unwrap(), done);
         }
     }
 
