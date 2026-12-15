@@ -832,6 +832,7 @@ hotkey_up → final transcribe → diff(末 20s) → 需要则改正 → cleanup
 |---|---|
 | 语音单飞 | `Mutex<Option<Session>>` + `AtomicBool cancel` |
 | 任务并发 | 计数准入：活跃任务 ≥ `MAX_ACTIVE_TASKS`(3) 就返回 `E_QUEUE`；**没有 Semaphore，也没有 FIFO 队列**，上限写死不可配 |
+| 步骤确认 | 桌面端提交任务 ID 和所见的步骤号。`TaskRunner::respond` 先核对 `steps_done`。写入时，`Store::claim_task` 在同一事务里匹配任务状态、执行者、`epoch` 和步骤号。任一条件已变化就拒绝旧响应，保留新步骤或取消结果。 |
 | 取消 | `CancelToken { AtomicBool }`，每个工具调用点检查 |
 | 定时器 | 单 `Scheduler` 线程，每 30s tick；不用 `sleep` 精确计时 |
 | SQLite | 单写 `Mutex<Connection>` + WAL |

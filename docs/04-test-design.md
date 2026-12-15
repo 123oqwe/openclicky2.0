@@ -36,10 +36,11 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 126 条：已实现 114、部分 11、spec-only 1。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 127 条：已实现 114、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
+| TC-UI-003 | 切换窗口后草稿与附件仍在，向上翻阅时回答不会抢走滚动位置 | TC-UI-003 | **spec-only** | — | 须在桌面窗口核对。轮询期间保留任务回答的用例不覆盖聊天草稿、附件或滚动位置 |
 | TC-UI-101 | 界面标签两种语言都有，且英文不是中文的副本 | TC-UI-101 | **已实现** | `crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ` | — |
 | TC-UI-102 | 表里每一条 key 都在，长度与 KEYS 一致 | TC-UI-102 | **已实现** | `crates/core/src/ui.rs::the_table_is_the_keys_the_window_asks_for` | — |
 | TC-AUDIO-001 | 上限是一个按帧计的单一数字，回调与 clip 都用它 | TC-AUDIO-001 | **已实现** | `crates/core/src/ports.rs::the_ceiling_is_two_minutes_of_frames_not_samples` | — |
@@ -263,7 +264,7 @@ CLI 的 `ask` 无需转写服务，见 `apps/cli/src/main.rs::a_typed_command_ne
 
 - 数据内联或 `tests/fixtures/`（文本/JSON，≤ 20KB）；不含真实人名、邮箱、密钥。
 - `FakeScreen` 用 `screen-{index}` 的字节串区分屏幕，可验证请求带了哪几张图。它不验证真实截屏、JPEG 编码或系统授权。
-- 每个测试独占目录（`tempfile::TempDir`）。
+- 每个测试独占目录（`tempfile::TempDir`）。记忆回归在目录内写入旧格式的偏好和项目记录，保留正常文本作为对照，检查请求与读后的文件内容。终端子进程用 `--data-dir` 指向同一个临时目录，验证重启后的结果，不读取使用者的记忆。
 
 ---
 

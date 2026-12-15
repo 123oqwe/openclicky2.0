@@ -30,6 +30,7 @@ def source_branch():
 
 # code, requirement, cases, status, evidence (path::test or "-"), note
 ROWS = [
+ ("TC-UI-003", "切换窗口后草稿与附件仍在，向上翻阅时回答不会抢走滚动位置", "TC-UI-003", "spec-only", "-", "须在桌面窗口核对。轮询期间保留任务回答的用例不覆盖聊天草稿、附件或滚动位置"),
  ("TC-UI-101", "界面标签两种语言都有，且英文不是中文的副本", "TC-UI-101", "已实现",
   "crates/core/src/ui.rs::every_key_has_both_languages_and_they_differ", ""),
  ("TC-UI-102", "表里每一条 key 都在，长度与 KEYS 一致", "TC-UI-102", "已实现",

@@ -3,7 +3,6 @@ docs/02-sdd.md :: 02 需求分配与约束 :: PARTIAL
 docs/02-sdd.md :: 04 单元详细设计 :: FAIL
 docs/02-sdd.md :: 07 同步接口契约 :: PARTIAL
 docs/02-sdd.md :: 11 算法与规则 :: FAIL
-docs/02-sdd.md :: 12 并发/取消/资源 :: PARTIAL
 docs/02-sdd.md :: 16 第三方与适配 :: PARTIAL
 docs/02-sdd.md :: 16 第三方系统、插件与复用组件 :: THIN
 docs/02-sdd.md :: 18 日志/指标/审计 :: PARTIAL
@@ -16,7 +15,6 @@ docs/03-agent-playbook.md :: 19 执行进度、瓶颈与工程反馈 :: THIN
 docs/04-test-design.md :: 06 判定依据 :: PARTIAL
 docs/04-test-design.md :: 07 用例规格 :: PARTIAL
 docs/04-test-design.md :: 08 执行规程、初始化与清理 :: THIN
-docs/04-test-design.md :: 10 测试数据、版本与隔离 :: THIN
 docs/04-test-design.md :: 12 安全与权限 :: PARTIAL
 docs/04-test-design.md :: 14 用户体验、多端兼容与无障碍 :: THIN
 docs/04-test-design.md :: 16 自动化与回归 :: PARTIAL
