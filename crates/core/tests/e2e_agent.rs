@@ -793,6 +793,10 @@ fn destructive_tool_waits_for_approval_and_denial_prevents_execution() {
 
     // Not now: the file must still exist.
     c.runner.deny(&task.id).unwrap();
+    assert!(
+        c.store.pending_approvals().unwrap().is_empty(),
+        "a denied call must leave the approval queue"
+    );
     let t = c.runner.get(&task.id).unwrap();
     assert!(c.runner.tool_ctx(&t).workspace.join("a.txt").exists());
 
