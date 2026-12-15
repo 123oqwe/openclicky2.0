@@ -723,11 +723,18 @@ fn main() -> anyhow::Result<()> {
                 app.config.budget.daily_units,
                 app.config.budget.monthly_units,
             );
-            let s = meter.state(chrono::Utc::now())?;
+            let now = chrono::Utc::now();
+            let s = meter.state(now)?;
             println!(
                 "today {:.1}/{:.1} ({:.0}%)  month {:.1}/{:.1}",
                 s.daily_used, s.daily_limit, s.percent, s.monthly_used, s.monthly_limit
             );
+            let (from, to) = openclicky_core::usage::day_bounds(now);
+            let rows = app.store.usage_between(from, to)?;
+            match openclicky_core::usage::token_report(&rows) {
+                Some((input, output)) => println!("tokens today: {input} in, {output} out"),
+                None => println!("tokens today: not reported"),
+            }
             Ok(())
         }
     }
