@@ -1169,10 +1169,10 @@ impl TaskRunner {
     }
 
     fn apply_response(&self, mut task: Task, response: WaitingResponse<'_>) -> Result<()> {
-        let next = match (task.state, response) {
+        let denied = matches!(response, WaitingResponse::Deny);
+        match (task.state, response) {
             (TaskState::WaitingApproval, WaitingResponse::Approve) => {
-                self.grant_pending(&mut task)?;
-                transition(task.state, TaskState::Running)?
+                self.grant_pending(&mut task)?
             }
             (TaskState::WaitingApproval, WaitingResponse::Deny) => {
                 task.checkpoint.pending_call = None;
@@ -1181,7 +1181,6 @@ impl TaskRunner {
                     &mut task.checkpoint,
                     "用户选择了 Not now（30 分钟内不再询问）".into(),
                 );
-                TaskState::Paused
             }
             (TaskState::WaitingUser, WaitingResponse::Answer(answer)) => {
                 // Strip controls that break the fence, but preserve the user's own text.
@@ -1191,18 +1190,20 @@ impl TaskRunner {
                     format!("用户回答：{}", crate::prompt::wrap_user_answer(&answer)),
                 );
                 task.checkpoint.pending_question = None;
-                transition(task.state, TaskState::Running)?
             }
             _ => return Err(Error::State("任务已不再等待此操作".into())),
-        };
-        let (owner, epoch, code) = if next == TaskState::Paused {
+        }
+        let (next, owner, epoch, code) = if denied {
             (
+                TaskState::Paused,
                 &task.owner,
                 task.epoch,
                 Some(crate::error::TaskCode::Denied.as_str()),
             )
         } else {
+            let next = transition(task.state, TaskState::Running)?;
             (
+                next,
                 &self.instance,
                 task.epoch + i64::from(task.owner != self.instance),
                 None,
