@@ -203,7 +203,7 @@ for (const [label, command] of [
   ['Approve', 'approve_task'], ['Deny', 'deny_task'], ['Cancel', 'cancel_task'],
 ]) {
   test(`a polled task can be acted on with ${label}`, async () => {
-    const approval = { kind: 'approval', tool: 'fs_write', summary: 'notes.txt' };
+    const approval = { kind: 'approval', step: 2, tool: 'fs_write', summary: 'notes.txt' };
     const waiting = command !== 'cancel_task';
     const { $, refresh, calls } = await openWindow({
       ui_strings: () => ({ approve: 'Approve', deny: 'Deny', cancel: 'Cancel', details: 'Details' }),
@@ -222,14 +222,16 @@ for (const [label, command] of [
       assert.equal(buttons.some(n => ['Approve', 'Deny'].includes(n.textContent)), false);
     }
     await buttons.find(n => n.textContent === label).onclick();
-    assert.equal(calls.find(([cmd]) => cmd === command)[1].id, 'a');
+    const args = calls.find(([cmd]) => cmd === command)[1];
+    assert.equal(args.id, 'a');
+    assert.equal(args.step, waiting ? 2 : undefined);
   });
 }
 
 async function openApproval(tasks = task => [task]) {
   const task = {
     id: 'a', name: 'Write', state: 'waiting_approval', waiting_since: '09:00',
-    pending: { kind: 'approval', tool: 'fs_write', risk: 'write', summary: 'notes.txt' },
+    pending: { kind: 'approval', step: 3, tool: 'fs_write', risk: 'write', summary: 'notes.txt' },
   };
   const { $, listeners, refresh, calls } = await openWindow({
     ui_strings: () => ({ details: 'Details', waiting_since: 'Waiting since {since}', state: 'State {state}' }),
@@ -297,6 +299,27 @@ test('both approval cards show the next write when a poll misses the running sta
   }
 });
 
+for (const [panel, action] of [['tasks', 'approve'], ['approvals', 'deny']]) {
+  test(`${panel} sends the displayed step for ${action} when the same write repeats`, async () => {
+    let delayed, finish;
+    const { $, refresh, task, calls } = await openApproval(snapshot => delayed || [snapshot]);
+    const click = () => descendants($(panel))
+      .find(n => n.tag === 'button' && n.textContent === action).onclick();
+
+    task.pending = { ...task.pending, step: 4 };
+    delayed = new Promise(resolve => { finish = resolve; });
+    const poll = refresh();
+    await new Promise(resolve => setImmediate(resolve));
+    await click();
+    finish([task]);
+    await poll;
+    await click();
+
+    const decisions = calls.filter(([cmd]) => cmd === `${action}_task`);
+    assert.deepEqual(decisions.map(([, args]) => [args.id, args.step]), [['a', 3], ['a', 4]]);
+  });
+}
+
 test('the first poll showing cancellation removes the approval controls', async () => {
   const { $, refresh, task } = await openApproval();
   const hasControls = () => descendants($('approvals')).some(n => n.tag === 'button');
@@ -334,20 +357,25 @@ test('a late poll cannot restore an approval after cancellation', async () => {
 });
 
 test('the answer survives a task poll and reaches the right question', async () => {
+  let step = 5;
   const { $, refresh, calls } = await openWindow({
     ui_strings: () => ({ answer: 'Reply' }),
     tasks: () => [{
       id: 'q', state: 'waiting_user', name: 'Plan',
-      pending: { kind: 'question', question: 'Which day?' },
+      pending: { kind: 'question', step, question: 'Which day?' },
     }],
   });
   assert.match($('tasks').textContent, /Which day/);
   descendants($('tasks')).find(n => n.tag === 'input').value = 'Friday';
   await refresh();
+  step = 6;
   await descendants($('tasks')).find(n => n.textContent === 'Reply' && n.tag === 'button').onclick();
   const reply = calls.find(([cmd]) => cmd === 'answer_question')[1];
   assert.equal(reply.id, 'q');
+  assert.equal(reply.step, 5);
   assert.equal(reply.answer, 'Friday');
+  await refresh();
+  assert.equal(descendants($('tasks')).find(n => n.tag === 'input').value, '');
 });
 
 test('a completed card drops an earlier permission error on refresh', async () => {
