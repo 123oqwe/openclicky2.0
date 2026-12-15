@@ -852,6 +852,8 @@ struct SelfForgettingStore {
     durable: bool,
     reason: Mutex<Option<String>>,
     fallback_on: Option<SecretString>,
+    fail_file_write: bool,
+    unreadable: Option<SecretString>,
 }
 
 impl SelfForgettingStore {
@@ -862,6 +864,8 @@ impl SelfForgettingStore {
             durable: true,
             reason: Mutex::new(None),
             fallback_on: None,
+            fail_file_write: false,
+            unreadable: None,
         }
     }
 
@@ -879,14 +883,18 @@ impl SelfForgettingStore {
 
 impl Secrets for SelfForgettingStore {
     fn get(&self, k: &str) -> openclicky_core::Result<Option<SecretString>> {
-        Ok(self
+        let current = self
             .stored
             .lock()
             .unwrap()
             .iter()
             .rev()
             .find(|(name, _)| name == k)
-            .map(|(_, v)| SecretString::from(v.clone())))
+            .map(|(_, v)| SecretString::from(v.clone()));
+        if current.is_some() && current == self.unreadable {
+            return Err(openclicky_core::Error::Io("read failed".into()));
+        }
+        Ok(current)
     }
     fn set(&self, k: &str, v: &SecretString) -> openclicky_core::Result<()> {
         if self.fallback_on.as_ref() == Some(v) {
@@ -896,6 +904,10 @@ impl Secrets for SelfForgettingStore {
             .lock()
             .unwrap()
             .push((k.to_string(), v.expose().to_string()));
+        if self.fail_file_write {
+            *self.reason.lock().unwrap() = Some("written but unreadable".into());
+            return Err(openclicky_core::Error::Io("fallback write failed".into()));
+        }
         Ok(())
     }
     fn delete(&self, k: &str) -> openclicky_core::Result<()> {
@@ -949,9 +961,13 @@ fn failed_config_rename(store: &SelfForgettingStore) -> openclicky_core::Error {
     let path = dir.path().join("config.toml");
     // Writing the sibling file succeeds. Replacing a directory with it fails.
     std::fs::create_dir(&path).unwrap();
+    failed_provider_save(store, &path)
+}
+
+fn failed_provider_save(store: &SelfForgettingStore, path: &Path) -> openclicky_core::Error {
     openclicky_core::providers::save_provider(
         &mut Config::default(),
-        &path,
+        path,
         FakeHttp::json(200, r#"{"data":[{"id":"new"}]}"#),
         store,
         Some(&SecretString::from("replacement")),
@@ -985,6 +1001,57 @@ fn assert_key_recovery_warning(err: &openclicky_core::Error) {
         assert!(!message.contains("original"));
         assert!(!message.contains("replacement"));
     }
+}
+
+#[test]
+fn a_failed_file_fallback_warns_when_the_keychain_write_cannot_be_verified() {
+    use openclicky_core::error::Lang;
+    use openclicky_core::providers::KEY_NAME;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut store = SelfForgettingStore::durable();
+    store.fail_file_write = true;
+    store.unreadable = Some(SecretString::from("replacement"));
+
+    let err = failed_provider_save(&store, &path);
+
+    assert!(!path.exists());
+    assert!(!*store.deleted.lock().unwrap());
+    assert!(matches!(
+        store.stored.lock().unwrap().as_slice(),
+        [(name, value)] if name == KEY_NAME && value == "replacement"
+    ));
+    assert_eq!(err.code(), "E_IO");
+    assert_key_recovery_warning(&err);
+    let cause = openclicky_core::Error::Io("fallback write failed".into());
+    for lang in [Lang::Zh, Lang::En] {
+        assert!(err
+            .user_message_in(lang)
+            .contains(&cause.user_message_in(lang)));
+    }
+    assert_eq!(
+        std::error::Error::source(&err).unwrap().to_string(),
+        cause.to_string()
+    );
+}
+
+#[test]
+fn a_failed_recovery_read_leaves_the_unverified_key_alone() {
+    use openclicky_core::providers::KEY_NAME;
+
+    let mut store = SelfForgettingStore::durable();
+    store
+        .set(KEY_NAME, &SecretString::from("original"))
+        .unwrap();
+    store.unreadable = Some(SecretString::from("replacement"));
+
+    let err = failed_config_rename(&store);
+
+    assert_eq!(store.writes(), 2, "only the original and the candidate");
+    assert!(!*store.deleted.lock().unwrap());
+    assert_eq!(err.code(), "E_IO");
+    assert_key_recovery_warning(&err);
 }
 
 #[test]

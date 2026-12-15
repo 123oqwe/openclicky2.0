@@ -28,3 +28,37 @@ fn a_first_typed_question_explains_how_to_add_the_key() {
     let error = String::from_utf8_lossy(&answer.stderr);
     assert!(error.contains("openclicky set-key"), "{error}");
 }
+
+#[test]
+fn a_desktop_provider_save_excludes_cli_writes_to_that_profile() {
+    use openclicky_platform::{paths::Paths, singleton::Singleton};
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::resolve(Some(root.path()));
+    paths.ensure().unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_openclicky"));
+        cmd.arg("--data-dir").arg(root.path()).args(args);
+        cmd
+    };
+    let _save = Singleton::acquire(&paths.data_dir.join("provider.lock")).unwrap();
+    let input = root.path().join("input");
+    fs::write(&input, b"fixture").unwrap();
+    let key = run(&["set-key", "--no-check", "--remember-file"])
+        .stdin(fs::File::open(input).unwrap())
+        .output()
+        .unwrap();
+    let model = run(&["model", "use", "vision"]).output().unwrap();
+
+    assert!(
+        !paths.config_file().exists(),
+        "model use wrote during a save"
+    );
+    assert!(!paths.data_dir.join("secrets.enc").exists());
+    for out in [key, model] {
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("provider"));
+    }
+    assert!(run(&["doctor"]).output().unwrap().status.success());
+}

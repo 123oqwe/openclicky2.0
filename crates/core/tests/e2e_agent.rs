@@ -575,6 +575,91 @@ fn a_task_belongs_to_the_runner_that_made_it() {
 }
 
 #[test]
+fn a_different_runner_must_resume_before_it_can_start_a_queued_task() {
+    let first = script(vec![]);
+    let task = first.runner.create("write a note").unwrap();
+    let next = script_with(
+        first.store.clone(),
+        tempfile::tempdir().unwrap(),
+        vec![
+            tool_call("fs_write", json!({"path":"note.txt","content":"once"})),
+            tool_call("finish", json!({"artifacts":["note.txt"]})),
+        ],
+    );
+    let file = next.runner.tool_ctx(&task).workspace.join("note.txt");
+    let now = next.clock.now_utc();
+    let usage = || next.store.usage_between(now, now).unwrap();
+    let untouched = next
+        .runner
+        .run_with_input(&task.id, &Default::default(), TaskInput::Manual)
+        .unwrap();
+    assert_eq!(untouched, task);
+    let step = next.runner.step(&task.id).unwrap();
+    assert_eq!((step.state, step.tool), (TaskState::Queued, None));
+    assert_eq!(first.runner.get(&task.id).unwrap(), task);
+    assert_eq!((next.gate.opens(), next.screen.capture_count()), (0, 0));
+    assert!(next.chat.last_request().is_none());
+    assert!(usage().is_empty());
+    assert!(next.store.steps(&task.id).unwrap().is_empty());
+    assert!(!file.exists());
+
+    let resumed = next.runner.resume(&task.id).unwrap();
+    assert_ne!(resumed.owner, task.owner);
+    let claimed = first.runner.get(&task.id).unwrap();
+    assert_eq!(claimed.owner, resumed.owner);
+    assert_eq!(
+        first.runner.run(&task.id, &Default::default()).unwrap(),
+        claimed
+    );
+    let done = next.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::Completed);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "once");
+    assert_eq!(next.chat.requests.lock().unwrap().len(), 2);
+    assert_eq!(
+        usage()
+            .iter()
+            .filter(|row| row.kind == "agent_task")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn answering_a_waiting_question_hands_the_task_to_the_new_runner() {
+    let first = script(vec![tool_call(
+        "ask_user",
+        json!({"question":"which file?"}),
+    )]);
+    let task = first.runner.create("choose a file").unwrap();
+    assert_eq!(
+        first.runner.step(&task.id).unwrap().state,
+        TaskState::WaitingUser
+    );
+    let next = script_with(
+        first.store.clone(),
+        tempfile::tempdir().unwrap(),
+        vec![ScriptedChat::text("answer received")],
+    );
+    next.runner.answer_question(&task.id, "one.txt").unwrap();
+    let claimed = first.runner.get(&task.id).unwrap();
+    assert_ne!(claimed.owner, task.owner);
+    assert_eq!(claimed.state, TaskState::Running);
+    assert_eq!(
+        first.runner.run(&task.id, &Default::default()).unwrap(),
+        claimed
+    );
+    let done = next.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(done.state, TaskState::CompletedUnverified);
+    assert_eq!(done.result.as_deref(), Some("answer received"));
+    let requests = next.chat.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]
+        .messages
+        .iter()
+        .any(|m| m.content.contains("one.txt")));
+}
+
+#[test]
 fn destructive_tool_waits_for_approval_and_denial_prevents_execution() {
     let c = script(vec![
         tool_call("fs_write", json!({"path":"a.txt","content":"x"})),
@@ -799,23 +884,21 @@ fn a_handoff_during_the_permission_check_prevents_the_first_write() {
     assert!(c.store.steps(&task.id).unwrap().is_empty());
 }
 
-#[test]
-fn a_late_cancel_cannot_replace_a_finished_answer_at_the_same_epoch() {
+fn on_first_tick_in(
+    state: TaskState,
+    responses: Vec<ChatResponse>,
+    react: impl FnOnce(&TaskRunner, &Store, &str) + Send + 'static,
+) -> Ctx {
     use openclicky_core::ports::Clock;
-    use openclicky_core::store::TaskRow;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, OnceLock, Weak};
 
-    // Commit another worker's answer between reading the task and writing its cancellation.
-    struct FinishOnTick {
+    struct OnTick {
         clock: Arc<dyn Clock>,
-        store: Arc<Store>,
-        answer: Arc<Mutex<Option<TaskRow>>>,
+        tick: Box<dyn Fn() + Send + Sync>,
     }
-    impl Clock for FinishOnTick {
+    impl Clock for OnTick {
         fn now(&self) -> chrono::DateTime<chrono::Utc> {
-            if let Some(row) = self.answer.lock().unwrap().take() {
-                self.store.upsert_task(&row).unwrap();
-            }
+            (self.tick)();
             self.clock.now()
         }
 
@@ -824,19 +907,42 @@ fn a_late_cancel_cannot_replace_a_finished_answer_at_the_same_epoch() {
         }
     }
 
-    let answer = Arc::new(Mutex::new(None));
+    let active = Arc::new(OnceLock::<Weak<TaskRunner>>::new());
     let c = script_configured(
         Arc::new(Store::open_memory().unwrap()),
         tempfile::tempdir().unwrap(),
-        vec![],
+        responses,
         |deps| {
-            deps.clock = Arc::new(FinishOnTick {
+            let active = active.clone();
+            let store = deps.store.clone();
+            let react = Mutex::new(Some(react));
+            deps.clock = Arc::new(OnTick {
                 clock: deps.clock.clone(),
-                store: deps.store.clone(),
-                answer: answer.clone(),
+                tick: Box::new(move || {
+                    let Some(row) = store.list_tasks(Some(state.as_str())).unwrap().pop() else {
+                        return;
+                    };
+                    let once = react.lock().unwrap().take();
+                    if let Some(f) = once {
+                        let runner = active.get().unwrap().upgrade().unwrap();
+                        f(&runner, &store, &row.id);
+                    }
+                }),
             });
         },
     );
+    assert!(active.set(Arc::downgrade(&c.runner)).is_ok());
+    c
+}
+
+#[test]
+fn a_late_cancel_cannot_replace_a_finished_answer_at_the_same_epoch() {
+    // Commit another worker's answer between reading the task and writing its cancellation.
+    let answer = Arc::new(std::sync::OnceLock::new());
+    let pending = answer.clone();
+    let c = on_first_tick_in(TaskState::Running, vec![], move |_, store, _| {
+        store.upsert_task(pending.get().unwrap()).unwrap();
+    });
     let task = c.runner.create("keep the answer").unwrap();
     let mut row = c.store.task(&task.id).unwrap().unwrap();
     row.state = "running".into();
@@ -844,12 +950,51 @@ fn a_late_cancel_cannot_replace_a_finished_answer_at_the_same_epoch() {
     row.state = "completed_unverified".into();
     row.steps_done = 1;
     row.result = Some("answer".into());
-    *answer.lock().unwrap() = Some(row.clone());
+    answer.set(row.clone()).unwrap();
     let token = Arc::new(openclicky_core::agent::CancelToken::default());
     token.cancel();
     let result = c.runner.run(&task.id, &token).unwrap();
     assert_eq!(result.state, TaskState::CompletedUnverified);
     assert_eq!(c.store.task(&task.id).unwrap().unwrap(), row);
+}
+
+#[test]
+fn cancel_cannot_report_success_while_a_resumed_task_is_running() {
+    let c = on_first_tick_in(TaskState::Running, vec![], |runner, _, id| {
+        runner.resume(id).unwrap();
+    });
+    let task = c.runner.create("stop during resume").unwrap();
+    let mut row = c.store.task(&task.id).unwrap().unwrap();
+    row.state = "running".into();
+    c.store.upsert_task(&row).unwrap();
+    let result = c.runner.cancel(&task.id);
+    let current = c.runner.get(&task.id).unwrap();
+    if result.is_ok() {
+        assert_eq!(
+            (current.state, current.epoch),
+            (TaskState::Canceled, task.epoch + 2)
+        );
+    } else {
+        assert_eq!(
+            (current.state, current.epoch),
+            (TaskState::Running, task.epoch + 1)
+        );
+    }
+}
+
+#[test]
+fn an_immediate_answer_cannot_leave_a_running_task_marked_as_waiting() {
+    let c = on_first_tick_in(
+        TaskState::WaitingUser,
+        vec![tool_call("ask_user", json!({"question":"which file?"}))],
+        |runner, _, id| runner.answer_question(id, "one.txt").unwrap(),
+    );
+    let task = c.runner.create("choose a file").unwrap();
+    c.runner.step(&task.id).unwrap();
+    let _ = c.runner.tool_ctx(&task).clock.now();
+    let row = c.store.task(&task.id).unwrap().unwrap();
+    assert_eq!(row.state, "running");
+    assert!(row.waiting_since.is_none());
 }
 
 #[test]
@@ -1115,6 +1260,20 @@ fn cancellation_is_terminal_and_keeps_the_checkpoint() {
 }
 
 #[test]
+fn canceling_a_failed_task_replaces_the_failure() {
+    let c = script(vec![]);
+    let task = c.runner.create("cancel after failure").unwrap();
+    let failed = c.runner.run(&task.id, &Default::default()).unwrap();
+    assert_eq!(failed.state, TaskState::Failed);
+    assert!(failed.error_code.is_some());
+    c.runner.cancel(&task.id).unwrap();
+    let canceled = c.runner.get(&task.id).unwrap();
+    assert_eq!(canceled.state, TaskState::Canceled);
+    assert_eq!(canceled.error_code, None);
+    assert_ne!(canceled.result, failed.result);
+}
+
+#[test]
 fn a_key_in_tool_arguments_never_reaches_the_database() {
     let key = "sk-live-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     let c = script_on_disk(vec![
@@ -1290,6 +1449,11 @@ fn revoked_permission_blocks_state_changing_tools() {
     assert_eq!(outcome.state, TaskState::WaitingApproval);
     let t = c.runner.get(&task.id).unwrap();
     assert!(!c.runner.tool_ctx(&t).workspace.join("blocked.txt").exists());
+    assert_eq!(t.error_code.as_deref(), Some("permission"));
+    c.runner.cancel(&task.id).unwrap();
+    let canceled = c.runner.get(&task.id).unwrap();
+    assert_eq!(canceled.state, TaskState::Canceled);
+    assert_eq!(canceled.error_code, None);
 }
 
 #[test]
