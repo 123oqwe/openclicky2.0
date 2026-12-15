@@ -910,7 +910,7 @@ impl Error { pub fn code(&self) -> &'static str; pub fn user_message(&self) -> S
 | `selftest` | — | 每屏尺寸/字节 | 抓屏自检 |
 
 事件（壳 → 前端）：`app-event`（状态/字幕/任务）、`answer`、`error`、`pointer-plan`、`pointer-clear`。
-热键：按住开始录音并 30Hz 采样光标，松开提交轨迹（见 ADR-0014）。
+按住提问键时，桌面端发起光标采样并开始录音。采样线程每次读取后等待 30 毫秒。ADR-0014 提出的 30 Hz 是目标，实际采样频率待测。松键后核心根据轨迹计算包围盒，在提示词中写入目标屏幕和区域的位置与尺寸。
 
 ### 15 安全控制、授权执行与隐私设计
 
