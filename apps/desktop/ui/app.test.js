@@ -401,6 +401,22 @@ test('a suggestion chip fills the goal box instead of dispatching', async () => 
   );
 });
 
+test('the poll does not rebuild the chips under a click', async () => {
+  const { $, refresh } = await openWindow({
+    suggestions: () => [{ name: '整理截图', goal: '把截图整理成清单' }],
+  });
+  const chip = () => descendants($('chips')).find(n => n.tag === 'button');
+  const first = chip();
+  assert.equal(first.textContent, '整理截图');
+  await refresh();
+  await refresh();
+  assert.equal(
+    chip(),
+    first,
+    'a chip that is replaced by the two-second poll loses the click that was landing on it',
+  );
+});
+
 test('the wipe asks twice and only the second click confirms', async () => {
   const { $, calls } = await openWindow({
     wipe_all_data: () => ({ all_ok: true, remaining: [], steps: [{ step: '1/8 rows', ok: true, detail: '' }] }),
