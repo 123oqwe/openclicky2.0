@@ -32,6 +32,7 @@ use openclicky_platform::paths::Paths;
 use openclicky_platform::permissions as platform_permissions;
 use openclicky_platform::singleton::Singleton;
 use openclicky_platform::speech::SystemSpeech;
+mod app_state;
 mod memory;
 mod permissions;
 mod routines;
@@ -239,17 +240,6 @@ fn watch_routine_run(
             }
         }
     });
-}
-
-/// The labels the window shows, in the language this process is running in.
-///
-/// The window used to carry its own Chinese text, so `OPENCLICKY_LANG` changed the error
-/// messages and nothing else. One command, one table, and the view asks for it at boot.
-#[tauri::command]
-fn ui_strings() -> std::collections::BTreeMap<&'static str, &'static str> {
-    openclicky_core::ui::table(openclicky_core::error::Lang::from_env())
-        .into_iter()
-        .collect()
 }
 
 pub(crate) fn spawn_run(state: &AppState, id: String) {
@@ -460,7 +450,7 @@ fn build_state(
 /// The payload `app_state` and `reload_config` both answer with. Pure, so the
 /// banner's contract is testable without a window: every problem, in the order
 /// `validate` found them, and an empty list when the config is usable.
-fn app_state_view(
+pub(crate) fn app_state_view(
     state_name: &str,
     config: &Config,
     issues: &[String],
@@ -481,7 +471,7 @@ fn app_state_view(
     })
 }
 
-fn has_key(state: &AppState) -> bool {
+pub(crate) fn has_key(state: &AppState) -> bool {
     matches!(state.secrets.get(providers::KEY_NAME), Ok(Some(_)))
 }
 
@@ -576,19 +566,6 @@ fn overlay_origin_unavailable(state: TauriState<'_, AppState>, reason: String) -
     note_overlay_origin_problem(&mut issues, &reason)
 }
 
-#[tauri::command]
-fn app_state(state: TauriState<'_, AppState>) -> serde_json::Value {
-    let config = state.config.read().unwrap();
-    let issues = state.issues.read().unwrap();
-    app_state_view(
-        state.engine.state().as_str(),
-        &config,
-        &issues,
-        has_key(&state),
-        &state.paths,
-    )
-}
-
 /// The config file is the source of truth for shortcuts, so a save has to take
 /// effect without a restart. Re-registering is best effort: a binding the
 /// system refuses leaves the previous one unbound rather than failing the save,
@@ -631,43 +608,6 @@ fn ask_text(state: TauriState<'_, AppState>, text: String) -> Result<String, Str
         .ask_typed(&text)
         .map(|o| o.answer_text)
         .map_err(|e| format!("{} ({})", e.user_message(), e.code()))
-}
-
-#[tauri::command]
-fn usage(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
-    // One reading of the clock: two would straddle local midnight and put yesterday budget
-    // beside today tokens.
-    let now = chrono::Utc::now();
-    let s = state
-        .engine
-        .usage_meter()
-        .state(now)
-        .map_err(|e| e.user_message())?;
-    let remaining = (s.daily_limit - s.daily_used).max(0.0);
-    let (from, to) = openclicky_core::usage::day_bounds(now);
-    let (input_tokens, output_tokens) = state
-        .store
-        .usage_between(from, to)
-        .map(|rows| openclicky_core::usage::token_totals(&rows))
-        // The count is a courtesy: a ledger that cannot be read must not break the panel.
-        .unwrap_or((0, 0));
-    Ok(serde_json::json!({
-        "daily_used": s.daily_used, "daily_limit": s.daily_limit,
-        "percent": s.percent, "blocked": s.blocked,
-        "about_questions": remaining.floor(),
-        "input_tokens": input_tokens, "output_tokens": output_tokens
-    }))
-}
-
-#[tauri::command]
-fn suggestions(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
-    let rows = state.store.list_tasks(None).map_err(|e| e.user_message())?;
-    let refs: Vec<&openclicky_core::store::TaskRow> = rows.iter().collect();
-    Ok(suggestion_view(
-        &openclicky_core::suggest::SuggestBudget::default(),
-        chrono::Utc::now(),
-        &refs,
-    ))
 }
 
 #[tauri::command]
@@ -1264,15 +1204,15 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
-            app_state,
+            app_state::app_state,
             settings::reload_config,
             settings::list_models,
             settings::save_provider,
             ask_text,
-            usage,
+            app_state::usage,
             tasks::tasks,
             tasks::task_detail,
-            suggestions,
+            app_state::suggestions,
             routines::routines,
             routines::add_routine,
             routines::set_routine_enabled,
@@ -1288,7 +1228,7 @@ fn main() {
             wipe_all_data,
             tasks::create_task,
             tasks::approve_task,
-            ui_strings,
+            app_state::ui_strings,
             tasks::deny_task,
             tasks::cancel_task,
             cancel_voice,
