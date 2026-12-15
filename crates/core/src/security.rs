@@ -375,6 +375,9 @@ mod approval_tests {
 
     #[test]
     fn a_token_beside_a_newline_is_still_redacted() {
+        let split = format!("s\nk-{}", "a".repeat(20));
+        assert_eq!(render_review_text(&split), "***");
+
         let key = format!("sk-{}", "a".repeat(40));
         let args = serde_json::json!({ "command": format!("echo {key}\necho done") });
         let (shown, _) = approval_fields(&args, 200);
