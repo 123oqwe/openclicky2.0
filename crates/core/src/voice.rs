@@ -108,6 +108,8 @@ fn token_meta(usage: crate::ports::Spend) -> Option<String> {
 struct VoiceState {
     phase: State,
     cancel: Arc<AtomicBool>,
+    // Cancel and typed input can stop the microphone before the key comes up.
+    hotkey_held: bool,
 }
 
 impl VoiceState {
@@ -115,12 +117,13 @@ impl VoiceState {
         Self {
             phase: State::Idle,
             cancel: Arc::new(AtomicBool::new(false)),
+            hotkey_held: false,
         }
     }
 
-    fn interrupt(&mut self) {
-        self.cancel.store(true, Ordering::SeqCst);
-        *self = Self::idle();
+    fn finish_request(&mut self) {
+        self.phase = State::Idle;
+        self.cancel = Arc::new(AtomicBool::new(false));
     }
 }
 
@@ -133,7 +136,7 @@ impl Drop for VoiceRequest<'_> {
     fn drop(&mut self) {
         let mut state = self.engine.state.lock().unwrap();
         if Arc::ptr_eq(&state.cancel, &self.cancel) {
-            *state = VoiceState::idle();
+            state.finish_request();
             drop(state);
             self.engine.publish_state();
         }
@@ -256,6 +259,11 @@ impl VoiceEngine {
         self.state.lock().unwrap().phase
     }
 
+    /// Rebinding must leave the shortcut installed until it receives its release.
+    pub fn hotkey_held(&self) -> bool {
+        self.state.lock().unwrap().hotkey_held
+    }
+
     fn publish_state(&self) {
         let mut phase = self.state();
         loop {
@@ -269,22 +277,32 @@ impl VoiceEngine {
         }
     }
 
+    fn interrupt(&self, state: &mut VoiceState) -> Result<()> {
+        let listening = state.phase == State::Listening;
+        state.cancel.store(true, Ordering::SeqCst);
+        state.finish_request();
+        stop_live(&self.speech);
+        if listening {
+            self.deps.audio.stop()?;
+        }
+        Ok(())
+    }
+
     fn begin_request(&self, phase: State) -> Result<Arc<AtomicBool>> {
         let mut state = self.state.lock().unwrap();
         let previous = state.phase;
-        if phase == State::Listening && previous == State::Listening {
+        if phase == State::Listening && state.hotkey_held {
             return Ok(state.cancel.clone());
         }
+        let mut started = Ok(());
         if previous != State::Idle {
-            state.interrupt();
+            started = self.interrupt(&mut state);
         }
         // Cut the audio off before the microphone opens.
-        stop_live(&self.speech);
-        let started = if phase == State::Listening {
-            self.deps.audio.start()
-        } else {
-            Ok(())
-        };
+        if started.is_ok() && phase == State::Listening {
+            started = self.deps.audio.start();
+            state.hotkey_held = started.is_ok();
+        }
         if started.is_ok() {
             state.phase = phase;
         }
@@ -364,24 +382,38 @@ impl VoiceEngine {
         ))
     }
 
-    ///
-    /// Two refusals, and the order between them is the point: a press too short to
-    /// hold speech is not worth charging for, so the length is checked before the
-    /// budget. Both leave the engine idle — a refused press has started nothing.
-    /// `Thinking` is set between them, because a press that passes the length check
-    /// has begun and the person should see that.
-    fn open_turn(&self, clip: &crate::ports::AudioClip, turn: &VoiceRequest<'_>) -> Result<()> {
+    fn stop_recording(&self) -> Result<crate::ports::AudioClip> {
+        let clip = self.deps.audio.stop()?;
         if clip.duration_ms() < 200 {
             return Err(Error::TooShort);
         }
-        turn.advance(State::Thinking)?;
+        Ok(clip)
+    }
+
+    fn open_turn(&self, turn: &VoiceRequest<'_>) -> Result<crate::ports::AudioClip> {
+        // The next press can arrive before the release worker runs. Check ownership,
+        // stop and leave Listening under the same lock that starts the microphone.
+        let mut state = self.state.lock().unwrap();
+        if state.phase != State::Listening || !Arc::ptr_eq(&state.cancel, &turn.cancel) {
+            return Err(Error::State("已取消".into()));
+        }
+        let clip = self.stop_recording();
+        if clip.is_ok() && !turn.cancelled() {
+            state.phase = State::Thinking;
+        } else {
+            state.finish_request();
+        }
+        drop(state);
+        self.publish_state();
+        let clip = clip?;
+        turn.check()?;
         // Budget is checked before anything expensive: no capture, no STT, no
         // request when the day is spent (ADR-0010).
         let now = self.deps.clock.now();
         if !self.deps.usage.can_start(now)? {
             return Err(Error::BudgetExhausted);
         }
-        Ok(())
+        Ok(clip)
     }
 
     /// Authorise the capture, take it, and report how long it took.
@@ -487,12 +519,22 @@ impl VoiceEngine {
         self.on_hotkey_up_with_trail(None, false)
     }
 
+    fn take_hotkey_release(&self) -> Result<Arc<AtomicBool>> {
+        let mut state = self.state.lock().unwrap();
+        if !std::mem::take(&mut state.hotkey_held) || state.phase != State::Listening {
+            return Err(Error::State("已取消".into()));
+        }
+        Ok(state.cancel.clone())
+    }
+
+    /// Bind the physical release to its press before dispatching the worker.
     pub fn prepare_hotkey_release(
         self: &Arc<Self>,
         trail: crate::geom::Trail,
     ) -> impl FnOnce() -> Result<AskOutcome> + Send + 'static {
         let engine = self.clone();
-        move || engine.on_hotkey_up_with_trail(Some(trail), false)
+        let release = self.take_hotkey_release();
+        move || engine.finish_hotkey_turn(release?, Some(trail), false)
     }
 
     /// Finish a session: transcribe, capture, ask, point, speak.
@@ -507,18 +549,19 @@ impl VoiceEngine {
         // has to be read first, which happens inside.
         shows_task_answers: bool,
     ) -> Result<AskOutcome> {
+        self.finish_hotkey_turn(self.take_hotkey_release()?, trail, shows_task_answers)
+    }
+
+    fn finish_hotkey_turn(
+        &self,
+        cancel: Arc<AtomicBool>,
+        trail: Option<crate::geom::Trail>,
+        shows_task_answers: bool,
+    ) -> Result<AskOutcome> {
         let started = self.deps.clock.monotonic_ms();
         let started_at = self.deps.clock.now();
-        let turn = {
-            let state = self.state.lock().unwrap();
-            (state.phase == State::Listening).then(|| VoiceRequest {
-                engine: self,
-                cancel: state.cancel.clone(),
-            })
-        };
-        let clip = self.deps.audio.stop()?;
-        let turn = turn.ok_or_else(|| Error::State("已取消".into()))?;
-        self.open_turn(&clip, &turn)?;
+        let turn = VoiceRequest { engine: self, cancel };
+        let clip = self.open_turn(&turn)?;
 
         let config = self.deps.config_snapshot();
         let session_id = self.conversation_session("ask")?;
@@ -807,14 +850,13 @@ impl VoiceEngine {
     pub fn cancel(&self) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         let was_active = state.phase != State::Idle;
-        state.interrupt();
-        stop_live(&self.speech);
+        let result = self.interrupt(&mut state);
         drop(state);
         self.deps.overlay.clear().ok();
         if was_active {
             self.publish_state();
         }
-        Ok(())
+        result
     }
 
     /// Typed questions skip audio and include screens only with recording permission.

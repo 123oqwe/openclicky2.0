@@ -698,8 +698,10 @@ fn install_talk_shortcut(
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, _s, event| match event.state() {
             ShortcutState::Pressed => {
+                if recording.swap(true, Ordering::SeqCst) {
+                    return;
+                }
                 trail.lock().unwrap().points.clear();
-                recording.store(true, Ordering::SeqCst);
                 let flag = recording.clone();
                 let points = trail.clone();
                 let app_handle = app.clone();
@@ -732,11 +734,13 @@ fn install_talk_shortcut(
                 }
             }
             ShortcutState::Released => {
-                recording.store(false, Ordering::SeqCst);
-                let _ = app.emit("recording", false);
+                if !recording.swap(false, Ordering::SeqCst) {
+                    return;
+                }
                 let handle = handle.clone();
                 let sampled = trail.lock().unwrap().clone();
                 let release = release_engine.prepare_hotkey_release(sampled);
+                let _ = app.emit("recording", false);
                 std::thread::spawn(move || {
                     let outcome = release();
                     // The turn is over, so a key change that waited for it applies now.
@@ -853,9 +857,12 @@ fn apply_talk_spec(state: &AppState, requested: String) {
 
 /// A turn just ended: apply the key change a save asked for while it was running.
 fn apply_pending_talk(state: &AppState) {
-    // The utterance is over: a turn that ended in an error leaves the engine in a state
-    // other than Idle, and waiting for Idle would keep the request forever.
-    let pending = state.rebind.lock().unwrap().release(false);
+    // A later press may already need this binding to receive its own release.
+    let pending = state
+        .rebind
+        .lock()
+        .unwrap()
+        .release(state.engine.hotkey_held());
     if let Some(spec) = pending {
         apply_talk_spec(state, spec);
     }
@@ -868,8 +875,13 @@ pub(crate) fn reregister_talk(state: &AppState) {
         state.rebind.lock().unwrap().forget();
         return;
     }
-    let busy = !matches!(state.engine.state(), openclicky_core::voice::State::Idle);
-    if let Some(spec) = state.rebind.lock().unwrap().request(requested, busy) {
+    let pending = {
+        let mut rebind = state.rebind.lock().unwrap();
+        let busy = state.engine.hotkey_held()
+            || !matches!(state.engine.state(), openclicky_core::voice::State::Idle);
+        rebind.request(requested, busy)
+    };
+    if let Some(spec) = pending {
         apply_talk_spec(state, spec);
     }
 }
@@ -1803,6 +1815,7 @@ mod shortcut_tests {
             None,
             "a busy engine must not be re-bound under the user's finger"
         );
+        assert_eq!(rebinder.release(true), None, "another key is still held");
         assert_eq!(
             rebinder.release(false),
             Some("ctrl+alt+y".into()),

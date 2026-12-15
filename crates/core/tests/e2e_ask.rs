@@ -240,6 +240,7 @@ fn a_failed_microphone_start_after_interrupting_an_answer_announces_idle() {
 
     assert!(engine.ask_typed("first").is_err());
     assert!(!h.audio.is_recording());
+    assert!(!engine.hotkey_held());
     assert_eq!(engine.state(), State::Idle);
     assert_eq!(last_voice_state(&h), Some(State::Idle));
 }
@@ -256,8 +257,10 @@ fn a_repeated_press_cannot_submit_discarded_audio() {
             engine.cancel().unwrap();
         }
 
+        assert!(engine.hotkey_held());
         engine.on_hotkey_down().unwrap();
         let released = engine.on_hotkey_up();
+        assert!(!engine.hotkey_held());
         assert_eq!(*h.audio.starts.lock().unwrap(), 1);
         assert!(released.is_err());
         assert!(!h.audio.is_recording());
@@ -281,16 +284,22 @@ fn a_queued_release_cannot_stop_or_submit_the_next_recording() {
             engine.cancel().unwrap();
         }
         let old_release = engine.prepare_hotkey_release(Default::default());
+        assert!(!engine.hotkey_held());
         engine.on_hotkey_down().unwrap();
+        assert_eq!(*h.audio.starts.lock().unwrap(), 2);
 
         let old = old_release();
         assert!(h.audio.is_recording());
+        assert!(engine.hotkey_held());
         assert_eq!(engine.state(), State::Listening);
         assert!(old.is_err());
         assert_eq!(h.screen.capture_count(), u32::from(typed));
         assert_eq!(h.chat.requests.lock().unwrap().len(), usize::from(typed));
 
-        engine.on_hotkey_up().unwrap();
+        let current_release = engine.prepare_hotkey_release(Default::default());
+        current_release().unwrap();
+        assert!(!engine.hotkey_held());
+        assert!(!h.audio.is_recording());
         assert_eq!(h.screen.capture_count(), u32::from(typed) + 1);
         assert_eq!(
             h.chat.requests.lock().unwrap().len(),
