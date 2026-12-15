@@ -1613,6 +1613,43 @@ mod tests {
     }
 
     #[test]
+    fn a_denial_commits_the_task_and_decision_together() {
+        let s = mem();
+        let mut row = task_row("t1");
+        row.state = "waiting_approval".into();
+        row.steps_done = 1;
+        s.upsert_task(&row).unwrap();
+        s.insert_approval(&approval("t1", 1)).unwrap();
+        let before = s.task("t1").unwrap().unwrap();
+        let deny = |task: &TaskRow| {
+            s.claim_task(
+                task,
+                "paused",
+                &task.owner,
+                task.epoch,
+                Some("denied"),
+                Utc::now(),
+            )
+        };
+
+        let mut stale = before.clone();
+        stale.epoch += 1;
+        assert!(!deny(&stale).unwrap());
+        assert_eq!(s.pending_approvals().unwrap().len(), 1);
+
+        s.write_guard()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_decision BEFORE UPDATE ON approvals
+                 BEGIN SELECT RAISE(ABORT, 'cannot record decision'); END;",
+            )
+            .unwrap();
+        assert!(deny(&before).is_err());
+        assert_eq!(s.task("t1").unwrap().unwrap(), before);
+        assert_eq!(s.pending_approvals().unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_denied_approval_cannot_be_consumed() {
         let s = mem();
         s.upsert_task(&task_row("t1")).unwrap();
