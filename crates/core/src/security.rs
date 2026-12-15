@@ -51,18 +51,24 @@ fn redact_token(token: &str) -> String {
 
 /// Provider keys, long hex/base64 blobs and `sk-`-style prefixes.
 pub fn looks_like_key(s: &str) -> bool {
-    let s = s.trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c == ';');
-    if s.len() >= 12 {
-        let lowered = s.to_ascii_lowercase();
-        if lowered.starts_with("sk-") || lowered.starts_with("xoxb-") || lowered.starts_with("ghp_")
-        {
-            return true;
-        }
+    // JSON and shell punctuation can surround a key inside one whitespace token.
+    // Keep the whole-field check for opaque blobs, so a long path stays readable.
+    let boundary = |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_';
+    let s = s.trim_matches(boundary);
+    if s.len() < 12 {
+        return false;
     }
-    let alnum = s
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if alnum && s.len() >= 32 {
+    let lowered = s.to_ascii_lowercase();
+    let prefixed = |part: &str| {
+        part.len() >= 12
+            && ["sk-", "xoxb-", "ghp_"]
+                .into_iter()
+                .any(|prefix| part.starts_with(prefix))
+    };
+    if prefixed(&lowered) || lowered.split(boundary).any(prefixed) {
+        return true;
+    }
+    if s.len() >= 32 && !s.contains(boundary) {
         let hex = s.chars().all(|c| c.is_ascii_hexdigit());
         if hex || s.len() >= 40 {
             return true;
