@@ -249,6 +249,17 @@ impl Config {
         Ok(cfg)
     }
 
+    pub fn load_for_provider(path: &Path, expected: &ProviderConfig) -> Result<Self> {
+        let current = Self::load(path)?;
+        if &current.provider != expected {
+            return Err(Error::BadRequest(Reason::new(
+                "服务商设置已更改。请重新运行命令，或从系统托盘退出并重新打开 OpenClicky，核对服务地址和模型。",
+                "Provider settings changed. Run the command again or choose Quit (退出) in the tray and reopen OpenClicky. Check the service address and model.",
+            )));
+        }
+        Ok(current)
+    }
+
     pub fn from_toml(raw: &str) -> Result<Self> {
         toml::from_str(raw).map_err(|e| Error::BadRequest(format!("config.toml: {e}").into()))
     }

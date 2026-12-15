@@ -105,17 +105,23 @@
 ## 5. 已知未测项（不得当作通过）
 
 1. 真实模型调用（问答/任务/听写全链路）
-2. Windows 与 Linux 的构建与安装
+2. Windows 与 Linux 的干净账户安装和首次使用。CI 提供构建和启动检查。
 3. 长任务 >20 分钟的真实计时
 4. 睡眠/唤醒补跑
 5. ~~迁移与恢复演练~~ 已由 `migration_drill` 覆盖，见 §7
 6. 桌面端配置横幅的像素行为（#65）：空 `base_url` 启动见横幅、改好文件点「重新读取配置」后横幅消失。判断逻辑有单测，界面本身要人看
+7. 首次使用（#67）仍需在干净的 macOS、Linux X11 和 Windows 账户上，用同一候选版本验证安装后自动打开、保存自带密钥、完整退出并重启、授权、热键提问、朗读和多屏指向。分别记录安装脚本提交、客户端版本和实际模型，不记录密钥或屏幕内容。
+8. 设置窗口（#403）仍需用真实桌面命令验证保存后旧配置警告消失、无关提示保留。模拟 IPC 的窗口测试和横幅计算单测没有覆盖完整的 Tauri 调用。
+9. 首启窗口（#417）仍需核对启动进程的可见主窗口。Windows 的非空标题检查能接受标注层 `overlay`，Linux 统计可见窗口总数，macOS 检查进程存活和包版本。
+10. 在已安装的客户端连续触发两次确认，核对顶部确认卡、任务列表与展开的详情显示相同的操作。网络慢或刷新延迟时，上一条确认不能作用于下一条。取消后两处都应移除按钮。
+11. 用两个真实进程同时更改同一份服务商配置，核对冲突提示和重启后的地址、模型与密钥。模拟存储无法验证系统钥匙串拒绝读回时的恢复结果。
+12. 从终端更改设置后，在已打开的桌面端检查模型列表、打字与语音。先用模拟服务确认请求的目标，更新前不得把本次输入交给前一个服务。
 
 ## 6. 证据索引
 
 | 证据 | 位置 |
 |---|---|
-| 单元/集成测试 | `cargo test --workspace`；源码中带 `#[test]` 的用例共 494 条，由 `scripts/check-test-counts.py` 校验（这不是某一次运行的数字：平台门控的用例会在别的平台上被过滤） |
+| 单元/集成测试 | `cargo test --workspace`；源码中带 `#[test]` 的用例共 566 条，由 `scripts/check-test-counts.py` 校验（这不是某一次运行的数字：平台门控的用例会在别的平台上被过滤） |
 | 文档检查 | `scripts/doc-audit.py`、`criteria-coverage.py`、`ref-check.py`、`tds-evidence.py` |
 | 结构不变量 | `scripts/check-invariants.sh` |
 | 复核原始数据 | `docs/reviews/audit/findings-2026-11-23.json` |
@@ -141,6 +147,7 @@
 | 数据库句柄先关再删文件（Windows os error 32） | `store/mod.rs` `close()`、`deletion.rs` 第 1 步 | `deletion` › `deletion_releases_the_database_handle_before_removing_files` |
 | 删除报告不再吞掉失败的逐表结果 | `deletion.rs` | `deletion` › `a_table_that_refuses_to_empty_fails_step_one` |
 | 迁移 v3：`approvals`/`artifacts` 表、`pause_reason`、FTS5 与三个触发器 | `store/migrations.rs` M003、`store/mod.rs` | `store mod` › `migration_reaches_v3_and_adds_the_pause_reason`、`migrating_twice_is_a_no_op`、`full_text_search_finds_a_message_and_the_delete_trigger_clears_it`、`pause_reason_round_trips_and_clears` |
+| 拒绝任务时，暂停与拒绝记录一起提交。失去执行权或记录失败时保留原状态 | `store/mod.rs` `claim_task` | `store mod` › `a_denial_commits_the_task_and_decision_together`、`e2e_agent` › `destructive_tool_waits_for_approval_and_denial_prevents_execution` |
 | 批准落账，单次可用 | `agent/runner.rs` `note_approval` | `store mod` › `an_approval_is_decided_once_and_used_once`、`a_denied_approval_cannot_be_consumed`、`asking_twice_about_the_same_step_keeps_one_row`；`e2e_agent` › `approval_lets_the_action_run_once` |
 | release 流水线可运行且能变绿 | `.github/workflows/release.yml` | run 45531794731：六个构建 job 成功，`publish` 因无 tag 被跳过，整体 success（此前手动派发必然红在 tag 上，等于没有信号） |
 | G3 复核：三条 ✅ 降级为 ⚠️ | 本文件 §3 | 一次只读审计（8 个并行 worker）指出三处"绿灯靠的是测试存在而不是测试能失败"：覆盖率无 CI job、INV-1 的用例不会失败、结论绑定的 commit 已过期 |

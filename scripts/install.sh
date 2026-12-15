@@ -35,7 +35,6 @@ fi
 REPO="123oqwe/openclicky2.0"
 PREFIX="${PREFIX:-$HOME/.local/bin}"
 VERSION="${VERSION:-}"
-RELEASES_API="${RELEASES_API:-https://api.github.com/repos/${REPO}/releases/latest}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
@@ -76,18 +75,10 @@ release_base() {
     fi
 }
 
-# Print the name of the single asset matching a pattern, or nothing. The name
-# comes from the release rather than the tag because the disk image and the zip
-# are named after the crate version: a tag v2.0.1 with Cargo at 2.0.0 would make
-# a constructed name 404 while the real asset sits right there.
+# A pin or mirror must use its own desktop filename. The checksum manifest
+# already lists every artifact in the release, with exactly the names we need.
 asset_name() {
-    local pattern="$1"
-    # `|| true`: no match is a normal answer here, and under `set -e` an empty
-    # grep would kill the installer silently instead of saying the release has no
-    # desktop build.
-    curl -fsSL "$RELEASES_API" 2>/dev/null \
-        | sed -n 's/.*"name": *"\([^"]*\)".*/\1/p' \
-        | grep -E "$pattern" | head -1 || true
+    printf '%s\n' "$sums" | awk -v pattern="$1" 'NF == 2 && $2 ~ pattern { print $2; exit }'
 }
 
 sha256_of() {
@@ -103,18 +94,14 @@ sha256_of() {
 # Integrity, not authenticity: SHA256SUMS is unsigned and comes from the host that
 # served the asset, so it catches a truncated or swapped download and nothing more.
 verify_asset() {
-    local file="$1" name="$2" base="$3" expected actual
-    local sums
-    if ! sums="$(curl -fsSL "${base}/SHA256SUMS")"; then
-        die "could not fetch ${base}/SHA256SUMS, so nothing can be verified. Nothing was installed."
-    fi
+    local file="$1" name="$2" expected actual
     expected="$(printf '%s\n' "$sums" | awk -v n="$name" '$2 == n { print $1 }' | head -1)"
     if [ -z "$expected" ]; then
-        die "${name} is not listed in SHA256SUMS, so it cannot be verified. Nothing was installed."
+        die "${name} is not listed in SHA256SUMS, so it cannot be verified. This file was not installed."
     fi
     actual="$(sha256_of "$file")"
     if [ "$actual" != "$expected" ]; then
-        die "${name} does not match SHA256SUMS. Nothing was installed.
+        die "${name} does not match SHA256SUMS. This file was not installed.
   expected ${expected}
   got      ${actual}"
     fi
@@ -132,7 +119,7 @@ uninstall() {
         linux)
             rm -f "$PREFIX/openclicky-desktop" "$PREFIX/OpenClicky.AppImage"
             rm -f "$desktop_entry"
-            say "removed the AppImage, its symlink and the desktop entry"
+            say "removed the desktop binary and menu entry"
             ;;
     esac
     say ""
@@ -141,34 +128,21 @@ uninstall() {
 
 install_cli() {
     local asset="openclicky-${os}"
-    local base url
-    base="$(release_base)"
-    url="${base}/${asset}"
-
-    # global on purpose: the EXIT trap outlives this function, and a local would
-    # be gone by the time it fires.
-    tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
-
+    local url="${base}/${asset}"
     say "downloading ${asset}"
-    command -v curl >/dev/null 2>&1 || die "curl is required"
     curl -fsSL "$url" -o "$tmp/openclicky" || die "download failed: $url"
-    verify_asset "$tmp/openclicky" "$asset" "$base"
+    verify_asset "$tmp/openclicky" "$asset"
 
     # Artifact uploads do not keep the executable bit, so the download is 644 and
     # has to be made runnable before anything else.
     chmod +x "$tmp/openclicky"
-    mkdir -p "$PREFIX"
-    mv "$tmp/openclicky" "$PREFIX/openclicky"
-    chmod +x "$PREFIX/openclicky"
     local version
-    if ! version="$(require_runnable "$PREFIX/openclicky" 2>/tmp/cli-loader.err)"; then
+    if ! version="$(require_runnable "$tmp/openclicky" 2>"$tmp/cli-loader.err")"; then
         local loader
-        loader="$(cat /tmp/cli-loader.err 2>/dev/null)"
+        loader="$(cat "$tmp/cli-loader.err" 2>/dev/null)"
         # Back to the user, unchanged: the loader's own line is the evidence, and
         # capturing it to read must not swallow it.
         [ -n "$loader" ] && printf '%s\n' "$loader" >&2
-        rm -f "$PREFIX/openclicky"
         # The line above names a soname and never the package that provides it. The
         # desktop path has `check-linux-deps.sh` to translate; the command has no
         # equivalent, so on a machine without them the documented one-liner ends here
@@ -179,7 +153,6 @@ install_cli() {
             *libxkbcommon.so.0*)      pkg="libxkbcommon0" ;;
             *libasound.so.2*)         pkg="libasound2" ;;
         esac
-        rm -f /tmp/cli-loader.err
         # One `die`, with the advice appended when there is any: two of them meant the
         # mutation case that disables the first still left the second in force, so the
         # guard reported "still green after the break".
@@ -187,6 +160,7 @@ install_cli() {
         [ -n "$pkg" ] && advice=" Install ${pkg} (apt-get install ${pkg}) and run this again."
         die "the downloaded binary does not run on this system, so nothing was installed. The line above is what it said.${advice}"
     fi
+    mv "$tmp/openclicky" "$PREFIX/openclicky"
     say "installed ${version}"
     say "  at ${PREFIX}/openclicky"
 }
@@ -210,17 +184,10 @@ require_runnable() {
 desktop_launchable=1
 
 install_desktop() {
-    local base pattern name
-    base="$(release_base)"
-
+    local pattern name
     case "$os" in
-        macos) pattern='^OpenClicky\.app\.zip$' ;;
-        # The .deb, not an AppImage and not a tarball: an AppImage needs /dev/fuse,
-        # and a machine without it gets exit 127 after a successful-looking download
-        # (#173), while the tarball this used to look for was never in the release
-        # assets at all, so every Linux install silently got the CLI and no window
-        # (#226). The .deb is built, published and installed by CI already.
-        linux) pattern='_amd64\.deb$' ;;
+        macos) pattern='^OpenClicky[.]app[.]zip$' ;;
+        linux) pattern='^OpenClicky_[0-9][0-9A-Za-z.+_-]*_amd64[.]deb$' ;;
         *) return 0 ;;
     esac
 
@@ -230,31 +197,41 @@ install_desktop() {
         return 0
     fi
 
-    local tmp
-    tmp="$(mktemp -d)"
     say "downloading ${name}"
     if ! curl -fsSL "${base}/${name}" -o "$tmp/${name}"; then
         say "  could not download ${name}; the CLI still works"
-        rm -rf "$tmp"
         return 0
     fi
-    verify_asset "$tmp/${name}" "$name" "$base"
+    verify_asset "$tmp/${name}" "$name"
 
     if [ "$os" = "macos" ]; then
         mkdir -p "$apps_dir"
-        rm -rf "$mac_app"
-        # ditto, not unzip: unzip can drop resource forks and symlink layout, and
-        # a partially restored bundle is worse than no bundle.
-        if ! ditto -x -k "$tmp/${name}" "$apps_dir"; then
-            say "  could not expand ${name}; the CLI still works"
-            rm -rf "$tmp"
+        # Stage beside the target so both moves stay on the same filesystem.
+        local stage
+        stage="$(mktemp -d "$apps_dir/.openclicky.XXXXXXXX")"
+        if ! ditto -x -k "$tmp/${name}" "$stage/new" ||
+            [ ! -x "$stage/new/OpenClicky.app/Contents/MacOS/openclicky-desktop" ]; then
+            rm -rf "$stage"
+            say "  could not unpack a working app from ${name}; the CLI still works"
             return 0
         fi
-        if [ ! -d "$mac_app" ]; then
-            say "  ${name} did not contain OpenClicky.app; the CLI still works"
-            rm -rf "$tmp"
+        if [ -e "$mac_app" ] || [ -L "$mac_app" ]; then
+            if ! mv "$mac_app" "$stage/previous"; then
+                rm -rf "$stage"
+                say "  could not move the existing app aside. The CLI still works."
+                return 0
+            fi
+        fi
+        if ! mv "$stage/new/OpenClicky.app" "$mac_app"; then
+            if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then
+                mv "$stage/previous" "$mac_app" ||
+                    die "restore the previous app from $stage/previous to $mac_app"
+            fi
+            rm -rf "$stage"
+            say "  could not install the new app. The CLI still works."
             return 0
         fi
+        rm -rf "$stage"
         # The bundle is ad-hoc signed, and anything downloaded carries the quarantine
         # flag: the first launch then says "damaged and can't be opened" and the only
         # way past it is a System Settings trip the user has to discover. Clearing the
@@ -263,29 +240,28 @@ install_desktop() {
             xattr -cr "$mac_app" 2>/dev/null || true
             say "  cleared the download quarantine flag (the bundle is ad-hoc signed, not notarized)"
         fi
+        desktop_installed=1
         say "installed the desktop app at ${mac_app}"
     else
         # dpkg-deb -x needs no root and no dpkg database: it unpacks the archive into
         # a directory, which is all this needs.
         command -v dpkg-deb >/dev/null 2>&1 || {
             say "  dpkg-deb is required to unpack ${name}; the CLI still works"
-            rm -rf "$tmp"
             return 0
         }
         dpkg-deb -x "$tmp/${name}" "$tmp/root" || {
             say "  could not unpack ${name}; the CLI still works"
-            rm -rf "$tmp"
             return 0
         }
         local binary
         binary="$(find "$tmp/root" -type f -name openclicky-desktop | head -1)"
         if [ -z "$binary" ]; then
             say "  ${name} did not contain openclicky-desktop; the CLI still works"
-            rm -rf "$tmp"
             return 0
         fi
         cp "$binary" "$PREFIX/openclicky-desktop"
         chmod +x "$PREFIX/openclicky-desktop"
+        desktop_installed=1
         mkdir -p "$(dirname "$desktop_entry")"
         cat >"$desktop_entry" <<DESKTOP
 [Desktop Entry]
@@ -322,7 +298,6 @@ DESKTOP
         fi
         say "installed the desktop app at ${PREFIX}/openclicky-desktop"
     fi
-    rm -rf "$tmp"
 }
 
 if [ "$action" = uninstall ]; then
@@ -330,26 +305,55 @@ if [ "$action" = uninstall ]; then
     exit 0
 fi
 
+command -v curl >/dev/null 2>&1 || die "curl is required"
+base="$(release_base)"
+if ! sums="$(curl -fsSL "${base}/SHA256SUMS")"; then
+    die "could not fetch ${base}/SHA256SUMS, so nothing can be verified. Nothing was installed."
+fi
+mkdir -p "$PREFIX"
+tmp="$(mktemp -d "$PREFIX/.openclicky.XXXXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+desktop_installed=0
 install_cli
 install_desktop
+# Linux execs the window, so the EXIT trap alone would leave the downloads behind.
+rm -rf "$tmp"
+trap - EXIT
 
 case ":$PATH:" in
     *":$PREFIX:"*) ;;
     *)
         say ""
-        say "  ${PREFIX} is not on PATH. Add it:"
-        say "    echo 'export PATH=\"${PREFIX}:\$PATH\"' >> ~/.zshrc"
+        say "  ${PREFIX} is not on PATH. Run this in the current terminal."
+        say "    export PATH=\"${PREFIX}:\$PATH\""
+        say "  For new terminals, add that line to your shell's startup file."
         ;;
 esac
 
 say ""
 say "next:"
-say "  openclicky set-key      # paste your provider key"
-say "  openclicky doctor       # check permissions"
-say "  openclicky app          # start the desktop shell"
+if [ "$desktop_installed" != 1 ]; then
+    say "  CLI only. Set the provider address and model before entering any key."
+elif [ "$desktop_launchable" != 1 ]; then
+    say "  Run doctor to identify missing libraries. Install them before opening the window."
+else
+    say "  For a new setup with a custom endpoint, follow these steps before entering a key."
+    say "    https://github.com/${REPO}#fresh-setup-for-a-custom-endpoint"
+    if [ "$os" = "macos" ]; then
+        say "  open \"$mac_app\"     # open the window"
+    else
+        say "  \"$PREFIX/openclicky\" app     # open the window"
+        say "  If Save reports E_KEY_NOT_STORED, you can choose encrypted file storage."
+        say "  Anyone who can read that file can recover the key."
+    fi
+    say "  In the window, check the provider address before pasting your key."
+    say "  Choose a chat model that accepts images, then save."
+fi
+say "  \"$PREFIX/openclicky\" doctor  # check configuration and permissions"
 
 launch() {
     [ "${NO_LAUNCH:-0}" = "1" ] && return 0
+    [ "$desktop_installed" = 1 ] || return 0
     case "$os" in
         macos)
             [ -d "$mac_app" ] || return 0

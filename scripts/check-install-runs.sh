@@ -17,6 +17,18 @@ fail=0
 bad() { printf 'VIOLATION: %s\n' "$*"; fail=1; }
 
 case "$(uname -s)" in
+MINGW*|MSYS*|CYGWIN*)
+    exec pwsh -NoProfile -File scripts/check-windows-install.ps1
+    ;;
+Linux|Darwin)
+    bash scripts/check-install-desktop.sh || bad "desktop install smoke failed"
+    if [ "${RUNNER_OS:-}" = Linux ] && command -v pwsh >/dev/null; then
+        pwsh -NoProfile -File scripts/check-windows-install.ps1 || bad "Windows install smoke failed"
+    fi
+    ;;
+esac
+
+case "$(uname -s)" in
 Darwin) asset=openclicky-macos ;;
 Linux) asset=openclicky-linux ;;
 *)
@@ -59,6 +71,13 @@ case "$out" in
 esac
 if [ -e "$root/prefix/openclicky" ]; then
     bad "install.sh left a binary behind that cannot run on this machine"
+fi
+
+# A failed upgrade must leave the working CLI untouched.
+echo previous >"$root/prefix/openclicky"
+if PREFIX="$root/prefix" NO_LAUNCH=1 RELEASE_BASE="file://$root/rel" \
+    sh scripts/install.sh >"$root/retry" 2>&1 || [ "$(cat "$root/prefix/openclicky")" != previous ]; then
+    bad "a failed upgrade replaced the previous CLI"
 fi
 
 if [ "$fail" -eq 0 ]; then

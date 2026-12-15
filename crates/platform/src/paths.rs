@@ -1,3 +1,6 @@
+use crate::singleton::Singleton;
+use openclicky_core::config::{Config, ProviderConfig};
+use openclicky_core::error::{Error, Reason};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -54,8 +57,30 @@ impl Paths {
     pub fn workspace_dir(&self) -> PathBuf {
         self.data_dir.join("workspace")
     }
+
+    pub fn lock_provider(&self) -> openclicky_core::Result<Singleton> {
+        Singleton::acquire(&self.data_dir.join("provider.lock")).map_err(provider_lock_error)
+    }
+
+    pub fn read_provider(&self, expected: &ProviderConfig) -> openclicky_core::Result<Singleton> {
+        let guard = Singleton::acquire_shared(&self.data_dir.join("provider.lock"))
+            .map_err(provider_lock_error)?;
+        Config::load_for_provider(&self.config_file(), expected)?;
+        Ok(guard)
+    }
+
     pub fn lock_file(&self) -> PathBuf {
         self.data_dir.join("openclicky.lock")
+    }
+}
+
+fn provider_lock_error(error: Error) -> Error {
+    match error {
+        Error::State(_) => Error::BadRequest(Reason::new(
+            "另一个操作正在修改或读取服务商设置或密钥，请稍后再试。",
+            "Another operation is changing or reading the provider settings or key. Try again shortly.",
+        )),
+        other => other,
     }
 }
 
@@ -79,6 +104,31 @@ fn harden(dir: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn harden(_dir: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    #[test]
+    fn clients_can_read_together_but_must_match_the_saved_provider() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(root.path()));
+        let original = Config::default();
+        let one = paths.read_provider(&original.provider).unwrap();
+        let two = paths.read_provider(&original.provider).unwrap();
+        assert!(matches!(paths.lock_provider(), Err(Error::BadRequest(_))));
+        drop((one, two));
+
+        let mut next = original.clone();
+        next.provider.base_url = "https://chosen.test/v1".into();
+        next.save(&paths.config_file()).unwrap();
+        assert!(matches!(
+            paths.read_provider(&original.provider),
+            Err(Error::BadRequest(_))
+        ));
+        paths.read_provider(&next.provider).unwrap();
+    }
 }
 
 // Unix only, module and all: the assertion is about mode bits, and on Windows the

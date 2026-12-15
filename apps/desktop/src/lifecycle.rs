@@ -1,8 +1,6 @@
 //! The four commands about the app's own life: is it healthy, can it capture,
 //! wipe everything, and accept a key on disk when the keychain will not.
 
-use std::sync::atomic::Ordering;
-
 use std::sync::Arc;
 
 use openclicky_core::agent::runner::CancelToken;
@@ -14,22 +12,35 @@ use openclicky_platform::permissions as platform_permissions;
 use tauri::State as TauriState;
 
 use crate::view::health_view;
-use crate::{wipe_guard, wipe_report_view, AppState, WipingGuard};
+use crate::{begin_wipe, wipe_guard, wipe_report_view, AppState};
 
+/// The four checks, from the app. Same rule as the CLI's `doctor`, same lines
+/// (#56): a permission that needs a restart, a missing key and a refused request
+/// all look like "the app does nothing" from the outside.
+///
+/// One request is made to prove the model answers, so this is `async`: a
+/// synchronous command would hold the window thread for the round trip.
 #[tauri::command]
 pub(crate) async fn health(state: TauriState<'_, AppState>) -> Result<serde_json::Value, String> {
     let permissions = platform_permissions::probe();
-    let key = state
-        .secrets
-        .get(providers::KEY_NAME)
-        .map_err(|e| e.user_message())?;
     let config = state
         .config
         .read()
         .map_err(|_| "配置被污染".to_string())?
         .clone();
+    let key = {
+        let _read = state
+            .paths
+            .read_provider(&config.provider)
+            .map_err(|e| e.user_message())?;
+        state
+            .secrets
+            .get(providers::KEY_NAME)
+            .map_err(|e| e.user_message())?
+    };
+    let has_key = key.is_some();
     let model = config.provider.chat_model.clone();
-    let probe = (key.clone(), model.clone(), state.http.clone(), config);
+    let probe = (key, model.clone(), state.http.clone(), config);
     let listing = tauri::async_runtime::spawn_blocking(move || {
         let (key, model, http, config) = probe;
         match key {
@@ -59,7 +70,7 @@ pub(crate) async fn health(state: TauriState<'_, AppState>) -> Result<serde_json
                 openclicky_core::health::MicState::Denied
             }
         },
-        has_key: key.is_some(),
+        has_key,
         model,
         listing,
     });
@@ -82,20 +93,26 @@ pub(crate) fn selftest(_state: TauriState<'_, AppState>) -> Result<serde_json::V
         .collect::<Vec<_>>()))
 }
 
+/// Delete every local artifact, from the app rather than only the CLI (#48).
+///
+/// Three things have to be true before the files go, and each of them was a review
+/// finding on the first version of this command.
+///
+/// 1. Nothing is running. A live task can write a file after the report said the
+///    workspace was gone, so every in-flight run is cancelled and the registry is
+///    waited on, and new work is refused while the flag is up.
+/// 2. The deletion does not run on the window thread. Removing a workspace is
+///    recursive and the keychain can block.
+/// 3. The store comes back afterwards. `execute` closes it and deletes the file; the
+///    shell holds the same `Arc`, so without `reopen` every later `usage` and
+///    `tasks` call answers "database closed" until the app restarts.
 #[tauri::command]
 pub(crate) async fn wipe_all_data(
     state: TauriState<'_, AppState>,
     confirmed: bool,
 ) -> Result<serde_json::Value, String> {
     wipe_guard(confirmed)?;
-    if state
-        .wiping
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err("a wipe is already running".into());
-    }
-    let _guard = WipingGuard(state.wiping.clone());
+    let (_write, _guard) = begin_wipe(&state.paths, &state.wiping)?;
 
     let tokens: Vec<Arc<CancelToken>> = state
         .cancels
@@ -159,8 +176,11 @@ pub(crate) async fn wipe_all_data(
     Ok(wipe_report_view(&report))
 }
 
+/// The recovery path when the system keychain refuses the write. Explicit,
+/// because it puts the key on disk.
 #[tauri::command]
 pub(crate) fn allow_file_store(state: TauriState<'_, AppState>) -> Result<(), String> {
+    let _write = state.paths.lock_provider().map_err(|e| e.user_message())?;
     state
         .secrets
         .allow_file_store()

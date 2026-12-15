@@ -81,3 +81,113 @@ test('a clamps-below-the-menu-bar window is not the same as one at zero', () => 
     assert.equal(inWindow({ x: 1500, y: 400 }, { x: 0, y: 0 }, size, 8), false);
   });
 }
+
+// Exercise the shipping module, including work still in flight when the next
+// Tauri event arrives. The canvas only needs to remember its last visible label.
+async function overlay() {
+  const { readFileSync } = require('node:fs');
+  const { join } = require('node:path');
+  const { runInNewContext } = require('node:vm');
+  const source = readFileSync(join(__dirname, 'dist', 'overlay.js'), 'utf8');
+  const events = {};
+  const frames = new Map();
+  let serial = 0;
+  let position = { x: 0, y: 0 };
+  const appWindow = {
+    outerPosition: async () => position,
+    onMoved: fn => { events.move = fn; },
+  };
+  const ctx = {
+    setTransform(a, b, c, d, x) { this.offset = x; },
+    clearRect() { this.label = ''; },
+    fillText(text) { this.label = text; },
+  };
+  const canvas = { getContext: () => ctx };
+  const context = {
+    window: {
+      overlayCoords: require('./dist/overlay-coords.js'),
+      __TAURI__: {
+        core: { invoke: async () => ({}) },
+        event: { listen: async (name, fn) => { events[name] = fn; } },
+        window: { getCurrentWindow: () => appWindow },
+      },
+    },
+    document: { getElementById: () => canvas, querySelectorAll: () => [] },
+    innerWidth: 800, innerHeight: 600, addEventListener() {},
+    requestAnimationFrame(fn) { frames.set(++serial, fn); return serial; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+  };
+  await runInNewContext(`(async () => { "use strict";\n${source}\n})()`, context);
+  return {
+    ctx,
+    show: label => events['pointer-plan']({
+      payload: { items: [{ strokes: [], label, target: { x: 80, y: 60 } }] },
+    }),
+    clear: () => events['pointer-clear'](),
+    move(x) { position = { x, y: 0 }; events.move(); },
+    frame() {
+      const pending = [...frames.values()];
+      frames.clear();
+      pending.forEach(fn => fn());
+    },
+    holdNextPosition() {
+      let start, finish;
+      const requested = new Promise(resolve => { start = resolve; });
+      const response = new Promise(resolve => { finish = resolve; });
+      const original = appWindow.outerPosition;
+      appWindow.outerPosition = () => {
+        appWindow.outerPosition = original;
+        start();
+        return response;
+      };
+      return { requested, finish };
+    },
+  };
+}
+
+test('clearing a pointer keeps the next frame empty', async () => {
+  const ui = await overlay();
+  await ui.show('first');
+  assert.equal(ui.ctx.label, 'first');
+  ui.clear();
+  ui.frame();
+  assert.equal(ui.ctx.label, '');
+});
+
+test('clearing while the origin is pending prevents a late paint', async () => {
+  const ui = await overlay();
+  const origin = ui.holdNextPosition();
+  const pending = ui.show('old');
+  await origin.requested;
+  ui.clear();
+  origin.finish({ x: 0, y: 0 });
+  await pending;
+  assert.equal(ui.ctx.label, '');
+});
+
+test('the newer pointer wins even if its origin arrives first', async () => {
+  const ui = await overlay();
+  const origin = ui.holdNextPosition();
+  const pending = ui.show('old');
+  await origin.requested;
+  await ui.show('new');
+  origin.finish({ x: 0, y: 0 });
+  await pending;
+  ui.frame();
+  assert.equal(ui.ctx.label, 'new');
+});
+
+test('a late window move cannot undo the latest origin', async () => {
+  const ui = await overlay();
+  await ui.show('current');
+  const origin = ui.holdNextPosition();
+  ui.move(5);
+  await origin.requested;
+  ui.move(15);
+  await new Promise(setImmediate);
+  assert.equal(ui.ctx.offset, -15);
+  origin.finish({ x: 5, y: 0 });
+  await new Promise(setImmediate);
+  assert.equal(ui.ctx.offset, -15);
+  assert.equal(ui.ctx.label, 'current');
+});

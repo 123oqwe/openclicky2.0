@@ -5,34 +5,37 @@ applications. This page says exactly what that means, where each thing goes, and
 remove it. Every claim below is traceable to the code in this repository at this commit.
 Where the code and an older document disagree, this page follows the code.
 
-No account. No analytics. No crash reporting. The only network traffic is to the model
-endpoint you configured yourself.
+OpenClicky has no account system, analytics or crash reporting. Your model and
+transcription services receive requests. Tasks can also contact other sites.
 
 ## What gets captured
 
 **The screen.** `crates/core/src/privacy.rs` defines a gate that every capture must pass
 through. `ScreenSource::capture_all` takes a `CaptureGuard` and there is no other way to
-call it, so a capture cannot happen unless something opened the gate first. There are five
-reasons a gate may open, and each one follows a thing you did:
+call it. The gate records which action opened it.
 
 | Reason | Trigger |
 |---|---|
-| `hotkey` | you held the talk key and asked a question |
-| `typed` | you sent a question from the input box |
+| `hotkey` | you held the talk key or ran a voice question from the CLI |
+| `typed` | you sent a question from the input box or ran `openclicky ask` |
 | `calibration` | you ran the self-test, from the CLI or from settings |
+| `task` | you explicitly started a task from the window or CLI |
 
 The enum also declares `onboarding` and `retry`. Nothing calls either one, so neither
 captures anything today. If that changes, this table changes with it.
 
-Nothing captures on a timer, on a schedule, or in the background. There is no such code
-path.
+A manually started task can use the screen once for its first model request.
+A spoken handoff reuses the screen from the talk key. The voice model and the
+task model can both receive that frame. The task checkpoint contains no image.
+Scheduled jobs, retries, approvals and later steps do not take a new screenshot.
 
 Without screen recording permission the two paths behave differently. The talk key returns
 an error and the question is never sent. A typed question is still answered, just without a
 screenshot and without a pointer (`crates/core/src/voice.rs`).
 
-**The microphone.** Only while you hold the dictation key, and only long enough to
-transcribe. The audio is converted to a WAV in memory and posted once.
+**The microphone.** Holding the talk or dictation key records audio. The CLI
+also supports timed voice and dictation commands. Audio is converted to WAV in
+memory and sent to your configured transcription provider.
 
 **Your clipboard.** It is touched in two cases. When speech is unavailable, the answer is
 copied so you can paste it yourself. When an application refuses synthetic keystrokes,
@@ -92,29 +95,43 @@ masks bearer tokens and key-shaped values.
 
 ## What leaves your machine
 
-One destination: `provider.base_url`, plus `provider.stt_base_url` for dictation when it is
-set. Both are yours to choose. `docs/07-compatible-endpoints.md` covers what changes when
-you point them somewhere else.
+**Before you enter a key**, check both `provider.base_url` for chat and
+`provider.stt_base_url` for transcription. When the latter is empty, speech
+uses the chat address if the service supports it. Both receive the same key
+when used. OpenAI-compatible chat and transcription use `Authorization`.
+Native Anthropic chat uses `x-api-key`. See [compatible endpoints](docs/07-compatible-endpoints.md).
 
-Each question sends:
+**Setup and diagnostics.** Listing models and checking a key send it to the
+selected service. `openclicky doctor --online` can also send a generated test
+image to check vision support. It does not need a screenshot for that check.
 
-- the question itself, typed or transcribed;
-- one JPEG per display;
-- a system prompt that contains the frontmost application's name, a short teaching note for
-  known apps, every line in `memory/profile.md` and `memory/projects.md`, the number and
-  resolution of your displays and which one your cursor is on, and your language setting;
-- the earlier turns of the same conversation, when it is a follow-up.
+**Questions.** Chat receives your typed or transcribed question. The prompt can
+include the active app's name, teaching notes, memory entries, your language
+setting and display information. Voice follow-ups can include the roles
+and text of up to ten earlier messages from the same session in `app.db`.
+When capture succeeds, the request includes one JPEG per display. A typed
+question can proceed with no images if permission is missing or capture fails.
 
-A dictation sends the WAV of what you said and nothing else.
+**Speech.** Voice questions and dictation send WAV audio and the selected model
+name to the transcription service. Live dictation can include words from your
+correction dictionary as a transcription hint.
 
-A background task additionally sends the list of tools and the output of each tool it was
-allowed to run. That output can contain file contents, because reading files is what those
-tools do. The approval prompt is the place that decision is yours.
+**Tasks.** A manually started task can send one JPEG per display in its first
+model request. A spoken handoff sends the talk-key images again to the task
+model. The task model also receives the goal, memory entries, available tools
+and recent progress from the task checkpoint. That progress can include
+file contents or your answers.
+Scheduled runs and continuations do not capture another screen.
 
-Your API key travels in the `Authorization` header of every one of those requests.
+Web tools can send requests to sites outside your model service. Check the
+full URL before approving one. Hosts on your allowlist can be contacted
+without another prompt. A screenshot or tool result can include private text
+even if you did not type it into OpenClicky.
 
-What is never sent: your clipboard contents, your keystrokes, the database, the memory
-files as files, and any file a tool did not open.
+**What stays local.** Chat and transcription requests do not automatically
+attach the database file, raw keystrokes, clipboard contents or whole files.
+Text you paste, information visible in a screenshot, memory excerpts and
+file contents returned by tools can still reach the model.
 
 ## Deleting it
 

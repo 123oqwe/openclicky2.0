@@ -11,8 +11,10 @@
 
 use std::path::Path;
 
-use openclicky_core::config::Config;
+use openclicky_core::config::{Config, ProviderConfig};
+use openclicky_core::error::Lang;
 use openclicky_core::memory::Memory;
+use openclicky_core::ports::SecretString;
 
 /// What is wrong with the file at `path`, given the config it produced.
 ///
@@ -31,6 +33,28 @@ pub(crate) fn config_issues(path: &Path, config: &Config) -> Vec<String> {
     } else {
         Vec::new()
     }
+}
+
+/// Replace the config-derived part of the banner, and leave everything else.
+///
+/// The banner holds two kinds of line: what the config file is wrong about, and notices a
+/// running app raised (the Wayland input line, `E_INJECT_ACCESSIBILITY`, an overlay origin
+/// warning). A save fixes the first and says nothing about the second, so replacing the whole
+/// list made a provider save hide a standing notice until whatever raised it ran again — and
+/// the accessibility repair button went with the injection line.
+///
+/// `previous` is what the last call contributed, so the entries to drop are known exactly
+/// instead of guessed from their wording.
+pub(crate) fn refresh_issues(
+    issues: &mut Vec<String>,
+    previous: &mut Vec<String>,
+    path: &Path,
+    config: &Config,
+) {
+    issues.retain(|line| !previous.contains(line));
+    let next = config_issues(path, config);
+    issues.extend(next.iter().cloned());
+    *previous = next;
 }
 
 /// Read the config at start-up, and refuse to let a bad file kill the app.
@@ -85,12 +109,39 @@ pub(crate) fn reload_from_disk(path: &Path, config: &mut Config) -> Vec<String> 
 /// not, so a leftover test endpoint kept answering.
 pub(crate) fn apply_provider_target(config: &mut Config, typed: Option<&str>) {
     let Some(typed) = typed else { return };
-    let trimmed = typed.trim().trim_end_matches('/');
+    let trimmed = typed.trim();
     config.provider.base_url = if trimmed.is_empty() {
         config.provider.kind.default_base_url().to_string()
     } else {
-        trimmed.to_string()
+        trimmed.trim_end_matches('/').to_string()
     };
+}
+
+/// Listing and saving must agree on both the address and which key to use.
+/// A blank key can reuse the stored one only at the existing destination.
+/// The caller holds the provider lock while reading the file and the key.
+pub(crate) fn provider_draft(
+    path: &Path,
+    loaded: &ProviderConfig,
+    address: Option<&str>,
+    key: Option<&str>,
+) -> Result<(Config, Option<SecretString>), String> {
+    let mut config = Config::load_for_provider(path, loaded).map_err(|e| e.user_message())?;
+    apply_provider_target(&mut config, address);
+    if let Some(issue) = config
+        .issues()
+        .into_iter()
+        .find(|issue| issue.field == "provider.base_url")
+    {
+        return Err(issue.text());
+    }
+    let key = key.map(str::trim).filter(|k| !k.is_empty());
+    let changed =
+        config.provider.base_url.trim_end_matches('/') != loaded.base_url.trim_end_matches('/');
+    if key.is_none() && changed {
+        return Err(openclicky_core::ui::label("key_for_address", Lang::from_env()).into());
+    }
+    Ok((config, key.map(SecretString::from)))
 }
 
 /// What the app has been told to remember, in the same words the prompt reads.
