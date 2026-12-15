@@ -1093,6 +1093,30 @@ mod tests {
     }
 
     #[test]
+    fn two_prepared_slots_share_the_last_queue_place() {
+        let store = mem();
+        for id in ["one", "two"] {
+            store.upsert_task(&task_row(id)).unwrap();
+        }
+        let now = chrono::Local::now();
+        let mut claimed = Vec::new();
+        for id in ["third", "fourth"] {
+            let mut row = crate::routines::draft("every 1 minute", id, None, now).unwrap();
+            row.next_run_at = Some(now.with_timezone(&Utc));
+            store.upsert_routine(&row).unwrap();
+            let next = crate::routines::next_slot(&row, now);
+            let mut task = task_row(id);
+            task.checkpoint_json = serde_json::json!({"routine_id": row.id}).to_string();
+            claimed.push(store.claim_and_queue(&row, next, Ok(task)).unwrap());
+        }
+        assert_eq!(claimed, [Some("third".into()), None]);
+        assert_eq!(store.list_tasks(None).unwrap().len(), 3);
+        for row in store.routines().unwrap() {
+            assert_eq!((row.run_count, row.failures), (1, 0));
+        }
+    }
+
+    #[test]
     fn a_stale_sweep_cannot_restore_a_finished_routine_link() {
         let store = mem();
         for state in ["running", "waiting_approval", "waiting_user"] {
