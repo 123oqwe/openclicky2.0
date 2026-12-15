@@ -39,6 +39,7 @@ mod routines;
 mod settings;
 mod tasks;
 mod view;
+mod voice_cmds;
 
 use tauri::{Emitter, Manager, State as TauriState};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -599,48 +600,6 @@ pub(crate) fn reregister_dictation(state: &AppState, _saved_model: &str) {
                 .emit("error", format!("听写键改成 {requested} 失败：{e}"));
         }
     }
-}
-
-#[tauri::command]
-fn ask_text(state: TauriState<'_, AppState>, text: String) -> Result<String, String> {
-    state
-        .engine
-        .ask_typed(&text)
-        .map(|o| o.answer_text)
-        .map_err(|e| format!("{} ({})", e.user_message(), e.code()))
-}
-
-#[tauri::command]
-fn cancel_voice(state: TauriState<'_, AppState>) -> Result<(), String> {
-    state.engine.cancel().map_err(|e| e.user_message())
-}
-
-/// Recording blocks, so the whole call runs off the window thread. The engine is the
-/// same one the hotkey drives, so a second start while one is live is refused there
-/// rather than opening the microphone twice.
-#[tauri::command]
-async fn dictate(
-    state: TauriState<'_, AppState>,
-    seconds: u64,
-) -> Result<serde_json::Value, String> {
-    let seconds = dictate_seconds(seconds)?;
-    if state.wiping.load(Ordering::SeqCst) {
-        return Err("正在删除本机数据，等它结束再听写".into());
-    }
-    let dictation = state.dictation.clone();
-    let text = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
-        dictation.start().map_err(|e| e.user_message())?;
-        std::thread::sleep(std::time::Duration::from_secs(seconds));
-        // `Caller`, not `finish()`: the transcript belongs in the goal box, and the
-        // hotkey path would also type it into whatever has focus.
-        let out = dictation
-            .finish_with(openclicky_core::dictation::FinishTarget::Caller)
-            .map_err(|e| e.user_message())?;
-        dictate_text(&out.final_text)
-    })
-    .await
-    .map_err(|e| format!("the dictation did not finish: {e}"))??;
-    Ok(serde_json::json!({ "text": text }))
 }
 
 pub(crate) fn permission_snapshot() -> serde_json::Value {
@@ -1208,7 +1167,7 @@ fn main() {
             settings::reload_config,
             settings::list_models,
             settings::save_provider,
-            ask_text,
+            voice_cmds::ask_text,
             app_state::usage,
             tasks::tasks,
             tasks::task_detail,
@@ -1231,8 +1190,8 @@ fn main() {
             app_state::ui_strings,
             tasks::deny_task,
             tasks::cancel_task,
-            cancel_voice,
-            dictate,
+            voice_cmds::cancel_voice,
+            voice_cmds::dictate,
             selftest,
             overlay_origin_unavailable,
             overlay_target_elsewhere
