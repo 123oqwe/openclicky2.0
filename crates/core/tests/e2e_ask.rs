@@ -3,6 +3,7 @@
 
 mod support;
 
+use openclicky_core::dictation::{DictationEngine, FinishTarget};
 use openclicky_core::ports::{AudioSource, Clock, TargetInfo, TextInjector};
 use openclicky_core::store::UsageRow;
 use openclicky_core::voice::{State, VoiceEngine};
@@ -245,40 +246,59 @@ fn a_failed_microphone_start_after_interrupting_an_answer_announces_idle() {
     assert_eq!(last_voice_state(&h), Some(State::Idle));
 }
 
-#[test]
-fn a_refused_talk_press_cannot_discard_a_timed_dictation() {
-    use openclicky_core::dictation::{DictationEngine, FinishTarget};
-
-    for typed in [false, true] {
-        let h = harness(HarnessOpts {
-            transcript: "keep this note".into(),
-            ..Default::default()
-        });
-        let dictation = DictationEngine::new(h.deps.clone());
-        let voice = VoiceEngine::new(h.deps.clone());
-        dictation.start().unwrap();
-        let press = voice.on_hotkey_down();
-        if typed {
-            voice.ask_typed("instead").unwrap();
-        } else {
-            voice.cancel().unwrap();
-        }
-        assert!(h.audio.is_recording());
-        assert!(press.is_err());
-        assert!(voice.on_hotkey_up().is_err());
-        assert!(h.audio.is_recording());
-        let result = dictation.finish_with(FinishTarget::Caller).unwrap();
-        assert_eq!(result.final_text, "keep this note");
-        assert!(h.injector.texts().is_empty());
-        assert_eq!(h.screen.capture_count(), u32::from(typed));
-        assert_eq!(h.chat.requests.lock().unwrap().len(), usize::from(typed));
-    }
+fn timed_dictation_after_refused_talk(action: impl FnOnce(&VoiceEngine)) -> Harness {
+    let h = harness(HarnessOpts {
+        transcript: "keep this note".into(),
+        ..Default::default()
+    });
+    let dictation = DictationEngine::new(h.deps.clone());
+    let voice = VoiceEngine::new(h.deps.clone());
+    dictation.start().unwrap();
+    assert!(voice.on_hotkey_down().is_err());
+    action(&voice);
+    assert!(h.audio.is_recording());
+    assert!(voice.on_hotkey_up().is_err());
+    assert!(h.audio.is_recording());
+    let result = dictation.finish_with(FinishTarget::Caller).unwrap();
+    assert_eq!(result.final_text, "keep this note");
+    assert!(h.injector.texts().is_empty());
+    h
 }
 
 #[test]
-fn a_refused_dictation_cannot_read_or_stop_a_talk_recording() {
-    use openclicky_core::dictation::DictationEngine;
+fn a_refused_talk_press_cannot_discard_a_timed_dictation() {
+    let h = timed_dictation_after_refused_talk(|voice| voice.cancel().unwrap());
+    assert_eq!(h.screen.capture_count(), 0);
+    assert!(h.chat.requests.lock().unwrap().is_empty());
+}
 
+#[test]
+fn typing_after_a_refused_talk_press_preserves_timed_dictation() {
+    let h = timed_dictation_after_refused_talk(|voice| {
+        voice.ask_typed("instead").unwrap();
+    });
+    assert_eq!(h.screen.capture_count(), 1);
+    assert_eq!(h.chat.requests.lock().unwrap().len(), 1);
+}
+
+struct TalkRecording {
+    harness: Harness,
+    voice: VoiceEngine,
+    dictation: DictationEngine,
+    stt: std::sync::Arc<FakeTranscriber>,
+}
+
+impl TalkRecording {
+    fn assert_untouched(&self) {
+        assert!(self.harness.audio.is_recording());
+        assert_eq!(*self.stt.calls.lock().unwrap(), 0);
+        assert!(self.harness.injector.texts().is_empty());
+        assert_eq!(self.harness.screen.capture_count(), 0);
+        assert!(self.harness.chat.requests.lock().unwrap().is_empty());
+    }
+}
+
+fn talk_with_refused_dictation() -> TalkRecording {
     let mut h = harness(HarnessOpts {
         target: Some(TargetInfo::editor("Notes")),
         ..Default::default()
@@ -288,23 +308,57 @@ fn a_refused_dictation_cannot_read_or_stop_a_talk_recording() {
     let voice = VoiceEngine::new(h.deps.clone());
     let dictation = DictationEngine::new(h.deps.clone());
     voice.on_hotkey_down().unwrap();
-    let start = dictation.start();
-    let tick = dictation.tick().unwrap();
-    let finish = dictation.finish();
-    dictation.cancel().unwrap();
+    assert!(dictation.start().is_err());
+    TalkRecording {
+        harness: h,
+        voice,
+        dictation,
+        stt,
+    }
+}
 
-    assert!(h.audio.is_recording());
-    assert!(start.is_err());
-    assert!(tick.is_none());
-    assert!(finish.is_err());
-    assert_eq!(*stt.calls.lock().unwrap(), 0);
-    assert!(h.injector.texts().is_empty());
-    voice.on_hotkey_up().unwrap();
-    assert_eq!(*stt.calls.lock().unwrap(), 1);
-    assert_eq!(h.chat.requests.lock().unwrap().len(), 1);
-    assert_eq!(h.screen.capture_count(), 1);
-    dictation.start().unwrap();
-    dictation.cancel().unwrap();
+#[test]
+fn a_refused_dictation_tick_cannot_transcribe_a_talk_recording() {
+    let talk = talk_with_refused_dictation();
+    assert!(talk.dictation.tick().unwrap().is_none());
+    talk.assert_untouched();
+}
+
+#[test]
+fn a_refused_dictation_cannot_read_or_stop_a_talk_recording() {
+    let talk = talk_with_refused_dictation();
+    assert!(talk.dictation.finish().is_err());
+    talk.assert_untouched();
+    talk.dictation.cancel().unwrap();
+    talk.assert_untouched();
+}
+
+fn release_talk_after_refused_dictation() -> TalkRecording {
+    let talk = talk_with_refused_dictation();
+    assert!(talk.dictation.tick().unwrap().is_none());
+    assert!(talk.dictation.finish().is_err());
+    talk.dictation.cancel().unwrap();
+    talk.assert_untouched();
+    let outcome = talk.voice.on_hotkey_up().unwrap();
+    assert_eq!(outcome.transcript, "only for the model");
+    talk
+}
+
+#[test]
+fn talk_submits_once_on_release_after_refusing_dictation() {
+    let talk = release_talk_after_refused_dictation();
+    assert_eq!(*talk.stt.calls.lock().unwrap(), 1);
+    assert_eq!(talk.harness.chat.requests.lock().unwrap().len(), 1);
+    assert_eq!(talk.harness.screen.capture_count(), 1);
+}
+
+#[test]
+fn dictation_can_start_after_talk_releases_the_microphone() {
+    let talk = release_talk_after_refused_dictation();
+    talk.dictation.start().unwrap();
+    assert!(talk.harness.audio.is_recording());
+    talk.dictation.cancel().unwrap();
+    assert!(!talk.harness.audio.is_recording());
 }
 
 #[test]

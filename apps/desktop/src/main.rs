@@ -1891,7 +1891,22 @@ mod shortcut_tests {
     }
 
     #[test]
-    fn a_held_key_keeps_its_binding_after_the_recording_stops() {
+    fn a_pending_rebind_accepts_release_of_the_original_key() {
+        let original: Shortcut = "ctrl+alt+d".parse().unwrap();
+        let mut binding = Rebinder {
+            bound: Some(original),
+            ..Default::default()
+        };
+        let press = binding.event(original, ShortcutState::Pressed).unwrap();
+        assert!(binding.request("ctrl+alt+j".into()).is_none());
+        let released = binding.event(original, ShortcutState::Released).unwrap();
+        assert!(Arc::ptr_eq(&press, &released));
+        let pending = binding.finish_press(&released);
+        assert_eq!(pending.as_deref(), Some("ctrl+alt+j"));
+    }
+
+    #[test]
+    fn a_repeat_cannot_replace_the_held_press() {
         let mut key = Rebinder::default();
         let press = key.press().unwrap();
         assert!(key.press().is_none());
