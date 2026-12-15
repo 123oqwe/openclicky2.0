@@ -30,7 +30,7 @@ fn a_first_typed_question_explains_how_to_add_the_key() {
 }
 
 #[test]
-fn a_desktop_provider_save_excludes_cli_writes_to_that_profile() {
+fn concurrent_provider_writes_are_refused_while_doctor_still_works() {
     use openclicky_platform::{paths::Paths, singleton::Singleton};
     use std::fs;
 
@@ -43,20 +43,21 @@ fn a_desktop_provider_save_excludes_cli_writes_to_that_profile() {
         cmd
     };
     let _save = Singleton::acquire(&paths.data_dir.join("provider.lock")).unwrap();
+    let model = run(&["model", "use", "vision"]).output().unwrap();
     let input = root.path().join("input");
     fs::write(&input, b"fixture").unwrap();
     let key = run(&["set-key", "--no-check", "--remember-file"])
         .stdin(fs::File::open(input).unwrap())
         .output()
         .unwrap();
-    let model = run(&["model", "use", "vision"]).output().unwrap();
 
     assert!(
         !paths.config_file().exists(),
         "model use wrote during a save"
     );
     assert!(!paths.data_dir.join("secrets.enc").exists());
-    for out in [key, model] {
+    let wipe = run(&["delete", "--yes"]).output().unwrap();
+    for out in [key, model, wipe] {
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("provider"));
     }

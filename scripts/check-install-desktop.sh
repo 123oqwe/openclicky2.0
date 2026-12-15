@@ -12,7 +12,7 @@ printf '{"name":"OpenClicky_9.9.9_amd64.deb"}\n' >"$root/latest.json"
 export PATH="$root/shims:$PATH" MARKER="$root/launch"
 case "$(uname -s)" in
   Linux)
-    command -v dpkg-deb >/dev/null || { echo 'skipped: no dpkg-deb'; exit 0; }
+    command -v dpkg-deb >/dev/null || { echo 'VIOLATION: dpkg-deb is required to test the desktop install'; exit 1; }
     cli=openclicky-linux
     desktop=OpenClicky_1.2.3_amd64.deb
     mkdir -p "$root/package/DEBIAN" "$root/package/usr/bin"
@@ -72,13 +72,15 @@ fi
 exec /bin/mv "$@"
 EOF
   chmod +x "$root/shims/mv"
-  sh -s <scripts/install.sh >"$root/upgrade" 2>&1 || true
-  rm "$root/shims/mv"
-  if ! grep -q 'replacement failed' "$root/upgrade" || [ ! -f "$expected/previous-build" ] || [ -f "$MARKER" ]; then
+  if ! sh -s <scripts/install.sh >"$root/upgrade" 2>&1 ||
+     ! grep -q 'replacement failed' "$root/upgrade" ||
+     ! grep -Fq 'CLI only.' "$root/upgrade" ||
+     [ ! -f "$expected/previous-build" ] || [ -f "$MARKER" ]; then
     cat "$root/upgrade"
-    echo 'VIOLATION: a failed upgrade must preserve the previous app without launching it'
+    echo 'VIOLATION: a failed upgrade must leave the CLI usable and preserve the previous app without launching it'
     exit 1
   fi
+  rm "$root/shims/mv"
   NO_LAUNCH=1 sh -s <scripts/install.sh >"$root/replaced"
   test ! -e "$expected/previous-build"
   test -x "$expected/Contents/MacOS/openclicky-desktop"
