@@ -8,7 +8,7 @@
 # One line per file: path, max lines, max pub fn (0 = not counted).
 # Lower a number when the file shrinks; a number that goes up is a decision, and it
 # has to be written here on purpose rather than arrive as a side effect.
-crates/core/src/store/mod.rs 1629 32
+crates/core/src/store/mod.rs 1537 26
 crates/core/src/voice.rs 1251 0
 # 1251: the hotkey and typed turns split into named steps add signatures (#30).
 # runner.rs carries the screen_read image into the next request (#73).
