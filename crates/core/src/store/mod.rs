@@ -3,7 +3,9 @@
 
 mod approvals;
 mod artifacts;
+mod audit;
 mod conversation;
+mod dict;
 pub mod migrations;
 mod routines;
 mod tasks;
@@ -399,99 +401,6 @@ impl Store {
             tx.commit().map_err(map_err)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn queue_task(&self, row: &TaskRow) -> Result<()> {
-        let mut conn = self.write_guard()?;
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(map_err)?;
-        if !exec_enqueue(&tx, row)? {
-            return Err(Error::QueueFull);
-        }
-        tx.commit().map_err(map_err)
-    }
-
-    pub fn audit(&self, a: &AuditRow) -> Result<()> {
-        let conn = self.write_guard()?;
-        conn.execute(
-            "INSERT INTO audit_log (task_id, tool, risk, args_digest, outcome, created_at) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![a.task_id, a.tool, a.risk, a.args_digest, a.outcome, a.created_at.to_rfc3339()],
-        )
-        .map_err(map_err)?;
-        Ok(())
-    }
-
-    /// Audit evidence for one task, oldest first. The write side has to stay
-    /// append-only; this is the read side the acceptance report cites.
-    pub fn audit_rows(&self, task_id: &str) -> Result<Vec<AuditRow>> {
-        let conn = self.conn_guard()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT task_id, tool, risk, args_digest, outcome, created_at
-                 FROM audit_log WHERE task_id=?1 ORDER BY id",
-            )
-            .map_err(map_err)?;
-        let rows = stmt
-            .query_map(params![task_id], |r| {
-                Ok(AuditRow {
-                    task_id: r.get(0)?,
-                    tool: r.get(1)?,
-                    risk: r.get(2)?,
-                    args_digest: r.get(3)?,
-                    outcome: r.get(4)?,
-                    created_at: parse_time(r.get::<_, String>(5)?),
-                })
-            })
-            .map_err(map_err)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(map_err)?);
-        }
-        Ok(out)
-    }
-
-    /// Several increments as one unit. Four separate statements could leave a count
-    /// with only some of the sums it is supposed to divide.
-    pub(crate) fn bump_metrics(&self, day: &str, samples: &[(&str, f64)]) -> Result<()> {
-        let mut conn = self.write_guard()?;
-        let tx = conn.transaction().map_err(map_err)?;
-        for (name, delta) in samples {
-            tx.execute(
-                "INSERT INTO metrics_daily (day, name, value) VALUES (?1,?2,?3)
-                 ON CONFLICT(day, name) DO UPDATE SET value = value + excluded.value",
-                params![day, name, delta],
-            )
-            .map_err(map_err)?;
-        }
-        tx.commit().map_err(map_err)?;
-        Ok(())
-    }
-
-    pub fn upsert_dict(&self, heard: &str, corrected: &str, now: DateTime<Utc>) -> Result<()> {
-        let conn = self.write_guard()?;
-        conn.execute(
-            "INSERT INTO dict_entries (heard, corrected, learned_at) VALUES (?1,?2,?3)
-             ON CONFLICT(heard) DO UPDATE SET corrected=excluded.corrected, learned_at=excluded.learned_at",
-            params![heard, corrected, now.to_rfc3339()],
-        )
-        .map_err(map_err)?;
-        Ok(())
-    }
-
-    pub fn dict(&self) -> Result<Vec<(String, String)>> {
-        let conn = self.conn_guard()?;
-        let mut stmt = conn
-            .prepare("SELECT heard, corrected FROM dict_entries ORDER BY learned_at DESC")
-            .map_err(map_err)?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(map_err)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(map_err)?);
-        }
-        Ok(out)
     }
 
     /// Delete every row, then report per-table counts so the caller can prove it.

@@ -49,6 +49,23 @@ impl Store {
         let conn = self.write_guard()?;
         exec_usage(&conn, u)
     }
+
+    /// Several increments as one unit. Four separate statements could leave a count
+    /// with only some of the sums it is supposed to divide.
+    pub(crate) fn bump_metrics(&self, day: &str, samples: &[(&str, f64)]) -> Result<()> {
+        let mut conn = self.write_guard()?;
+        let tx = conn.transaction().map_err(map_err)?;
+        for (name, delta) in samples {
+            tx.execute(
+                "INSERT INTO metrics_daily (day, name, value) VALUES (?1,?2,?3)
+                 ON CONFLICT(day, name) DO UPDATE SET value = value + excluded.value",
+                params![day, name, delta],
+            )
+            .map_err(map_err)?;
+        }
+        tx.commit().map_err(map_err)?;
+        Ok(())
+    }
 }
 
 /// One `usage_events` insert, because there were two and a new column would have to be

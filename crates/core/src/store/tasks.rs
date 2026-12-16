@@ -6,6 +6,17 @@
 use super::*;
 
 impl Store {
+    pub(crate) fn queue_task(&self, row: &TaskRow) -> Result<()> {
+        let mut conn = self.write_guard()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        if !exec_enqueue(&tx, row)? {
+            return Err(Error::QueueFull);
+        }
+        tx.commit().map_err(map_err)
+    }
+
     pub fn upsert_task(&self, t: &TaskRow) -> Result<()> {
         let conn = self.write_guard()?;
         exec_upsert_task(&conn, t)
