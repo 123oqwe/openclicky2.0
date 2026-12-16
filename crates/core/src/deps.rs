@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::memory::Memory;
 use crate::ports::*;
 use crate::privacy::CaptureGate;
+use crate::read_or_recover;
 use crate::store::Store;
 use crate::usage::UsageMeter;
 use crate::AppEvent;
@@ -56,7 +57,7 @@ impl Deps {
         // so the request carried the model from start-up while the settings page
         // showed the new one. Taking the Arc makes that unrepresentable.
         let usage = {
-            let cfg = config.read().unwrap();
+            let cfg = read_or_recover(&config);
             Arc::new(UsageMeter::new(
                 store.clone(),
                 clock.clone(),
@@ -89,6 +90,6 @@ impl Deps {
     }
 
     pub fn config_snapshot(&self) -> Config {
-        self.config.read().unwrap().clone()
+        read_or_recover(&self.config).clone()
     }
 }

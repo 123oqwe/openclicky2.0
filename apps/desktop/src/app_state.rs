@@ -4,6 +4,7 @@ use tauri::State as TauriState;
 
 use crate::view::suggestion_view;
 use crate::{app_state_view, has_key, AppState};
+use openclicky_core::read_or_recover;
 
 #[tauri::command]
 pub(crate) fn ui_strings() -> std::collections::BTreeMap<&'static str, &'static str> {
@@ -14,8 +15,8 @@ pub(crate) fn ui_strings() -> std::collections::BTreeMap<&'static str, &'static 
 
 #[tauri::command]
 pub(crate) fn app_state(state: TauriState<'_, AppState>) -> serde_json::Value {
-    let config = state.config.read().unwrap();
-    let issues = state.issues.read().unwrap();
+    let config = read_or_recover(&state.config);
+    let issues = read_or_recover(&state.issues);
     app_state_view(
         state.engine.state().as_str(),
         &config,

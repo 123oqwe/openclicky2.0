@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use openclicky_core::error::{Error, Permission, Result};
+use openclicky_core::lock_or_recover;
 use openclicky_core::ports::{AudioClip, AudioSource};
 
 struct Inner {
@@ -32,7 +33,7 @@ impl CpalAudio {
     }
 
     fn clip(&self, inner: &Inner) -> AudioClip {
-        let raw = inner.samples.lock().unwrap().clone();
+        let raw = lock_or_recover(&inner.samples).clone();
         let mono = to_mono(&raw, inner.channels);
         // Cut at the ceiling here as well as in the engine: a request that carries an hour
         // of audio is rejected outright by every provider, and the person loses the turn
@@ -61,19 +62,9 @@ impl Default for CpalAudio {
     }
 }
 
-/// Take the lock even when a previous holder panicked.
-///
-/// The guarded value is a sample buffer: no panic can leave it in a state worth
-/// aborting for. In the capture callbacks the choice is starker — they run on the
-/// real-time audio thread, and a panic there takes the stream with it, so a poisoned
-/// lock would turn one unrelated panic into a dead microphone.
-fn lock_or_recover<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 impl AudioSource for CpalAudio {
     fn start(&self) -> Result<()> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = lock_or_recover(&self.inner);
         if inner.recording {
             return Err(Error::State("已经在录音了".into()));
         }
@@ -154,7 +145,7 @@ impl AudioSource for CpalAudio {
     }
 
     fn stop(&self) -> Result<AudioClip> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = lock_or_recover(&self.inner);
         inner.recording = false;
         inner.stream = None;
         let clip = self.clip(&inner);
@@ -163,12 +154,12 @@ impl AudioSource for CpalAudio {
     }
 
     fn snapshot(&self) -> Result<AudioClip> {
-        let inner = self.inner.lock().unwrap();
+        let inner = lock_or_recover(&self.inner);
         Ok(self.clip(&inner))
     }
 
     fn is_recording(&self) -> bool {
-        self.inner.lock().unwrap().recording
+        lock_or_recover(&self.inner).recording
     }
 }
 

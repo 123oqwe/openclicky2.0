@@ -2,6 +2,7 @@ use chrono::{DateTime, Local, Utc};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 
+use crate::lock_or_recover;
 use crate::ports::Clock;
 
 #[derive(Debug, Default)]
@@ -13,7 +14,7 @@ impl Clock for SystemClock {
     }
     fn monotonic_ms(&self) -> u64 {
         static START: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-        let mut guard = START.lock().unwrap();
+        let mut guard = lock_or_recover(&START);
         let start = *guard.get_or_insert_with(std::time::Instant::now);
         start.elapsed().as_millis() as u64
     }

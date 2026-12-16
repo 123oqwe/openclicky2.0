@@ -4,6 +4,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
 use openclicky_core::error::{Error, Result};
+use openclicky_core::lock_or_recover;
 use openclicky_core::ports::SpeechHandle;
 
 /// Which program speaks on a platform that has no built-in voice. Linux has no
@@ -142,7 +143,7 @@ impl Drop for ChildHandle {
     /// Nobody is waiting any more, so the child must not outlive us. Quitting the app
     /// while an answer is being read used to leave `say` talking to an empty room.
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.lock().unwrap().take() {
+        if let Some(mut child) = lock_or_recover(&self.child).take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -151,7 +152,7 @@ impl Drop for ChildHandle {
 
 impl SpeechHandle for ChildHandle {
     fn cancel(&self) {
-        if let Some(mut child) = self.child.lock().unwrap().take() {
+        if let Some(mut child) = lock_or_recover(&self.child).take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -162,7 +163,7 @@ impl SpeechHandle for ChildHandle {
     fn wait(&self) {
         loop {
             {
-                let mut slot = self.child.lock().unwrap();
+                let mut slot = lock_or_recover(&self.child);
                 let Some(child) = slot.as_mut() else {
                     return;
                 };

@@ -36,7 +36,7 @@
 | spec-only | 还没有对应测试 | 计未执行 |
 
 <!-- TDS-MATRIX:BEGIN -->
-共 197 条：已实现 184、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
+共 198 条：已实现 185、部分 11、spec-only 2。**只有 `已实现` 才能在执行报告中计入通过；`部分` 与 `spec-only` 一律计入未执行/未覆盖。**
 
 | 用例 | 要求 | TC | 状态 | 证据（真实测试） | 备注 |
 |---|---|---|---|---|---|
@@ -51,6 +51,7 @@
 | TC-AUDIO-009 | 听写启动失败后定时检查不转写提问的录音 | TC-AUDIO-009 | **已实现** | `crates/core/tests/e2e_ask.rs::a_refused_dictation_tick_cannot_transcribe_a_talk_recording` | 调用听写的 tick，转写调用次数为零 |
 | TC-AUDIO-010 | 听写启动失败后松开提问键只提交一次 | TC-AUDIO-010 | **已实现** | `crates/core/tests/e2e_ask.rs::talk_submits_once_on_release_after_refusing_dictation` | 松键前模型未收到请求，松键后只有一次请求 |
 | TC-AUDIO-011 | 松开提问键后能重新开始听写 | TC-AUDIO-011 | **已实现** | `crates/core/tests/e2e_ask.rs::dictation_can_start_after_talk_releases_the_microphone` | 提问结束后，先前未取得麦克风的听写引擎可以重新录音 |
+| TC-AUDIO-012 | 中毒的锁仍可读取其中的值，不再级联 panic | TC-AUDIO-012 | **已实现** | `crates/core/src/lib.rs::a_poisoned_lock_still_reads` | Mutex 与 RwLock 各毒化一次后回读原值 |
 | TC-AUDIO-002 | 采样率为零不算除零，也不触发上限 | TC-AUDIO-002 | **已实现** | `crates/core/src/ports.rs::a_zero_rate_has_no_frames_rather_than_dividing_by_zero` | — |
 | TC-I18N-001 | 中文是默认语言，英文由 OPENCLICKY_LANG 开关打开（解析与读取都有用例） | TC-I18N-001 | **已实现** | `crates/core/src/error.rs::chinese_is_the_default_language` | — |
 | TC-I18N-002 | 核心每条 Error 变体（含三种权限）的英文不是中文的副本 | TC-I18N-002 | **已实现** | `crates/core/src/error.rs::every_message_is_written_in_both_languages` | — |

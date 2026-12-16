@@ -172,6 +172,8 @@ if [ "$has_code" -eq 1 ]; then
     || bad "a rejected transition is swallowed into the old state instead of reported (scripts/check-transitions.py)"
   python3 scripts/check-callbacks.py \
     || bad "a lock is unwrapped inside an audio callback, so a poisoned lock panics the audio thread (scripts/check-callbacks.py)"
+  python3 scripts/check-lock-unwrap.py \
+    || bad "non-test code unwraps a lock, so a poisoned lock cascades into a panic (scripts/check-lock-unwrap.py)"
 python3 scripts/check-transitions.py --self-test >/dev/null \
     || bad "the transition guard fires on prose, not on code (scripts/check-transitions.py --self-test)"
 

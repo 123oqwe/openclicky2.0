@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use chrono::{DateTime, Utc};
 
 use crate::error::{Error, Reason, Result};
+use crate::lock_or_recover;
 
 pub const PROFILE_MAX_CHARS: usize = 1200;
 pub const PROJECTS_MAX_CHARS: usize = 2000;
@@ -43,7 +44,7 @@ impl Memory {
             return Ok(());
         }
         {
-            let mut p = self.profile.lock().unwrap();
+            let mut p = lock_or_recover(&self.profile);
             if p.iter().any(|l| l == line) {
                 return Ok(());
             }
@@ -55,7 +56,7 @@ impl Memory {
                 // The line is in the buffer and not on disk. Keeping it makes the next
                 // attempt look like a duplicate and report success while nothing is
                 // stored, so the buffer must go back to what the file says.
-                let mut p = self.profile.lock().unwrap();
+                let mut p = lock_or_recover(&self.profile);
                 p.retain(|l| l != line);
                 Err(e)
             }
@@ -68,7 +69,7 @@ impl Memory {
             return Ok(());
         }
         {
-            let mut p = self.projects.lock().unwrap();
+            let mut p = lock_or_recover(&self.projects);
             if p.iter().any(|l| l == line) {
                 return Ok(());
             }
@@ -90,13 +91,13 @@ impl Memory {
         }
         let mut removed = 0;
         {
-            let mut p = self.profile.lock().unwrap();
+            let mut p = lock_or_recover(&self.profile);
             let before = p.len();
             p.retain(|l| !l.to_lowercase().contains(&needle));
             removed += before - p.len();
         }
         {
-            let mut p = self.projects.lock().unwrap();
+            let mut p = lock_or_recover(&self.projects);
             let before = p.len();
             p.retain(|l| !l.to_lowercase().contains(&needle));
             removed += before - p.len();
@@ -110,11 +111,11 @@ impl Memory {
 
     /// Keep every visible preference in full, even over budget (SRC-PRD N4).
     pub fn profile_text(&self) -> String {
-        visible_text(&self.profile.lock().unwrap())
+        visible_text(&lock_or_recover(&self.profile))
     }
 
     pub fn projects_text(&self) -> String {
-        visible_text(&self.projects.lock().unwrap())
+        visible_text(&lock_or_recover(&self.projects))
     }
 
     pub fn profile_over_budget(&self) -> bool {
@@ -124,7 +125,7 @@ impl Memory {
     /// Fold the oldest entries into a single `[compacted]` summary line.
     /// Terminates in one pass: keep the newest tail that fits the budget.
     pub fn compact_projects(&self) -> Result<()> {
-        let mut p = self.projects.lock().unwrap();
+        let mut p = lock_or_recover(&self.projects);
         let summary_budget = 64;
         let lengths: Vec<usize> = p.iter().map(|l| l.chars().count() + 1).collect();
         let total: usize = lengths.iter().sum();
@@ -159,20 +160,20 @@ impl Memory {
     /// the buffer and then failed to persist, so the card showed a line the prompt
     /// could never load again (#42).
     pub fn clear(&self) -> Result<()> {
-        self.profile.lock().unwrap().clear();
-        self.projects.lock().unwrap().clear();
+        lock_or_recover(&self.profile).clear();
+        lock_or_recover(&self.projects).clear();
         std::fs::create_dir_all(&self.root).map_err(|e| Error::Io(e.to_string()))?;
         self.persist_profile()?;
         self.persist_projects()
     }
 
     fn persist_profile(&self) -> Result<()> {
-        let body = self.profile.lock().unwrap().join("\n");
+        let body = lock_or_recover(&self.profile).join("\n");
         std::fs::write(self.root.join("profile.md"), body).map_err(|e| Error::Io(e.to_string()))
     }
 
     fn persist_projects(&self) -> Result<()> {
-        let body = self.projects.lock().unwrap().join("\n");
+        let body = lock_or_recover(&self.projects).join("\n");
         std::fs::write(self.root.join("projects.md"), body).map_err(|e| Error::Io(e.to_string()))
     }
 }

@@ -21,6 +21,7 @@ use openclicky_core::tools::{Registry, Risk};
 use openclicky_core::usage::UsageMeter;
 use openclicky_core::voice::VoiceEngine;
 use openclicky_core::AppEvent;
+use openclicky_core::{lock_or_recover, read_or_recover, write_or_recover};
 use openclicky_platform::audio::CpalAudio;
 use openclicky_platform::capture::XcapScreen;
 use openclicky_platform::commands::SystemCommands;
@@ -61,7 +62,7 @@ impl ReloadableProvider {
 
 impl ChatProvider for ReloadableProvider {
     fn complete(&self, req: &ChatRequest) -> openclicky_core::Result<ChatResponse> {
-        let cfg = self.config.read().unwrap().clone();
+        let cfg = read_or_recover(&self.config).clone();
         // Non-streaming calls belong to the task runner. It may have started before
         // onboarding. Resolve the endpoint and deep model from this same snapshot.
         let model = cfg.effective_model(openclicky_core::router::Tier::Deep);
@@ -82,11 +83,11 @@ impl ChatProvider for ReloadableProvider {
         on_delta: &mut dyn FnMut(&str),
         stop: &dyn Fn() -> bool,
     ) -> openclicky_core::Result<ChatResponse> {
-        let cfg = self.config.read().unwrap().clone();
+        let cfg = read_or_recover(&self.config).clone();
         self.chat(&cfg)?.complete_stream(req, on_delta, stop)
     }
     fn list_models(&self) -> openclicky_core::Result<Vec<String>> {
-        let cfg = self.config.read().unwrap().clone();
+        let cfg = read_or_recover(&self.config).clone();
         self.chat(&cfg)?.list_models()
     }
 }
@@ -97,7 +98,7 @@ impl Transcriber for ReloadableProvider {
         clip: &AudioClip,
         prompt: Option<&str>,
     ) -> openclicky_core::Result<Transcript> {
-        let cfg = self.config.read().unwrap().clone();
+        let cfg = read_or_recover(&self.config).clone();
         let stt = {
             let _read = self.paths.read_provider(&cfg.provider)?;
             providers::transcriber(&cfg, self.secrets.as_ref(), self.http.clone())?
@@ -232,16 +233,12 @@ pub(crate) fn task_view(row: &TaskRow, tools: &Registry) -> TaskView {
 
 pub(crate) fn spawn_run(state: &AppState, id: String, input: TaskInput) {
     let token = Arc::new(CancelToken::new());
-    state
-        .cancels
-        .lock()
-        .unwrap()
-        .insert(id.clone(), token.clone());
+    lock_or_recover(&state.cancels).insert(id.clone(), token.clone());
     let runner = state.runner.clone();
     let cancels = state.cancels.clone();
     std::thread::spawn(move || {
         let _ = runner.run_with_input(&id, &token, input);
-        let mut active = cancels.lock().unwrap();
+        let mut active = lock_or_recover(&cancels);
         if active
             .get(&id)
             .is_some_and(|current| Arc::ptr_eq(current, &token))
@@ -266,25 +263,25 @@ impl WindowOverlay {
 
 impl PointerOverlay for WindowOverlay {
     fn show(&self, plan: &PointerPlan) -> openclicky_core::Result<()> {
-        *self.current.lock().unwrap() += 1;
+        *lock_or_recover(&self.current) += 1;
         let payload = serde_json::to_value(plan).unwrap_or(serde_json::Value::Null);
         let _ = self.app.emit("pointer-plan", payload);
         Ok(())
     }
     fn clear(&self) -> openclicky_core::Result<()> {
-        *self.current.lock().unwrap() += 1;
+        *lock_or_recover(&self.current) += 1;
         self.emit_clear();
         Ok(())
     }
     /// The sleep runs on this thread rather than blocking the ask, which has
     /// already returned by the time it starts.
     fn clear_after(&self, ms: u64) -> openclicky_core::Result<()> {
-        let mine = *self.current.lock().unwrap();
+        let mine = *lock_or_recover(&self.current);
         let current = self.current.clone();
         let app = self.app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(ms));
-            if *current.lock().unwrap() == mine {
+            if *lock_or_recover(&current) == mine {
                 let _ = app.emit("pointer-clear", ());
             }
         });
@@ -333,7 +330,7 @@ fn build_state(
     let events = Arc::from(move |event: AppEvent| {
         if let AppEvent::Notice { code, message } = &event {
             if code.starts_with("E_INJECT_") {
-                let mut lines = banner.write().unwrap();
+                let mut lines = write_or_recover(&banner);
                 let line = format!("{message} ({code})");
                 if !lines.contains(&line) {
                     lines.push(line);
@@ -377,7 +374,7 @@ fn build_state(
     let dictation = Arc::from(DictationEngine::new(deps));
 
     let clock: Arc<dyn Clock> = Arc::from(openclicky_core::clock::SystemClock);
-    let cfg = config.read().unwrap().clone();
+    let cfg = read_or_recover(&config).clone();
     let usage = Arc::from(UsageMeter::new(
         store.clone(),
         clock.clone(),
@@ -540,7 +537,7 @@ fn origin_disagreement(actual: (i32, i32), wanted: (i32, i32)) -> Option<String>
 }
 
 pub(crate) fn reregister_dictation(state: &AppState, _saved_model: &str) {
-    let requested = state.config.read().unwrap().shortcuts.dictation.clone();
+    let requested = read_or_recover(&state.config).shortcuts.dictation.clone();
     ShortcutKind::Dictation.request(state, requested);
 }
 
@@ -624,7 +621,7 @@ fn install_talk_shortcut(
     let binding = app.state::<AppState>().talk_shortcut.clone();
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, key, event| {
-            let Some(press) = binding.lock().unwrap().event(*key, event.state()) else {
+            let Some(press) = lock_or_recover(&binding).event(*key, event.state()) else {
                 return;
             };
             match event.state() {
@@ -649,7 +646,7 @@ fn install_talk_shortcut(
                                         x: p.x / scale,
                                         y: p.y / scale,
                                     };
-                                    press.trail.lock().unwrap().push(point);
+                                    lock_or_recover(&press.trail).push(point);
                                 }
                                 std::thread::sleep(std::time::Duration::from_millis(30));
                             }
@@ -663,7 +660,7 @@ fn install_talk_shortcut(
                 }
                 ShortcutState::Released => {
                     let handle = app.clone();
-                    let sampled = press.trail.lock().unwrap().clone();
+                    let sampled = lock_or_recover(&press.trail).clone();
                     let release = engine.prepare_hotkey_release(sampled);
                     ShortcutKind::Talk.finish_press(app, &press);
                     let _ = app.emit("recording", false);
@@ -837,7 +834,7 @@ impl ShortcutKind {
     }
 
     fn request(self, state: &AppState, requested: String) {
-        let pending = self.binding(state).lock().unwrap().request(requested);
+        let pending = lock_or_recover(self.binding(state)).request(requested);
         if let Some(spec) = pending {
             self.apply(state, spec);
         }
@@ -845,7 +842,7 @@ impl ShortcutKind {
 
     fn finish_press(self, app: &tauri::AppHandle, press: &Arc<KeyPress>) {
         let state = app.state::<AppState>();
-        let pending = self.binding(&state).lock().unwrap().finish_press(press);
+        let pending = lock_or_recover(self.binding(&state)).finish_press(press);
         if let Some(spec) = pending {
             // X11 needs the event pump that called us to process unregistration.
             let app = app.clone();
@@ -856,9 +853,9 @@ impl ShortcutKind {
     fn apply(self, state: &AppState, mut spec: String) {
         let binding = self.binding(state);
         loop {
-            let previous = binding.lock().unwrap().bound;
+            let previous = lock_or_recover(binding).bound;
             let bound = self.replace(state, previous, &spec);
-            let pending = binding.lock().unwrap().applied(bound);
+            let pending = lock_or_recover(binding).applied(bound);
             let Some(next) = pending else { return };
             spec = next;
         }
@@ -908,7 +905,7 @@ impl ShortcutKind {
 }
 
 pub(crate) fn reregister_talk(state: &AppState) {
-    let requested = state.config.read().unwrap().shortcuts.talk.clone();
+    let requested = read_or_recover(&state.config).shortcuts.talk.clone();
     ShortcutKind::Talk.request(state, requested);
 }
 
@@ -944,7 +941,7 @@ fn install_dictation_shortcut(
     let binding = app.state::<AppState>().dictation_shortcut.clone();
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, key, event| {
-            let Some(press) = binding.lock().unwrap().event(*key, event.state()) else {
+            let Some(press) = lock_or_recover(&binding).event(*key, event.state()) else {
                 return;
             };
             match event.state() {
@@ -1141,7 +1138,7 @@ fn main() {
                             let want = monitor.position();
                             if let Some(line) = origin_disagreement((pos.x, pos.y), (want.x, want.y))
                             {
-                                let mut issues = state.issues.write().unwrap();
+                                let mut issues = write_or_recover(&state.issues);
                                 note_overlay_origin_problem(&mut issues, &line);
                             }
                         }
@@ -1202,9 +1199,7 @@ fn main() {
             // Dictation is registered before the tray for the same reason the
             // tray is optional: a shortcut that cannot be bound is a degraded
             // feature, not a failed start. No `?` on this path.
-            let requested = config
-                .read()
-                .unwrap()
+            let requested = read_or_recover(&config)
                 .shortcuts
                 .dictation
                 .clone();
@@ -1212,7 +1207,7 @@ fn main() {
             if let Some(shortcut) = maybe_shortcut {
                 match install_dictation_shortcut(app.handle(), shortcut, dictation.clone()) {
                     Ok(()) => {
-                        registered_dictation.lock().unwrap().bound = Some(shortcut);
+                        lock_or_recover(&registered_dictation).bound = Some(shortcut);
                         if fell_back {
                             let _ = app.emit(
                                 "error",
@@ -1241,8 +1236,8 @@ fn main() {
                 })?;
 
             let talk_slot = state_talk_slot.clone();
-            let (maybe_talk, talk_fell_back) = configured_talk_shortcut(&config.read().unwrap());
-            let talk_spec = config.read().unwrap().shortcuts.talk.clone();
+            let (maybe_talk, talk_fell_back) = configured_talk_shortcut(&read_or_recover(&config));
+            let talk_spec = read_or_recover(&config).shortcuts.talk.clone();
             let shortcut: Shortcut = maybe_talk
                 .ok_or_else(|| format!("no shortcut could be registered for {talk_spec}"))?;
             if talk_fell_back {
@@ -1253,7 +1248,7 @@ fn main() {
             }
             install_talk_shortcut(app.handle(), shortcut, engine.clone())?;
             // Recorded so a later save can take it back before installing the new one.
-            talk_slot.lock().unwrap().bound = Some(shortcut);
+            lock_or_recover(&talk_slot).bound = Some(shortcut);
             Ok(())
         })
         .on_window_event(|window, event| {
