@@ -32,17 +32,6 @@ impl Store {
         Ok(out)
     }
 
-    pub fn bump_metric(&self, day: &str, name: &str, delta: f64) -> Result<()> {
-        let conn = self.write_guard()?;
-        conn.execute(
-            "INSERT INTO metrics_daily (day, name, value) VALUES (?1,?2,?3)
-             ON CONFLICT(day, name) DO UPDATE SET value = value + excluded.value",
-            params![day, name, delta],
-        )
-        .map_err(map_err)?;
-        Ok(())
-    }
-
     pub fn metric(&self, day: &str, name: &str) -> Result<f64> {
         let conn = self.conn_guard()?;
         let v: Option<f64> = conn
