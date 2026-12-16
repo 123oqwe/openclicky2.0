@@ -9,7 +9,8 @@
 # Lower a number when the file shrinks; a number that goes up is a decision, and it
 # has to be written here on purpose rather than arrive as a side effect.
 crates/core/src/store/mod.rs 1706 36
-crates/core/src/voice.rs 1114 0
+crates/core/src/voice.rs 1251 0
+# 1251: the hotkey and typed turns split into named steps add signatures (#30).
 # runner.rs carries the screen_read image into the next request (#73).
 crates/core/src/agent/runner.rs 1720 0
 apps/desktop/src/main.rs 2676 0

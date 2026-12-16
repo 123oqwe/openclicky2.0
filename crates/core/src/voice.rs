@@ -241,6 +241,21 @@ pub struct VoiceEngine {
     speech: Mutex<Option<std::sync::Arc<dyn crate::ports::SpeechHandle>>>,
 }
 
+struct PreparedAsk {
+    displays: Vec<crate::ports::DisplayInfo>,
+    cursor_display: usize,
+    answer_is_shown: bool,
+    model: String,
+    request: ChatRequest,
+}
+
+struct StreamedAnswer {
+    response: ChatResponse,
+    parsed: ParsedReply,
+    plan: Option<annotations::PointerPlan>,
+    first_delta_at: Option<u64>,
+}
+
 impl VoiceEngine {
     pub fn new(deps: Arc<Deps>) -> Self {
         Self {
@@ -569,13 +584,101 @@ impl VoiceEngine {
         let config = self.deps.config_snapshot();
         let session_id = self.conversation_session("ask")?;
 
+        let (shots, capture_ms) = self.capture_stage(&turn, started)?;
+        let (transcript, stt_ms) = self.transcribe_stage(&turn, &clip)?;
+        let prepared = self.prepare_ask(
+            &config,
+            &session_id,
+            trail.as_ref(),
+            shots,
+            &transcript.text,
+            shows_task_answers,
+        )?;
+        let answer = self.stream_answer(&turn, &config, &prepared, &session_id, started_at)?;
+        let speech_fallback =
+            self.speak_answer(&turn, &config, &session_id, started_at, &answer)?;
+
+        let (units, now) = self.record_voice_turn(
+            &session_id,
+            &transcript.text,
+            &answer.parsed.plain_text,
+            &prepared.model,
+            started_at,
+            answer.response.usage,
+        )?;
+
+        // The pointer's life was the utterance, and the utterance is over. When
+        // there was no utterance, the plan carries its own lifetime and the
+        // overlay is what ends it.
+        if !speech_fallback && !turn.cancelled() {
+            self.deps.overlay.clear().ok();
+        }
+
+        let percent = self.deps.usage.state(now)?.percent;
+        self.deps.emit(AppEvent::Usage { percent });
+
+        let timings = Timings {
+            capture_ms,
+            stt_ms,
+            // From the key press, not from the stream: the wait a person feels includes
+            // capture and transcription, and starting the clock at the first byte of the
+            // request would report a number nobody experiences.
+            first_delta_ms: answer.first_delta_at.map(|t| t - started).unwrap_or(0),
+            total_ms: self.deps.clock.monotonic_ms().saturating_sub(started),
+        };
+        // The numbers existed and went nowhere: `bump_metric` had no caller, so the
+        // only latency figure this product had was the target in a design document.
+        let day = now.with_timezone(&Local).format("%Y-%m-%d").to_string();
+        // Best effort on purpose: the turn is already committed and charged, so a
+        // failed telemetry write must not hand the caller an error for an answer it
+        // received, or the same turn gets retried and billed twice.
+        let _ = crate::metrics::record_turn(
+            &self.deps.store,
+            &day,
+            crate::metrics::TurnSample {
+                capture_ms: timings.capture_ms,
+                first_delta_ms: timings.first_delta_ms,
+                total_ms: timings.total_ms,
+            },
+        );
+
+        Ok(AskOutcome {
+            session_id,
+            transcript: transcript.text,
+            // A committed answer remains successful, but an interruption during
+            // the write must not launch the command on the desktop.
+            task_input: if prepared.answer_is_shown || turn.cancelled() {
+                TaskInput::NoScreen
+            } else {
+                TaskInput::Spoken(prepared.request.images)
+            },
+            answer_text: answer.parsed.plain_text.clone(),
+            parsed: answer.parsed,
+            model: prepared.model,
+            charged_units: units,
+            timings,
+        })
+    }
+
+    fn capture_stage(
+        &self,
+        turn: &VoiceRequest<'_>,
+        started: u64,
+    ) -> Result<(Vec<crate::ports::DisplayShot>, u64)> {
         turn.check()?;
         let (shots, capture_ms) = self.capture_for_hotkey(started)?;
         turn.check()?;
+        Ok((shots, capture_ms))
+    }
 
+    fn transcribe_stage(
+        &self,
+        turn: &VoiceRequest<'_>,
+        clip: &crate::ports::AudioClip,
+    ) -> Result<(crate::ports::Transcript, u64)> {
         let stt_started = self.deps.clock.monotonic_ms();
         let dict_hint = None;
-        let transcript = self.deps.stt.transcribe(&clip, dict_hint)?;
+        let transcript = self.deps.stt.transcribe(clip, dict_hint)?;
         let stt_ms = self.deps.clock.monotonic_ms().saturating_sub(stt_started);
 
         turn.check()?;
@@ -586,7 +689,18 @@ impl VoiceEngine {
             text: transcript.text.clone(),
             partial: false,
         });
+        Ok((transcript, stt_ms))
+    }
 
+    fn prepare_ask(
+        &self,
+        config: &crate::config::Config,
+        session_id: &str,
+        trail: Option<&crate::geom::Trail>,
+        shots: Vec<crate::ports::DisplayShot>,
+        transcript: &str,
+        shows_task_answers: bool,
+    ) -> Result<PreparedAsk> {
         let displays: Vec<_> = shots.iter().map(|s| s.display.clone()).collect();
         let cursor_display = displays
             .iter()
@@ -605,7 +719,7 @@ impl VoiceEngine {
             .map(|l| l.to_string())
             .collect();
 
-        let drawing_region = Self::drawing_region_for(trail.as_ref(), &displays, cursor_display);
+        let drawing_region = Self::drawing_region_for(trail, &displays, cursor_display);
 
         let ctx = PromptContext {
             app_name: target.as_ref().map(|t| t.app.as_str()),
@@ -625,9 +739,9 @@ impl VoiceEngine {
         };
         let system = prompt::system_prompt(&ctx);
 
-        let answer_is_shown = shows_task_answers || !router::looks_like_task(&transcript.text);
+        let answer_is_shown = shows_task_answers || !router::looks_like_task(transcript);
         let tier = router::route(RouteInput {
-            text: &transcript.text,
+            text: transcript,
             has_screen: !shots.is_empty(),
             // The typed path decides `is_task` from the sentence; here the caller has
             // already said whether it wants the task path at all.
@@ -654,7 +768,7 @@ impl VoiceEngine {
         let history = self
             .deps
             .store
-            .recent_messages(&session_id, 10)
+            .recent_messages(session_id, 10)
             .unwrap_or_default();
         let mut messages: Vec<ChatMessage> = history
             .iter()
@@ -667,10 +781,7 @@ impl VoiceEngine {
                 content: m.content.clone(),
             })
             .collect();
-        messages.push(ChatMessage::user(prompt::user_turn(
-            &transcript.text,
-            &labels,
-        )));
+        messages.push(ChatMessage::user(prompt::user_turn(transcript, &labels)));
 
         let request = ChatRequest {
             model: model.clone(),
@@ -681,17 +792,38 @@ impl VoiceEngine {
             max_tokens: config.voice.max_answer_tokens,
             temperature: 0.3,
         };
+        Ok(PreparedAsk {
+            displays,
+            cursor_display,
+            answer_is_shown,
+            model,
+            request,
+        })
+    }
 
-        let (response, first_delta_at) =
-            turn.stream(&request, config.voice.captions, &session_id, started_at)?;
-        let cancelled = |_| turn.record_cancelled(&session_id, started_at, Some(response.usage));
-        let parsed = annotations::parse_reply(&response.text, &displays, cursor_display);
+    fn stream_answer(
+        &self,
+        turn: &VoiceRequest<'_>,
+        config: &crate::config::Config,
+        prepared: &PreparedAsk,
+        session_id: &str,
+        started_at: chrono::DateTime<Utc>,
+    ) -> Result<StreamedAnswer> {
+        let (response, first_delta_at) = turn.stream(
+            &prepared.request,
+            config.voice.captions,
+            session_id,
+            started_at,
+        )?;
+        let cancelled = |_| turn.record_cancelled(session_id, started_at, Some(response.usage));
+        let parsed =
+            annotations::parse_reply(&response.text, &prepared.displays, prepared.cursor_display);
         let plan_id = format!(
             "{}-{}",
             session_id,
             self.deps.clock.now().timestamp_millis()
         );
-        let plan = annotations::plan_from(&parsed, &displays, &plan_id);
+        let plan = annotations::plan_from(&parsed, &prepared.displays, &plan_id);
 
         turn.publish_answer(&parsed.plain_text).map_err(cancelled)?;
         if let Some(p) = &plan {
@@ -708,7 +840,27 @@ impl VoiceEngine {
             });
             turn.check().map_err(cancelled)?;
         }
+        Ok(StreamedAnswer {
+            response,
+            parsed,
+            plan,
+            first_delta_at,
+        })
+    }
 
+    fn speak_answer(
+        &self,
+        turn: &VoiceRequest<'_>,
+        config: &crate::config::Config,
+        session_id: &str,
+        started_at: chrono::DateTime<Utc>,
+        answer: &StreamedAnswer,
+    ) -> Result<bool> {
+        let cancelled =
+            |_| turn.record_cancelled(session_id, started_at, Some(answer.response.usage));
+        let parsed = &answer.parsed;
+        let response = &answer.response;
+        let plan = &answer.plan;
         let spoken = if parsed.plain_text.trim().is_empty() {
             response.text.clone()
         } else {
@@ -730,9 +882,9 @@ impl VoiceEngine {
                     drop(state);
                     handle.cancel();
                     return Err(turn.record_cancelled(
-                        &session_id,
+                        session_id,
                         started_at,
-                        Some(response.usage),
+                        Some(answer.response.usage),
                     ));
                 }
                 *lock_or_recover(&self.speech) = Some(handle.clone());
@@ -787,67 +939,7 @@ impl VoiceEngine {
             }
             turn.check().map_err(cancelled)?;
         }
-
-        let (units, now) = self.record_voice_turn(
-            &session_id,
-            &transcript.text,
-            &parsed.plain_text,
-            &model,
-            started_at,
-            response.usage,
-        )?;
-
-        // The pointer's life was the utterance, and the utterance is over. When
-        // there was no utterance, the plan carries its own lifetime and the
-        // overlay is what ends it.
-        if !speech_fallback && !turn.cancelled() {
-            self.deps.overlay.clear().ok();
-        }
-
-        let percent = self.deps.usage.state(now)?.percent;
-        self.deps.emit(AppEvent::Usage { percent });
-
-        let timings = Timings {
-            capture_ms,
-            stt_ms,
-            // From the key press, not from the stream: the wait a person feels includes
-            // capture and transcription, and starting the clock at the first byte of the
-            // request would report a number nobody experiences.
-            first_delta_ms: first_delta_at.map(|t| t - started).unwrap_or(0),
-            total_ms: self.deps.clock.monotonic_ms().saturating_sub(started),
-        };
-        // The numbers existed and went nowhere: `bump_metric` had no caller, so the
-        // only latency figure this product had was the target in a design document.
-        let day = now.with_timezone(&Local).format("%Y-%m-%d").to_string();
-        // Best effort on purpose: the turn is already committed and charged, so a
-        // failed telemetry write must not hand the caller an error for an answer it
-        // received, or the same turn gets retried and billed twice.
-        let _ = crate::metrics::record_turn(
-            &self.deps.store,
-            &day,
-            crate::metrics::TurnSample {
-                capture_ms: timings.capture_ms,
-                first_delta_ms: timings.first_delta_ms,
-                total_ms: timings.total_ms,
-            },
-        );
-
-        Ok(AskOutcome {
-            session_id,
-            transcript: transcript.text,
-            // A committed answer remains successful, but an interruption during
-            // the write must not launch the command on the desktop.
-            task_input: if answer_is_shown || turn.cancelled() {
-                TaskInput::NoScreen
-            } else {
-                TaskInput::Spoken(request.images)
-            },
-            answer_text: parsed.plain_text.clone(),
-            parsed,
-            model,
-            charged_units: units,
-            timings,
-        })
+        Ok(speech_fallback)
     }
 
     pub fn cancel(&self) -> Result<()> {
@@ -885,6 +977,75 @@ impl VoiceEngine {
         let config = self.deps.config_snapshot();
         let session_id = self.conversation_session("typed")?;
 
+        let shots = self.typed_capture(&turn)?;
+        let prepared = self.prepare_typed_ask(&config, text, shots)?;
+        let answer =
+            self.stream_typed_answer(&turn, &config, &prepared, &session_id, started_at)?;
+        let (units, waived) = self.deps.usage.quote(&MeterInput {
+            kind: UsageKind::Voice,
+            task_id: None,
+            session_id: Some(session_id.clone()),
+            step: None,
+            started_at,
+            now: self.deps.clock.now(),
+            outcome: UsageOutcome::Completed,
+            task_already_charged: false,
+            tokens: None,
+        });
+        let now = Utc::now();
+        self.deps.store.commit_turn(&Turn {
+            session_id: session_id.clone(),
+            messages: vec![
+                MessageRow {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    session_id: session_id.clone(),
+                    role: "user".into(),
+                    content: text.to_string(),
+                    model: None,
+                    created_at: now,
+                    meta_json: None,
+                },
+                MessageRow {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    session_id: session_id.clone(),
+                    role: "assistant".into(),
+                    content: answer.parsed.plain_text.clone(),
+                    model: Some(prepared.model.clone()),
+                    created_at: now,
+                    meta_json: None,
+                },
+            ],
+            usage: Some(UsageRow {
+                kind: "voice".into(),
+                units,
+                task_id: None,
+                session_id: Some(session_id.clone()),
+                waived,
+                created_at: now,
+                // The provider's own count, so a cheap answer and an expensive one are
+                // not the same line in the ledger.
+                meta_json: token_meta(answer.response.usage),
+                step: None,
+            }),
+            task_update: None,
+        })?;
+        Ok(AskOutcome {
+            session_id,
+            transcript: text.to_string(),
+            task_input: TaskInput::NoScreen,
+            answer_text: answer.parsed.plain_text.clone(),
+            parsed: answer.parsed,
+            model: prepared.model,
+            charged_units: units,
+            timings: Timings {
+                first_delta_ms: answer.first_delta_at.map(|t| t - started).unwrap_or(0),
+                total_ms: self.deps.clock.monotonic_ms().saturating_sub(started),
+                ..Default::default()
+            },
+        })
+    }
+
+    fn typed_capture(&self, turn: &VoiceRequest<'_>) -> Result<Vec<crate::ports::DisplayShot>> {
         // A typed question may point at the screen too (SRC-PRD C4). Capture
         // still goes through the single gate; without permission we answer
         // without pointing instead of failing the question.
@@ -898,6 +1059,15 @@ impl VoiceEngine {
             Vec::new()
         };
         turn.check()?;
+        Ok(shots)
+    }
+
+    fn prepare_typed_ask(
+        &self,
+        config: &crate::config::Config,
+        text: &str,
+        shots: Vec<crate::ports::DisplayShot>,
+    ) -> Result<PreparedAsk> {
         let displays: Vec<_> = shots.iter().map(|s| s.display.clone()).collect();
         let cursor_display = displays
             .iter()
@@ -953,18 +1123,41 @@ impl VoiceEngine {
             max_tokens: config.voice.max_answer_tokens,
             temperature: 0.3,
         };
-        let (response, first_delta_at) =
-            turn.stream(&request, config.voice.captions, &session_id, started_at)?;
-        let cancelled = |_| turn.record_cancelled(&session_id, started_at, Some(response.usage));
-        let parsed = annotations::parse_reply(&response.text, &displays, cursor_display);
+        Ok(PreparedAsk {
+            displays,
+            cursor_display,
+            answer_is_shown: true,
+            model,
+            request,
+        })
+    }
+
+    fn stream_typed_answer(
+        &self,
+        turn: &VoiceRequest<'_>,
+        config: &crate::config::Config,
+        prepared: &PreparedAsk,
+        session_id: &str,
+        started_at: chrono::DateTime<Utc>,
+    ) -> Result<StreamedAnswer> {
+        let (response, first_delta_at) = turn.stream(
+            &prepared.request,
+            config.voice.captions,
+            session_id,
+            started_at,
+        )?;
+        let cancelled = |_| turn.record_cancelled(session_id, started_at, Some(response.usage));
+        let parsed =
+            annotations::parse_reply(&response.text, &prepared.displays, prepared.cursor_display);
         turn.publish_answer(&parsed.plain_text).map_err(cancelled)?;
-        if let Some(plan) = annotations::plan_from(
+        let plan = annotations::plan_from(
             &parsed,
-            &displays,
+            &prepared.displays,
             &format!("{session_id}-{}", self.deps.clock.now().timestamp_millis()),
-        ) {
+        );
+        if let Some(plan) = &plan {
             turn.check().map_err(cancelled)?;
-            if self.deps.overlay.show(&plan).is_ok() {
+            if self.deps.overlay.show(plan).is_ok() {
                 turn.check().map_err(cancelled)?;
                 self.deps.emit(AppEvent::Annotations {
                     plan_id: plan.plan_id.clone(),
@@ -976,67 +1169,11 @@ impl VoiceEngine {
             }
         }
         turn.check().map_err(cancelled)?;
-        let (units, waived) = self.deps.usage.quote(&MeterInput {
-            kind: UsageKind::Voice,
-            task_id: None,
-            session_id: Some(session_id.clone()),
-            step: None,
-            started_at,
-            now: self.deps.clock.now(),
-            outcome: UsageOutcome::Completed,
-            task_already_charged: false,
-            tokens: None,
-        });
-        let now = Utc::now();
-        self.deps.store.commit_turn(&Turn {
-            session_id: session_id.clone(),
-            messages: vec![
-                MessageRow {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    session_id: session_id.clone(),
-                    role: "user".into(),
-                    content: text.to_string(),
-                    model: None,
-                    created_at: now,
-                    meta_json: None,
-                },
-                MessageRow {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    session_id: session_id.clone(),
-                    role: "assistant".into(),
-                    content: parsed.plain_text.clone(),
-                    model: Some(model.clone()),
-                    created_at: now,
-                    meta_json: None,
-                },
-            ],
-            usage: Some(UsageRow {
-                kind: "voice".into(),
-                units,
-                task_id: None,
-                session_id: Some(session_id.clone()),
-                waived,
-                created_at: now,
-                // The provider's own count, so a cheap answer and an expensive one are
-                // not the same line in the ledger.
-                meta_json: token_meta(response.usage),
-                step: None,
-            }),
-            task_update: None,
-        })?;
-        Ok(AskOutcome {
-            session_id,
-            transcript: text.to_string(),
-            task_input: TaskInput::NoScreen,
-            answer_text: parsed.plain_text.clone(),
+        Ok(StreamedAnswer {
+            response,
             parsed,
-            model,
-            charged_units: units,
-            timings: Timings {
-                first_delta_ms: first_delta_at.map(|t| t - started).unwrap_or(0),
-                total_ms: self.deps.clock.monotonic_ms().saturating_sub(started),
-                ..Default::default()
-            },
+            plan,
+            first_delta_at,
         })
     }
 }
