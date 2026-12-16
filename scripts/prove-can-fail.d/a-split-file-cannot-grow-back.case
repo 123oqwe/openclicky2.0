@@ -1,2 +1,2 @@
 platform: any
-a-split-file-cannot-grow-back|python3 scripts/break-one.py scripts/file-budgets "crates/core/src/store/mod.rs 1537 26" "crates/core/src/store/mod.rs 1 36"|python3 scripts/check-file-budgets.py
+a-split-file-cannot-grow-back|python3 scripts/break-one.py scripts/file-budgets "crates/core/src/store/mod.rs 1293 18" "crates/core/src/store/mod.rs 1 36"|python3 scripts/check-file-budgets.py
