@@ -297,6 +297,11 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: dist
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: The main-window check passes only on its three inputs
+        run: python3 scripts/check-main-window.py --self-test
       - name: Show what was downloaded
         shell: bash
         run: ls -la dist
@@ -353,12 +358,35 @@ jobs:
           $p = Start-Process -FilePath $exe.FullName -PassThru
           Start-Sleep -Seconds 12
           if ($p.HasExited) { Write-Error "the app exited with $($p.ExitCode)"; exit 1 }
-          $p.Refresh()
-          if ([string]::IsNullOrWhiteSpace($p.MainWindowTitle)) {
-            Write-Error 'the process survived but no window appeared'
-            exit 1
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          public class VisibleWindows {
+            public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
           }
-          Write-Host "window=$($p.MainWindowTitle)"
+          "@
+          $target = $p.Id
+          $rows = [System.Collections.Generic.List[string]]::new()
+          $callback = [VisibleWindows+EnumProc]{
+            param($hwnd, $lparam)
+            $owner = 0
+            [void][VisibleWindows]::GetWindowThreadProcessId($hwnd, [ref]$owner)
+            if ($owner -eq $target -and [VisibleWindows]::IsWindowVisible($hwnd)) {
+              $text = [System.Text.StringBuilder]::new(512)
+              [void][VisibleWindows]::GetWindowText($hwnd, $text, 512)
+              $rows.Add("$owner`t$($text.ToString())")
+            }
+            return $true
+          }
+          [void][VisibleWindows]::EnumWindows($callback, [IntPtr]::Zero)
+          $rows | Set-Content -Encoding UTF8 windows.txt
+          python scripts/check-main-window.py --config apps/desktop/tauri.conf.json --pid $target --windows windows.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Stop-Process -Id $p.Id -Force
       - name: Install and launch (Linux)
         if: runner.os == 'Linux'
@@ -382,9 +410,12 @@ jobs:
             "$1" & PID=$!
             sleep 12
             if ! kill -0 "$PID" 2>/dev/null; then echo "::error::the app exited within 12s of launch"; exit 1; fi
-            wins=$(xdotool search --onlyvisible --name . 2>/dev/null | wc -l)
-            echo "visible windows: $wins"
-            if [ "$wins" -eq 0 ]; then echo "::error::the process survived but no window appeared"; exit 1; fi
+            : > windows.txt
+            for id in $(xdotool search --onlyvisible --pid "$PID" 2>/dev/null); do
+              title=$(xdotool getwindowname "$id" 2>/dev/null || true)
+              printf "%s\t%s\n" "$PID" "$title" >> windows.txt
+            done
+            python3 scripts/check-main-window.py --config apps/desktop/tauri.conf.json --pid "$PID" --windows windows.txt
             kill "$PID" || true
           ' _ "$BIN"
 

@@ -1,0 +1,2 @@
+platform: any
+the-main-window-is-not-the-overlay|python3 scripts/break-one.py scripts/check-main-window.py "    (\"overlay only\", [(\"4242\", \"overlay\")], False)," "    (\"overlay only\", [(\"4242\", \"overlay\")], True),"|python3 scripts/check-main-window.py --self-test
