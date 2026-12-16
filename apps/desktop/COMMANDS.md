@@ -70,20 +70,20 @@ script refuses a name that is not in the lists above. A row that says
 counted: 2 capabilities the app has and the terminal does not,
 0 the other way.
 
-| capability | app | CLI | |
-|---|---|---|---|
-| ask a question | `ask_text` | `ask`, `voice` | **both** |
-| run a task | `create_task` | `task` | **both** |
-| approve or deny a waiting call | `approve_task`, `deny_task` | `approve`, `deny` | **both** |
-| answer a question the task asked | `answer_question` | `answer` | **both** |
-| watch a task | `tasks`, `task_detail` | `tasks` | **both** |
-| see what was spent | `usage` | `usage` | **both** |
-| change the provider, model or key | `save_provider`, `list_models` | `set-key`, `model` | **both** |
-| check the four things that break it | `health` | `doctor` | **both** |
-| what it remembers | `memory_report`, `remember`, `forget` | `memory`, `remember`, `forget` | **both** |
-| delete everything | `wipe_all_data` | `delete` | **both** |
-| screen self-test | `selftest` | `selftest` | **both** |
-| dictate a task | `dictate` | `dictate` | **both** |
-| schedule a routine | `routines`, `add_routine`, `set_routine_enabled`, `delete_routine` | `routine`, `daemon` | **both** |
-| reload the config from disk | `reload_config` | — | **app only** |
-| see and grant a system permission | `permissions`, `request_permission` | — | **app only** |
+| capability | app | CLI | | why |
+|---|---|---|---|---|
+| ask a question | `ask_text` | `ask`, `voice` | **both** |  |
+| run a task | `create_task` | `task` | **both** |  |
+| approve or deny a waiting call | `approve_task`, `deny_task` | `approve`, `deny` | **both** |  |
+| answer a question the task asked | `answer_question` | `answer` | **both** |  |
+| watch a task | `tasks`, `task_detail` | `tasks` | **both** |  |
+| see what was spent | `usage` | `usage` | **both** |  |
+| change the provider, model or key | `save_provider`, `list_models` | `set-key`, `model` | **both** |  |
+| check the four things that break it | `health` | `doctor` | **both** |  |
+| what it remembers | `memory_report`, `remember`, `forget` | `memory`, `remember`, `forget` | **both** |  |
+| delete everything | `wipe_all_data` | `delete` | **both** |  |
+| screen self-test | `selftest` | `selftest` | **both** |  |
+| dictate a task | `dictate` | `dictate` | **both** |  |
+| schedule a routine | `routines`, `add_routine`, `set_routine_enabled`, `delete_routine` | `routine`, `daemon` | **both** |  |
+| reload the config from disk | `reload_config` | — | **app only** | the window re-reads config.toml after an edit; the CLI exits after one command, so nothing is running to reload |
+| see and grant a system permission | `permissions`, `request_permission` | — | **app only** | the grant is a system dialog and a trip to System Settings; the terminal answers with doctor instead |

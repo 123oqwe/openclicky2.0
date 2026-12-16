@@ -53,6 +53,13 @@ CAPABILITIES = [
     ("see and grant a system permission", ["permissions", "request_permission"], []),
 ]
 
+# A one-sided capability has to say why, or the matrix is a to-do list nobody reads.
+# #57: fill a gap or write its reason down.
+REASONS = {
+    "reload the config from disk": "the window re-reads config.toml after an edit; the CLI exits after one command, so nothing is running to reload",
+    "see and grant a system permission": "the grant is a system dialog and a trip to System Settings; the terminal answers with doctor instead",
+}
+
 
 def gap_table(desktop, cli):
     """One row per capability, with a verdict the reader can act on."""
@@ -77,6 +84,8 @@ def gap_table(desktop, cli):
             verdict = "CLI only"
         else:
             verdict = "neither"
+        if verdict not in ("both", "neither") and not REASONS.get(label):
+            problems.append(f"{label}: {verdict} and no written reason in REASONS")
         rows.append((label, here, there, verdict))
     return rows, problems
 
@@ -122,10 +131,13 @@ def render():
         f"counted: {app_only} capabilities the app has and the terminal does not,",
         f"{cli_only} the other way.",
         "",
-        "| capability | app | CLI | |",
-        "|---|---|---|---|",
+        "| capability | app | CLI | | why |",
+        "|---|---|---|---|---|",
     ]
-    lines += [f"| {label} | {here} | {there} | **{verdict}** |" for label, here, there, verdict in rows]
+    lines += [
+        f"| {label} | {here} | {there} | **{verdict}** | {REASONS.get(label, '')} |"
+        for label, here, there, verdict in rows
+    ]
     lines += [""]
     return "\n".join(lines)
 

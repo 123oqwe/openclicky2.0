@@ -1,0 +1,2 @@
+platform: any
+the-one-sided-row-says-why|python3 scripts/break-one.py scripts/command-surface.py "(\"reload the config from disk\", [\"reload_config\"], [])" "(\"reload the config\", [\"reload_config\"], [])"|python3 scripts/command-surface.py --check
