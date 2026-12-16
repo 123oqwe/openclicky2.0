@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use openclicky_core::error::{Error, Permission, Result};
+use openclicky_core::lock_or_recover;
 use openclicky_core::ports::{AudioClip, AudioSource};
 
 struct Inner {
@@ -59,16 +60,6 @@ impl Default for CpalAudio {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Take the lock even when a previous holder panicked.
-///
-/// The guarded value is a sample buffer: no panic can leave it in a state worth
-/// aborting for. In the capture callbacks the choice is starker — they run on the
-/// real-time audio thread, and a panic there takes the stream with it, so a poisoned
-/// lock would turn one unrelated panic into a dead microphone.
-fn lock_or_recover<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl AudioSource for CpalAudio {

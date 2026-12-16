@@ -37,6 +37,22 @@ pub mod walkthrough;
 
 pub use error::{Error, Permission, Result};
 
+/// Takes a lock even when an earlier holder panicked and poisoned it.
+///
+/// A single panic would otherwise turn into a panic in every later caller.
+/// The values guarded across this workspace stay usable after one.
+pub fn lock_or_recover<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub fn read_or_recover<T>(m: &std::sync::RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    m.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub fn write_or_recover<T>(m: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    m.write().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Event stream emitted by the orchestrator towards the UI shell.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", content = "data")]
@@ -79,4 +95,39 @@ pub enum AppEvent {
         text: String,
         partial: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex, RwLock};
+
+    #[test]
+    fn a_poisoned_lock_still_reads() {
+        let values = Arc::new(Mutex::new(vec![1]));
+        let poisoner = values.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock().unwrap();
+            panic!("poison the lock");
+        })
+        .join();
+        assert!(values.is_poisoned());
+        assert_eq!(*lock_or_recover(&values), vec![1]);
+    }
+
+    #[test]
+    fn a_poisoned_rwlock_still_reads_and_writes() {
+        let values = Arc::new(RwLock::new(Vec::<i32>::new()));
+        let poisoner = values.clone();
+        let _ = std::thread::spawn(move || {
+            let mut guard = poisoner.write().unwrap();
+            guard.push(1);
+            panic!("poison the lock");
+        })
+        .join();
+        assert!(values.is_poisoned());
+        assert_eq!(*read_or_recover(&values), vec![1]);
+        write_or_recover(&values).push(2);
+        assert_eq!(*read_or_recover(&values), vec![1, 2]);
+    }
 }

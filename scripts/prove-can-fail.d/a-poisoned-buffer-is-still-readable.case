@@ -1,2 +1,2 @@
 platform: any
-a-poisoned-buffer-is-still-readable|python3 scripts/break-one.py crates/platform/src/audio.rs "    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())" "    m.lock().unwrap()"|cargo test -q -p openclicky-platform --lib a_poisoned_buffer
+a-poisoned-buffer-is-still-readable|python3 scripts/break-one.py crates/core/src/lib.rs "pub fn lock_or_recover<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {\n    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())" "pub fn lock_or_recover<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {\n    m.lock().unwrap()"|cargo test -q -p openclicky-platform --lib a_poisoned_buffer
