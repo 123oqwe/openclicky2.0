@@ -3,6 +3,7 @@
 use tauri::State as TauriState;
 
 use crate::{note_overlay_origin_problem, AppState};
+use openclicky_core::write_or_recover;
 
 /// A stroke in the plan belongs to a display this overlay does not cover.
 ///
@@ -12,7 +13,7 @@ use crate::{note_overlay_origin_problem, AppState};
 #[tauri::command]
 pub(crate) fn overlay_target_elsewhere(state: TauriState<'_, AppState>) -> bool {
     note_overlay_origin_problem(
-        &mut state.issues.write().unwrap(),
+        &mut write_or_recover(&state.issues),
         "目标在另一块屏幕上，这块屏上没有画",
     )
 }
@@ -21,6 +22,6 @@ pub(crate) fn overlay_target_elsewhere(state: TauriState<'_, AppState>) -> bool 
 /// banner grows a copy per event.
 #[tauri::command]
 pub(crate) fn overlay_origin_unavailable(state: TauriState<'_, AppState>, reason: String) -> bool {
-    let mut issues = state.issues.write().unwrap();
+    let mut issues = write_or_recover(&state.issues);
     note_overlay_origin_problem(&mut issues, &reason)
 }

@@ -21,7 +21,7 @@ use crate::prompt::{self, PromptContext};
 use crate::router::{self, RouteInput};
 use crate::store::{MessageRow, Turn, UsageRow};
 use crate::usage::{MeterInput, UsageKind, UsageOutcome};
-use crate::AppEvent;
+use crate::{lock_or_recover, AppEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum State {
@@ -86,7 +86,7 @@ struct Conversation {
 /// Stop a live utterance. Its handle owns a child process, so dropping the slot is not
 /// enough: the process keeps talking.
 fn stop_live(slot: &std::sync::Mutex<Option<std::sync::Arc<dyn crate::ports::SpeechHandle>>>) {
-    if let Some(handle) = slot.lock().unwrap().take() {
+    if let Some(handle) = lock_or_recover(slot).take() {
         handle.cancel();
     }
 }
@@ -134,7 +134,7 @@ struct VoiceRequest<'a> {
 
 impl Drop for VoiceRequest<'_> {
     fn drop(&mut self) {
-        let mut state = self.engine.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.engine.state);
         if Arc::ptr_eq(&state.cancel, &self.cancel) {
             state.finish_request();
             drop(state);
@@ -156,7 +156,7 @@ impl VoiceRequest<'_> {
     }
 
     fn advance(&self, phase: State) -> Result<()> {
-        let mut state = self.engine.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.engine.state);
         if !Arc::ptr_eq(&state.cancel, &self.cancel) || self.cancelled() {
             return Err(Error::State("已取消".into()));
         }
@@ -256,12 +256,12 @@ impl VoiceEngine {
     }
 
     pub fn state(&self) -> State {
-        self.state.lock().unwrap().phase
+        lock_or_recover(&self.state).phase
     }
 
     /// Rebinding must leave the shortcut installed until it receives its release.
     pub fn hotkey_held(&self) -> bool {
-        self.state.lock().unwrap().hotkey_held
+        lock_or_recover(&self.state).hotkey_held
     }
 
     fn publish_state(&self) {
@@ -289,7 +289,7 @@ impl VoiceEngine {
     }
 
     fn begin_request(&self, phase: State) -> Result<Arc<AtomicBool>> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         let previous = state.phase;
         if phase == State::Listening && state.hotkey_held {
             return Ok(state.cancel.clone());
@@ -328,7 +328,7 @@ impl VoiceEngine {
     fn conversation_session(&self, kind: &str) -> Result<String> {
         let now = self.deps.clock.now();
         {
-            let slot = self.conversation.lock().unwrap();
+            let slot = lock_or_recover(&self.conversation);
             if let Some(current) = slot.as_ref() {
                 let age = now.signed_duration_since(current.started).num_seconds();
                 if (0..CONVERSATION_TTL_SECS).contains(&age) {
@@ -337,7 +337,7 @@ impl VoiceEngine {
             }
         }
         let id = self.deps.store.insert_session(kind, now)?;
-        *self.conversation.lock().unwrap() = Some(Conversation {
+        *lock_or_recover(&self.conversation) = Some(Conversation {
             id: id.clone(),
             started: now,
         });
@@ -393,7 +393,7 @@ impl VoiceEngine {
     fn open_turn(&self, turn: &VoiceRequest<'_>) -> Result<crate::ports::AudioClip> {
         // The next press can arrive before the release worker runs. Check ownership,
         // stop and leave Listening under the same lock that starts the microphone.
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         if state.phase != State::Listening || !Arc::ptr_eq(&state.cancel, &turn.cancel) {
             return Err(Error::State("已取消".into()));
         }
@@ -510,7 +510,7 @@ impl VoiceEngine {
 
     /// The active request's flag, or the next request's flag when idle.
     pub fn cancel_token(&self) -> Arc<AtomicBool> {
-        self.state.lock().unwrap().cancel.clone()
+        lock_or_recover(&self.state).cancel.clone()
     }
 
     /// The hotkey path's answer is consumed by the task runner, so this shorthand
@@ -520,7 +520,7 @@ impl VoiceEngine {
     }
 
     fn take_hotkey_release(&self) -> Result<Arc<AtomicBool>> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         if !std::mem::take(&mut state.hotkey_held) || state.phase != State::Listening {
             return Err(Error::State("已取消".into()));
         }
@@ -725,7 +725,7 @@ impl VoiceEngine {
         ) {
             Ok(handle) => {
                 // A press can interrupt speak() before it returns a handle to stop.
-                let state = self.state.lock().unwrap();
+                let state = lock_or_recover(&self.state);
                 if !Arc::ptr_eq(&state.cancel, &turn.cancel) || turn.cancelled() {
                     drop(state);
                     handle.cancel();
@@ -735,10 +735,10 @@ impl VoiceEngine {
                         Some(response.usage),
                     ));
                 }
-                *self.speech.lock().unwrap() = Some(handle.clone());
+                *lock_or_recover(&self.speech) = Some(handle.clone());
                 drop(state);
                 handle.wait();
-                let mut slot = self.speech.lock().unwrap();
+                let mut slot = lock_or_recover(&self.speech);
                 if slot
                     .as_ref()
                     .is_some_and(|h| std::sync::Arc::ptr_eq(h, &handle))
@@ -851,7 +851,7 @@ impl VoiceEngine {
     }
 
     pub fn cancel(&self) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_or_recover(&self.state);
         let was_active = state.phase != State::Idle;
         let result = self.interrupt(&mut state);
         drop(state);

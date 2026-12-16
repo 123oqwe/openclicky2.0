@@ -12,6 +12,7 @@ use serde_json::json;
 
 use crate::agent::{transition, Checkpoint, PendingCall, Task, TaskState};
 use crate::error::{Error, Reason, Result};
+use crate::lock_or_recover;
 use crate::memory::Memory;
 use crate::ports::{ChatMessage, ChatProvider, ChatRequest, Clock, Role};
 use crate::store::{ApprovalRow, ArtifactRow, StepRecord, Store, TaskRow, TaskStateUpdate};
@@ -286,9 +287,7 @@ impl TaskRunner {
     }
 
     fn cancel_token(&self, task: &Task) -> Option<Arc<CancelToken>> {
-        self.cancels
-            .lock()
-            .unwrap()
+        lock_or_recover(&self.cancels)
             .get(&task.id)
             .filter(|(epoch, _)| *epoch == task.epoch)
             .map(|(_, token)| token.clone())
@@ -360,7 +359,7 @@ impl TaskRunner {
         let waiting = task
             .state
             .is_waiting()
-            .then(|| self.cancels.lock().unwrap());
+            .then(|| lock_or_recover(&self.cancels));
         self.deps.store.commit_turn(&crate::store::Turn {
             session_id: String::new(),
             messages: Vec::new(),
@@ -1045,10 +1044,7 @@ impl TaskRunner {
             let mut kept_image = false;
             if name == "screen_read" {
                 if let Some((display, image)) = screen_read_image(&outcome) {
-                    self.pending_screen
-                        .lock()
-                        .unwrap()
-                        .insert(task.id.clone(), image);
+                    lock_or_recover(&self.pending_screen).insert(task.id.clone(), image);
                     crate::agent::push_fact(
                         &mut task.checkpoint,
                         format!("读过屏幕,第 {display} 屏"),
@@ -1185,7 +1181,7 @@ impl TaskRunner {
             TaskInput::Manual => self.first_look(),
             TaskInput::Spoken(images) => std::mem::take(images),
         };
-        if let Some(image) = self.pending_screen.lock().unwrap().remove(&task.id) {
+        if let Some(image) = lock_or_recover(&self.pending_screen).remove(&task.id) {
             images.push(image);
         }
         let facts = crate::agent::facts_block(&task.checkpoint);
@@ -1388,10 +1384,7 @@ impl TaskRunner {
             self.deps.clock.now(),
         )?;
         if canceled {
-            if let Some((_, token)) = self
-                .cancels
-                .lock()
-                .unwrap()
+            if let Some((_, token)) = lock_or_recover(&self.cancels)
                 .get(task_id)
                 .filter(|(active, _)| *active <= epoch)
             {
@@ -1556,7 +1549,7 @@ impl TaskRunner {
         }
         let owned = task.epoch;
         {
-            let mut cancels = self.cancels.lock().unwrap();
+            let mut cancels = lock_or_recover(&self.cancels);
             if let Some((epoch, active)) = cancels.get(task_id) {
                 if *epoch >= owned {
                     drop(cancels);
@@ -1569,7 +1562,7 @@ impl TaskRunner {
             cancels.insert(task_id.to_string(), (owned, cancel.clone()));
         }
         let result = self.run_registered(task_id, owned, cancel, input);
-        let mut cancels = self.cancels.lock().unwrap();
+        let mut cancels = lock_or_recover(&self.cancels);
         if cancels
             .get(task_id)
             .is_some_and(|(epoch, active)| *epoch == owned && Arc::ptr_eq(active, cancel))

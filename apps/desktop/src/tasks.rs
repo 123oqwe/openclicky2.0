@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use openclicky_core::agent::runner::{self, TaskInput, WaitingResponse};
+use openclicky_core::lock_or_recover;
 use tauri::State as TauriState;
 
 use crate::{spawn_run, task_view, AppState};
@@ -83,7 +84,7 @@ pub(crate) fn answer_question(
 pub(crate) fn cancel_task(state: TauriState<'_, AppState>, id: String) -> Result<(), String> {
     // Signal the loop first, then forget the token: `run` exits on the flag and
     // must not be able to miss it between these two steps.
-    let mut cancels = state.cancels.lock().unwrap();
+    let mut cancels = lock_or_recover(&state.cancels);
     if let Some(token) = cancels.get(&id) {
         token.cancel();
     }

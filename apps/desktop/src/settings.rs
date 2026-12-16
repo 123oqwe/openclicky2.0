@@ -1,6 +1,7 @@
 //! The settings commands: reload the file, list the models, save the provider.
 
 use openclicky_core::providers;
+use openclicky_core::{lock_or_recover, read_or_recover, write_or_recover};
 use tauri::State as TauriState;
 
 use crate::AppState;
@@ -10,15 +11,15 @@ use crate::{
 
 #[tauri::command]
 pub(crate) fn reload_config(state: TauriState<'_, AppState>) {
-    let mut next = state.config.read().unwrap().clone();
+    let mut next = read_or_recover(&state.config).clone();
     // `reload_from_disk` is the parse failure's door; a file that parsed goes through
     // `refresh_issues` so the notices the app raised itself are not erased by a reload.
     let parse_issues = reload_from_disk(&state.paths.config_file(), &mut next);
-    *state.config.write().unwrap() = next;
+    *write_or_recover(&state.config) = next;
     if parse_issues.is_empty() {
-        let config = state.config.read().unwrap();
-        let mut issues = state.issues.write().unwrap();
-        let mut previous = state.config_issues.lock().unwrap();
+        let config = read_or_recover(&state.config);
+        let mut issues = write_or_recover(&state.issues);
+        let mut previous = lock_or_recover(&state.config_issues);
         refresh_issues(
             &mut issues,
             &mut previous,
@@ -26,8 +27,8 @@ pub(crate) fn reload_config(state: TauriState<'_, AppState>) {
             &config,
         );
     } else {
-        let mut issues = state.issues.write().unwrap();
-        let mut previous = state.config_issues.lock().unwrap();
+        let mut issues = write_or_recover(&state.issues);
+        let mut previous = lock_or_recover(&state.config_issues);
         issues.retain(|line| !previous.contains(line));
         issues.extend(parse_issues.iter().cloned());
         *previous = parse_issues;
@@ -45,7 +46,7 @@ pub(crate) fn list_models(
     base_url: Option<String>,
 ) -> Result<Vec<String>, String> {
     let lock = state.paths.lock_provider().map_err(|e| e.user_message())?;
-    let loaded = state.config.read().unwrap().provider.clone();
+    let loaded = read_or_recover(&state.config).provider.clone();
     let (cfg, candidate) = provider_draft(
         &state.paths.config_file(),
         &loaded,
@@ -75,7 +76,7 @@ pub(crate) fn save_provider(
     base_url: Option<String>,
 ) -> Result<(), String> {
     let _write = state.paths.lock_provider().map_err(|e| e.user_message())?;
-    let loaded = state.config.read().unwrap().provider.clone();
+    let loaded = read_or_recover(&state.config).provider.clone();
     let path = state.paths.config_file();
     let (mut cfg, candidate) = provider_draft(&path, &loaded, base_url.as_deref(), key.as_deref())?;
     // After the address has been applied: a refusal has to name the endpoint that
@@ -90,13 +91,13 @@ pub(crate) fn save_provider(
         &model,
     )
     .map_err(|e| format!("{} ({}) — {}", e.user_message(), e.code(), target))?;
-    *state.config.write().unwrap() = cfg;
+    *write_or_recover(&state.config) = cfg;
     // The banner was computed from the config this save just replaced. `config.read()`
     // first, the order `app_state` takes them in.
     {
-        let config = state.config.read().unwrap();
-        let mut issues = state.issues.write().unwrap();
-        let mut previous = state.config_issues.lock().unwrap();
+        let config = read_or_recover(&state.config);
+        let mut issues = write_or_recover(&state.issues);
+        let mut previous = lock_or_recover(&state.config_issues);
         refresh_issues(&mut issues, &mut previous, &path, &config);
     }
     reregister_dictation(&state, &model);

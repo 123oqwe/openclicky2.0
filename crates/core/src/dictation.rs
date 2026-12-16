@@ -7,6 +7,7 @@ use chrono::Utc;
 
 use crate::deps::Deps;
 use crate::error::{Error, Result};
+use crate::lock_or_recover;
 use crate::ports::{InjectOutcome, TargetInfo, TargetKind};
 use crate::text::{cleanup, terminal_safe};
 use crate::AppEvent;
@@ -236,13 +237,13 @@ impl DictationEngine {
     }
 
     pub fn start(&self) -> Result<()> {
-        let mut started = self.started.lock().unwrap();
+        let mut started = lock_or_recover(&self.started);
         if started.is_some() {
             return Err(Error::State("已经在录音了".into()));
         }
         self.deps.audio.start()?;
         *started = Some(std::time::Instant::now());
-        self.injected.lock().unwrap().clear();
+        lock_or_recover(&self.injected).clear();
         drop(started);
         self.deps
             .emit(AppEvent::State(crate::voice::State::Dictating));
@@ -252,7 +253,7 @@ impl DictationEngine {
     /// Called by the shell every ~700ms. Returns the newly typed suffix.
     pub fn tick(&self) -> Result<Option<String>> {
         let (session, clip) = {
-            let started = self.started.lock().unwrap();
+            let started = lock_or_recover(&self.started);
             let Some(session) = *started else {
                 return Ok(None);
             };
@@ -261,7 +262,7 @@ impl DictationEngine {
         if clip.duration_ms() < 300 {
             return Ok(None);
         }
-        let dict = self.learned.lock().unwrap().clone();
+        let dict = lock_or_recover(&self.learned).clone();
         let pairs: Vec<(String, String)> = dict
             .iter()
             .map(|d| (d.heard.clone(), d.corrected.clone()))
@@ -288,11 +289,11 @@ impl DictationEngine {
         let text = apply_dictionary(&transcript.text, &pairs);
         // A release can finish this dictation while transcription is in flight.
         let mut injected = {
-            let started = self.started.lock().unwrap();
+            let started = lock_or_recover(&self.started);
             if *started != Some(session) {
                 return Ok(None);
             }
-            self.injected.lock().unwrap()
+            lock_or_recover(&self.injected)
         };
         let (_common, suffix) = merge_partial(&injected, &text);
         if suffix.trim().is_empty() {
@@ -339,19 +340,19 @@ impl DictationEngine {
 
     pub fn finish_with(&self, target_kind: FinishTarget) -> Result<DictationResult> {
         let (clip, injected) = {
-            let mut started = self.started.lock().unwrap();
+            let mut started = lock_or_recover(&self.started);
             if started.take().is_none() {
                 return Err(Error::State("尚未开始录音".into()));
             }
             let clip = self.deps.audio.stop()?;
-            let injected = std::mem::take(&mut *self.injected.lock().unwrap());
+            let injected = std::mem::take(&mut *lock_or_recover(&self.injected));
             (clip, injected)
         };
         if clip.duration_ms() < 200 {
             self.deps.emit(AppEvent::State(crate::voice::State::Idle));
             return Err(Error::TooShort);
         }
-        let dict = self.learned.lock().unwrap().clone();
+        let dict = lock_or_recover(&self.learned).clone();
         let pairs: Vec<(String, String)> = dict
             .iter()
             .map(|d| (d.heard.clone(), d.corrected.clone()))
@@ -508,7 +509,7 @@ impl DictationEngine {
 
     /// Learn a correction the user made within the learning window.
     pub fn learn(&self, heard: &str, corrected: &str) -> Result<bool> {
-        let Some(started) = *self.started.lock().unwrap() else {
+        let Some(started) = *lock_or_recover(&self.started) else {
             return Ok(false);
         };
         if started.elapsed().as_secs() > 20 {
@@ -520,7 +521,7 @@ impl DictationEngine {
             return Ok(false);
         }
         self.deps.store.upsert_dict(heard, corrected, Utc::now())?;
-        self.learned.lock().unwrap().push(DictEntry {
+        lock_or_recover(&self.learned).push(DictEntry {
             heard: heard.into(),
             corrected: corrected.into(),
         });
@@ -528,12 +529,12 @@ impl DictationEngine {
     }
 
     pub fn cancel(&self) -> Result<()> {
-        let mut started = self.started.lock().unwrap();
+        let mut started = lock_or_recover(&self.started);
         if started.take().is_none() {
             return Ok(());
         }
         let _ = self.deps.audio.stop();
-        self.injected.lock().unwrap().clear();
+        lock_or_recover(&self.injected).clear();
         drop(started);
         self.deps.emit(AppEvent::State(crate::voice::State::Idle));
         Ok(())
