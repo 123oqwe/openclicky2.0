@@ -1,0 +1,2 @@
+platform: any
+a-poisoned-lock-cannot-cascade|python3 scripts/break-one.py crates/core/src/clock.rs "let mut guard = lock_or_recover(&START);" "let mut guard = START.lock().unwrap();"|python3 scripts/check-lock-unwrap.py
