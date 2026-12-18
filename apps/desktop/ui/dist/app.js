@@ -748,8 +748,8 @@ const T = window.__TAURI__;
         case 'Delta': appendSubtitle(d && d.text ? d.text : ''); break;
         case 'Answer':
           if (d && typeof d.text === 'string') $('answer').textContent = d.text;
+          $('subtitle').textContent = '';
           break;
-        case 'Subtitle': appendSubtitle(d && d.text ? d.text : ''); break;
         case 'Dictation':
           $('subtitle').textContent = t('dictation', { text: (d && d.text) || '' });
           break;
