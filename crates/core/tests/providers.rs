@@ -265,6 +265,32 @@ fn openai_request_carries_images_and_tools() {
 }
 
 #[test]
+fn a_reasoning_model_with_tools_asks_for_no_reasoning() {
+    let http = FakeHttp::json(200, r#"{"choices":[{"message":{"content":"ok"}}]}"#);
+    let p = openai::OpenAi::new(http.clone(), cfg(ProviderKind::Openai), key());
+    let mut req = ChatRequest::simple("gpt-6-luna", "s", "u");
+    req.tools.push(ToolSpec {
+        name: "finish".into(),
+        description: "d".into(),
+        schema: serde_json::json!({"type":"object"}),
+    });
+    p.complete(&req).unwrap();
+    let sent = http.body().unwrap();
+    assert_eq!(sent["reasoning_effort"].as_str(), Some("none"),
+        "chat/completions refuses function tools on a reasoning model unless reasoning is off (#452)");
+    assert!(sent.get("tools").is_some());
+
+    let plain = FakeHttp::json(200, r#"{"choices":[{"message":{"content":"ok"}}]}"#);
+    let p2 = openai::OpenAi::new(plain.clone(), cfg(ProviderKind::Openai), key());
+    p2.complete(&ChatRequest::simple("gpt-6-luna", "s", "u"))
+        .unwrap();
+    assert!(
+        plain.body().unwrap().get("reasoning_effort").is_none(),
+        "no tools, no reasoning override"
+    );
+}
+
+#[test]
 fn a_reasoning_model_gets_max_completion_tokens_and_no_temperature() {
     for model in [
         "o1",

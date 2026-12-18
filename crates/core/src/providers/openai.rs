@@ -106,6 +106,11 @@ impl OpenAi {
             body["stream_options"] = json!({ "include_usage": true });
         }
         if !req.tools.is_empty() {
+            if is_reasoning_model(&req.model) {
+                // /v1/chat/completions refuses function tools on a reasoning model
+                // unless reasoning is switched off for the call (#452).
+                body["reasoning_effort"] = json!("none");
+            }
             body["tools"] = Value::Array(
                 req.tools
                     .iter()
