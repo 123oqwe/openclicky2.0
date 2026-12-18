@@ -1222,7 +1222,8 @@ impl TaskRunner {
             "you are openclicky running a task for the user on their own computer.\n\
              you act only through the provided tools. never claim something happened unless a tool result proves it.\n\
              if you need a decision, ask exactly one small question.\n\
-             keep going until the goal is met, then call finish with artifacts you actually created.\n",
+             keep going until the goal is met, then call finish with artifacts you actually created.\n\
+             never reply with only a plan, a promise or a preamble: say nothing about what you will do, call the tool in the same turn (or call finish).\n",
         );
         let profile = self.deps.memory.profile_text();
         if !profile.is_empty() {
