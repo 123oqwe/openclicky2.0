@@ -577,3 +577,15 @@ test('the memory card refreshes after remembering and forgetting a line', async 
   assert.equal($('memoryLines').textContent, '喜欢表格');
   assert.equal($('forgetText').value, '');
 });
+
+test('the live answer line counts each streamed delta once and clears on the final answer', async () => {
+  const { $, listeners } = await openWindow();
+  listeners['app-event']({ payload: { kind: 'Delta', data: { text: '屏幕' } } });
+  listeners['app-event']({ payload: { kind: 'Subtitle', data: { text: '屏幕' } } });
+  listeners['app-event']({ payload: { kind: 'Delta', data: { text: '上有窗口' } } });
+  listeners['app-event']({ payload: { kind: 'Subtitle', data: { text: '上有窗口' } } });
+  assert.equal($('subtitle').textContent, '屏幕上有窗口');
+  listeners['app-event']({ payload: { kind: 'Answer', data: { text: '屏幕上有窗口。' } } });
+  assert.equal($('subtitle').textContent, '');
+  assert.equal($('answer').textContent, '屏幕上有窗口。');
+});
