@@ -344,8 +344,7 @@ const T = window.__TAURI__;
           ? t('today_tokens_none')
           : t('today_tokens', { input: u.input_tokens, output: u.output_tokens });
         $('usage').textContent =
-          t('today_usage', { used: u.daily_used.toFixed(1), limit: u.daily_limit, percent: u.percent.toFixed(0) }) +
-          tokens + t('about_questions', { n: u.about_questions }) + (u.blocked ? ' ' + t('blocked') : '');
+          tokens + (u.blocked ? ' ' + t('blocked') : '');
 
         const request = ++taskRequest;
         const tasks = await invoke('tasks');
