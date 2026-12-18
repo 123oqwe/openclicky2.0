@@ -242,6 +242,12 @@ install_desktop() {
         fi
         desktop_installed=1
         say "installed the desktop app at ${mac_app}"
+        # A second copy with the same bundle id under /Applications wins
+        # LaunchServices, so opening the freshly installed one starts the stale
+        # bundle instead (#448).
+        if [ -d /Applications/OpenClicky.app ] && [ "/Applications/OpenClicky.app" != "$mac_app" ]; then
+            say "  note: /Applications/OpenClicky.app is another copy with the same bundle id; macOS may start that one instead. Remove it: sudo rm -rf /Applications/OpenClicky.app"
+        fi
     else
         # dpkg-deb -x needs no root and no dpkg database: it unpacks the archive into
         # a directory, which is all this needs.
