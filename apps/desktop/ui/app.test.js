@@ -589,3 +589,11 @@ test('the live answer line counts each streamed delta once and clears on the fin
   assert.equal($('subtitle').textContent, '');
   assert.equal($('answer').textContent, '屏幕上有窗口。');
 });
+
+test('the usage card shows the tokens, not a quota out of units', async () => {
+  const { $ } = await openWindow({
+    usage: () => ({ daily_used: 14, daily_limit: 200, percent: 7, about_questions: 199, input_tokens: 1200, output_tokens: 300 }),
+  });
+  assert.equal($('usage').textContent, 'today_tokens');
+  assert.doesNotMatch($('usage').textContent, /today_usage|about_questions/);
+});
