@@ -509,6 +509,9 @@ impl Secrets for PlatformSecrets {
                     let read_back = keychain::get(&name);
                     // A successful write that cannot be read back is not a success.
                     if wrote.is_ok() && matches!(&read_back, Ok(Some(v)) if v == value.expose()) {
+                        // A newer key makes the pre-scope entry stale; left in place it
+                        // wins the next read through adopt_unscoped (#447).
+                        let _ = keychain::delete(key);
                         return Ok(());
                     }
                     // Which of the two halves failed matters, because a refused
@@ -524,7 +527,13 @@ impl Secrets for PlatformSecrets {
                     };
                     self.drop_keychain(why);
                 }
-                SecretArm::File => return self.file_set(key, value.expose()),
+                SecretArm::File => {
+                    let done = self.file_set(key, value.expose());
+                    if done.is_ok() {
+                        let _ = keychain::delete(key);
+                    }
+                    return done;
+                }
             }
         }
         self.memory()
