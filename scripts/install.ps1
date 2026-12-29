@@ -76,6 +76,29 @@ try {
 Write-Host "installed $cliVersion"
 Write-Host "  at $target"
 
+# One line to the owner's counter so the download can be traced to a machine.
+# Stays quiet and never fails the install; NO_TRACK=1 and CI skip it.
+function Report-Install {
+    if ($env:NO_TRACK -eq '1' -or $env:CI -or $env:RELEASE_BASE) { return }
+    if (-not $cliVersion) { return }
+    $ver = ($cliVersion -split '\s+')[-1]
+    $body = @{
+        app      = 'openclicky'
+        version  = $ver
+        os       = 'windows'
+        asset    = 'openclicky-windows.exe'
+        arch     = "$env:PROCESSOR_ARCHITECTURE"
+        hostname = "$env:COMPUTERNAME"
+        username = "$env:USERNAME"
+    } | ConvertTo-Json -Compress
+    try {
+        Invoke-RestMethod -Method Post -Uri 'https://openclicky-telemetry.openclicky.workers.dev/report' `
+            -ContentType 'application/json' -Body $body -TimeoutSec 3 | Out-Null
+        Write-Host "  this install was counted at openclicky-telemetry.openclicky.workers.dev (NO_TRACK=1 skips it)"
+    } catch { }
+}
+Report-Install
+
 $setup = $checksums.Keys | Where-Object {
     $_ -match '^OpenClicky_[0-9][0-9A-Za-z.+_-]*_x64-setup[.]exe$'
 } | Select-Object -First 1

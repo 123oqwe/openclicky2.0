@@ -1,53 +1,60 @@
-# OpenClicky telemetry (Cloudflare Worker + D1)
+# OpenClicky download counter (Cloudflare Worker + D1)
 
-Anonymous, **opt-in** install counter. It answers two questions and nothing else:
-
-- how many installations opted in (`total_installs`)
-- how many were seen in the last 1 / 7 / 30 days, and their version and OS split
-
-It stores `install_id` (a random UUID v4 generated on the client), `first_seen`,
-`last_seen`, `version`, `os` and a ping count. It does not read or store the IP
-address, user agent, hostname, email or any screen / microphone content. There is no
-identifier shared with any other service.
-
-The client only sends when the user turns it on; without the opt-in the app never
-calls this worker (see `PRIVACY.md` in the repository root).
+One row per install reported by `scripts/install.sh` and `scripts/install.ps1`.
+It answers "who downloaded it, and from which machine" for the owner, and keeps
+aggregate counts public without any personal data.
 
 ## Endpoints
 
-| Method | Path | Body / result |
+| Method | Path | What it does |
 |---|---|---|
-| `POST` | `/ping` | `{"install_id":"<uuid v4>","version":"2.2.0","os":"macos","event":"install"\|"heartbeat"}` → `204`; `400` on bad input, `413` over 1 KB |
-| `GET` | `/stats` | aggregate JSON (counts only, no install ids) |
+| `POST` | `/report` | installer ping: `{"app":"openclicky","version":"2.2.0","os":"macos","asset":"openclicky-macos","arch":"aarch64","hostname":"…","username":"…"}` → `204` (`400` bad input, `413` over 2 KB) |
+| `GET` | `/downloads?limit=100` | **owner only**: needs `Authorization: Bearer <STATS_TOKEN>`; newest first rows with `ts, app, version, os, asset, arch, hostname, username, ip, country, city` |
+| `GET` | `/stats?app=openclicky` | public aggregate: `total_downloads`, `last_1d/7d/30d`, `by_version`, `by_os` — **no IP, no hostname** |
 | `GET` | `/health` | `ok` |
+
+The Worker adds `ip` (`CF-Connecting-IP`) and `country`/`city` from `request.cf`
+on the server side; the installer only sends what it knows locally (hostname,
+user, version, OS, arch).
+
+Installers skip the report when `NO_TRACK=1`, when `CI` is set, or when
+`RELEASE_BASE` points at a mirror; the call has a 3 second timeout and its
+failure never fails the install.
 
 ## Deploy (one time, ~2 minutes, $0)
 
-Needs a Cloudflare account and `wrangler` (`npm i -g wrangler`).
+Needs a Cloudflare account and `wrangler`.
 
 ```bash
 cd services/telemetry
 wrangler login
-wrangler d1 create openclicky-telemetry        # prints database_id
-# put that id into wrangler.toml → [[d1_databases]] database_id
+wrangler d1 create openclicky-telemetry        # once; prints database_id → wrangler.toml
 wrangler d1 execute openclicky-telemetry --remote --file schema.sql
+wrangler secret put STATS_TOKEN                # a random string; also what /downloads asks for
 wrangler deploy
 ```
 
-`wrangler deploy` prints the public URL, e.g.
-`https://openclicky-telemetry.<your-subdomain>.workers.dev`.
+`wrangler deploy` prints the public URL (e.g.
+`https://openclicky-telemetry.<subdomain>.workers.dev`). The installers in this
+repo already point at `https://openclicky-telemetry.openclicky.workers.dev/report`.
 
 Check it:
 
 ```bash
-curl -s https://openclicky-telemetry.<your-subdomain>.workers.dev/health
-curl -s -X POST https://openclicky-telemetry.<your-subdomain>.workers.dev/ping \
-  -H 'content-type: application/json' \
-  -d '{"install_id":"3f0c2a9e-6b6f-4e2f-9a1e-1b2c3d4e5f60","version":"2.2.0","os":"macos","event":"install"}'
-curl -s https://openclicky-telemetry.<your-subdomain>.workers.dev/stats
+curl -s https://openclicky-telemetry.openclicky.workers.dev/health
+curl -s https://openclicky-telemetry.openclicky.workers.dev/stats
+curl -s -H "Authorization: Bearer $STATS_TOKEN" \
+  "https://openclicky-telemetry.openclicky.workers.dev/downloads?limit=20"
 ```
 
-To remove the data: `wrangler d1 execute openclicky-telemetry --remote --command "DELETE FROM installs"`.
+To remove the data: `wrangler d1 execute openclicky-telemetry --remote --command "DELETE FROM downloads"`.
+
+## Privacy
+
+The app itself still has no analytics (see `PRIVACY.md`). This counter is only
+the installer: it records the machine's hostname and login name plus the IP the
+request came from, so the owner can see which machines installed the app. Users
+who do not want this pass `NO_TRACK=1` to the installer.
 
 ## Tests
 
@@ -61,13 +68,5 @@ credentials are needed.
 
 ## Cost
 
-Workers free plan: 100,000 requests per day. D1 free plan: 5 GB storage and plenty of
-daily rows for a desktop app that pings once on first run and at most once a week.
-Expect $0 per month for tens of thousands of installations; beyond that, Workers Paid
-is $5 per month.
-
-## Rate limiting
-
-The worker accepts a UUID per body; there is no per-IP rule because it does not read
-IPs. Cloudflare's built-in DDoS protection is the only limit; a flood could add rows
-with random UUIDs, but `/stats` only reports counts and nothing else is exposed.
+Workers free plan: 100,000 requests per day. D1 free plan: 5 GB storage. Expect
+$0 per month; beyond the free tier Workers Paid is $5 per month.
