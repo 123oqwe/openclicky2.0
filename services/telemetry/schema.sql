@@ -16,7 +16,11 @@ CREATE TABLE IF NOT EXISTS downloads (
   username TEXT NOT NULL DEFAULT '',
   ip       TEXT NOT NULL DEFAULT '',
   country  TEXT NOT NULL DEFAULT '',
-  city     TEXT NOT NULL DEFAULT ''
+  city     TEXT NOT NULL DEFAULT '',
+  asn      INTEGER NOT NULL DEFAULT 0,
+  org      TEXT NOT NULL DEFAULT '',
+  kind     TEXT NOT NULL DEFAULT '',
+  reasons  TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_downloads_app_ts ON downloads (app, ts);

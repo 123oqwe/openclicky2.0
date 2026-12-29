@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { handle, parseReport } from "../src/index.js";
+import { classify, handle, parseReport } from "../src/index.js";
 
 // Enough of the D1 API for the statements the worker sends.
 class FakeDb {
@@ -19,8 +19,23 @@ class FakeDb {
       },
       async run() {
         if (!sql.includes("INSERT INTO downloads")) throw new Error(`unexpected write: ${sql}`);
-        const [ts, app, version, os, asset, arch, hostname, username, ip, country, city] =
-          statement.args;
+        const [
+          ts,
+          app,
+          version,
+          os,
+          asset,
+          arch,
+          hostname,
+          username,
+          ip,
+          country,
+          city,
+          asn,
+          org,
+          kind,
+          reasons,
+        ] = statement.args;
         db.rows.push({
           id: db.nextId++,
           ts,
@@ -34,6 +49,10 @@ class FakeDb {
           ip,
           country,
           city,
+          asn,
+          org,
+          kind,
+          reasons,
         });
         return { success: true };
       },
@@ -130,7 +149,9 @@ test("POST /report stores the row with IP, geo, host and user", async () => {
   const env = fakeEnv();
   const request = reportRequest(GOOD);
   // A mock request object: Cloudflare's `request.cf` is not on standard Request.
-  Object.defineProperty(request, "cf", { value: { country: "US", city: "San Jose" } });
+  Object.defineProperty(request, "cf", {
+    value: { country: "US", city: "San Jose", asn: 7922, asOrganization: "Comcast Cable" },
+  });
   const response = await handle(request, env, NOW);
   assert.equal(response.status, 204);
   assert.deepEqual(env.DB.rows[0], {
@@ -146,6 +167,10 @@ test("POST /report stores the row with IP, geo, host and user", async () => {
     ip: "203.0.113.9",
     country: "US",
     city: "San Jose",
+    asn: 7922,
+    org: "Comcast Cable",
+    kind: "human",
+    reasons: "",
   });
 });
 
@@ -164,6 +189,22 @@ test("POST /report refuses bad JSON, oversize bodies and unknown fields", async 
   const unknown = reportRequest({ ...GOOD, hostname: 1 });
   assert.equal((await handle(unknown, env, NOW)).status, 400);
   assert.equal(env.DB.rows.length, 0);
+});
+
+test("classify flags datacenter orgs, runner hosts and ci users as bots", () => {
+  assert.deepEqual(classify({ hostname: "MacBook-Pro", username: "guanjie", org: "Comcast Cable" }), {
+    kind: "human",
+    reasons: [],
+  });
+  const runner = classify({ hostname: "gh-runner-01", username: "runner", org: "GitHub Actions" });
+  assert.equal(runner.kind, "bot");
+  assert.equal(runner.reasons.length, 3);
+  const dc = classify({ org: "Hetzner Online GmbH" });
+  assert.equal(dc.kind, "bot");
+  assert.match(dc.reasons[0], /datacenter/);
+  const low = classify({ botScore: 5 });
+  assert.equal(low.kind, "bot");
+  assert.match(low.reasons[0], /bot score/);
 });
 
 test("GET /downloads needs the bearer token and lists newest first", async () => {

@@ -22,6 +22,25 @@ const ALLOWED_FIELDS = new Set([
 ]);
 const SHORT_TEXT = /^[0-9A-Za-z._ -]{0,64}$/;
 
+const DATACENTER = /amazon|aws|google|microsoft|azure|cloudflare|digitalocean|hetzner|ovh|oracle|akamai|linode|vultr|scaleway|alibaba|tencent|huawei|fly\.io|railway|render|fastly|github|gitlab|datacenter|hosting|server/i;
+const BOT_HOST =
+  /(^|[^a-z])(runner|build|buildkite|jenkins|ci|github|gitlab|actions|docker|container|kube|pod|sandbox|agent|bot|eval|llm|vps|cloud|server|host)([^a-z]|$)|^ip-\d|^\d{1,3}(-\d{1,3}){3}|^ec2-|^compute-|^localhost$/i;
+const BOT_USER =
+  /^(root|runner|ubuntu|debian|admin|administrator|ci|jenkins|buildkite|github|circleci|actions|sandbox|agent|bot|docker|ec2-user|azureuser|opc|vagrant|user)$/i;
+
+/**
+ * Best-effort "bot or human" verdict from what the edge and the installer know.
+ * Never returns a certainty: the reasons list says which signals fired.
+ */
+export function classify({ hostname = "", username = "", org = "", botScore } = {}) {
+  const reasons = [];
+  if (typeof botScore === "number" && botScore < 30) reasons.push(`bot score ${botScore}`);
+  if (org && DATACENTER.test(org)) reasons.push(`datacenter asn: ${org}`);
+  if (hostname && BOT_HOST.test(hostname)) reasons.push(`hostname: ${hostname}`);
+  if (username && BOT_USER.test(username)) reasons.push(`username: ${username}`);
+  return { kind: reasons.length ? "bot" : "human", reasons };
+}
+
 /**
  * Validate a parsed report body. Returns {ok:true, report} or {ok:false, error}.
  */
@@ -95,11 +114,21 @@ function geo(request) {
 async function recordDownload(db, report, request, now) {
   const ip = clientIp(request);
   const { country, city } = geo(request);
+  const cf = request.cf || {};
+  const asn = Number(cf.asn) || 0;
+  const org = cf.asOrganization || "";
+  const botScore = cf.botManagement && Number(cf.botManagement.score);
+  const { kind, reasons } = classify({
+    hostname: report.hostname,
+    username: report.username,
+    org,
+    botScore: Number.isFinite(botScore) ? botScore : undefined,
+  });
   await db
     .prepare(
       `INSERT INTO downloads
-         (ts, app, version, os, asset, arch, hostname, username, ip, country, city)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+         (ts, app, version, os, asset, arch, hostname, username, ip, country, city, asn, org, kind, reasons)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)`,
     )
     .bind(
       now,
@@ -113,6 +142,10 @@ async function recordDownload(db, report, request, now) {
       ip,
       country,
       city,
+      asn,
+      org,
+      kind,
+      reasons.join("; "),
     )
     .run();
 }
@@ -172,7 +205,8 @@ async function readStats(db, now, app) {
 async function readDownloads(db, limit) {
   const rows = await db
     .prepare(
-      `SELECT id, ts, app, version, os, asset, arch, hostname, username, ip, country, city
+      `SELECT id, ts, app, version, os, asset, arch, hostname, username, ip, country, city,
+              asn, org, kind, reasons
        FROM downloads ORDER BY id DESC LIMIT ?1`,
     )
     .bind(limit)
