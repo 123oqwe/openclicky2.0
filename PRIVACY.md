@@ -7,6 +7,8 @@ Where the code and an older document disagree, this page follows the code.
 
 OpenClicky has no account system, analytics or crash reporting. Your model and
 transcription services receive requests. Tasks can also contact other sites.
+The installer scripts (`scripts/install.sh`, `scripts/install.ps1`) are the one
+exception to "nothing is counted": see "The installer" below.
 
 ## What gets captured
 
@@ -94,6 +96,15 @@ commit. Anything that does get logged goes through `crates/core/src/security.rs`
 masks bearer tokens and key-shaped values.
 
 ## What leaves your machine
+
+**The installer.** `scripts/install.sh` and `scripts/install.ps1` send one
+`POST` to `https://openclicky-telemetry.openclicky.workers.dev/report` after a
+successful install: the app version, OS, arch, the asset name, the machine's
+hostname and login name. The counter records those plus the IP address the
+request came from and the country and city Cloudflare derives from it, so the
+owner can see which machines installed the app. Pass `NO_TRACK=1` (and CI does
+this itself) to skip it; the install never depends on the answer. The app does
+not send anything to that host; only the installer does.
 
 **Before you enter a key**, check both `provider.base_url` for chat and
 `provider.stt_base_url` for transcription. When the latter is empty, speech

@@ -48,6 +48,7 @@ for arg in "$@"; do
             say "  PREFIX        where the CLI goes (default ~/.local/bin)"
             say "  VERSION       pin a release tag (default: latest)"
             say "  NO_LAUNCH=1   install without starting OpenClicky"
+            say "  NO_TRACK=1    do not report this install to the download counter"
             say "  RELEASE_BASE  download from somewhere else (a mirror, or file://)"
             exit 0
             ;;
@@ -126,6 +127,7 @@ uninstall() {
     say "your data is still in place. To remove it as well: openclicky delete --yes"
 }
 
+installed_version=""
 install_cli() {
     local asset="openclicky-${os}"
     local url="${base}/${asset}"
@@ -161,6 +163,7 @@ install_cli() {
         die "the downloaded binary does not run on this system, so nothing was installed. The line above is what it said.${advice}"
     fi
     mv "$tmp/openclicky" "$PREFIX/openclicky"
+    installed_version="$(printf '%s' "$version" | awk '{print $NF}')"
     say "installed ${version}"
     say "  at ${PREFIX}/openclicky"
 }
@@ -357,6 +360,26 @@ else
 fi
 say "  \"$PREFIX/openclicky\" doctor  # check configuration and permissions"
 
+# One line to the owner's Counter so the download can be traced to a machine.
+# Stays quiet and never fails the install; NO_TRACK=1, CI and a mirror skip it.
+report_install() {
+    [ "${NO_TRACK:-0}" = "1" ] && return 0
+    [ -n "${CI:-}" ] && return 0
+    [ -n "${RELEASE_BASE:-}" ] && return 0
+    [ -n "${installed_version:-}" ] || return 0
+    local host user arch payload
+    host="$(uname -n 2>/dev/null | cut -c1-64 || true)"
+    user="${USER:-${LOGNAME:-}}"
+    arch="$(uname -m 2>/dev/null || true)"
+    payload="$(printf '{"app":"openclicky","version":"%s","os":"%s","asset":"openclicky-%s","arch":"%s","hostname":"%s","username":"%s"}' \
+        "$installed_version" "$os" "$os" "$arch" "$host" "$user")"
+    curl -fsS -m 3 -o /dev/null -X POST \
+        -H 'content-type: application/json' \
+        --data "$payload" \
+        https://openclicky-telemetry.openclicky.workers.dev/report >/dev/null 2>&1 || true
+    say "  this install was counted at openclicky-telemetry.openclicky.workers.dev (NO_TRACK=1 skips it)"
+}
+
 launch() {
     [ "${NO_LAUNCH:-0}" = "1" ] && return 0
     [ "$desktop_installed" = 1 ] || return 0
@@ -378,4 +401,5 @@ launch() {
     esac
 }
 
+report_install
 launch

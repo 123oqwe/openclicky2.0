@@ -1,0 +1,12 @@
+name = "openclicky-telemetry"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "openclicky-telemetry"
+# Fill in after `wrangler d1 create openclicky-telemetry` (see README).
+database_id = "3f857db8-e42e-468c-a8d5-c7a80a68dc3c"
+
+[observability]
+enabled = false
