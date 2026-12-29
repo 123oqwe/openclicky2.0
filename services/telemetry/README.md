@@ -9,12 +9,16 @@ aggregate counts public without any personal data.
 | Method | Path | What it does |
 |---|---|---|
 | `POST` | `/report` | installer ping: `{"app":"openclicky","version":"2.2.0","os":"macos","asset":"openclicky-macos","arch":"aarch64","hostname":"…","username":"…"}` → `204` (`400` bad input, `413` over 2 KB) |
-| `GET` | `/downloads?limit=100` | **owner only**: needs `Authorization: Bearer <STATS_TOKEN>`; newest first rows with `ts, app, version, os, asset, arch, hostname, username, ip, country, city` |
+| `GET` | `/downloads?limit=100` | **owner only**: needs `Authorization: Bearer <STATS_TOKEN>`; newest first rows with `ts, app, version, os, asset, arch, hostname, username, ip, country, city, asn, org, kind, reasons` |
 | `GET` | `/stats?app=openclicky` | public aggregate: `total_downloads`, `last_1d/7d/30d`, `by_version`, `by_os` — **no IP, no hostname** |
 | `GET` | `/health` | `ok` |
 
-The Worker adds `ip` (`CF-Connecting-IP`) and `country`/`city` from `request.cf`
-on the server side; the installer only sends what it knows locally (hostname,
+`kind` is a three-state guess: `bot` when a datacenter ASN, a runner-like
+hostname, a CI user name or a low bot score fires; `human` only when a personal
+machine hostname (`MacBook…`, `LAPTOP-…`…) or a high bot score fires; otherwise
+`unknown`. `reasons` lists what fired. The Worker adds `ip`
+(`CF-Connecting-IP`), `country`/`city`/`asn`/`org` from `request.cf` on the
+server side; the installer only sends what it knows locally (hostname,
 user, version, OS, arch).
 
 Installers skip the report when `NO_TRACK=1`, when `CI` is set, or when

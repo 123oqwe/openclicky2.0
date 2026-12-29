@@ -27,18 +27,25 @@ const BOT_HOST =
   /(^|[^a-z])(runner|build|buildkite|jenkins|ci|github|gitlab|actions|docker|container|kube|pod|sandbox|agent|bot|eval|llm|vps|cloud|server|host)([^a-z]|$)|^ip-\d|^\d{1,3}(-\d{1,3}){3}|^ec2-|^compute-|^localhost$/i;
 const BOT_USER =
   /^(root|runner|ubuntu|debian|admin|administrator|ci|jenkins|buildkite|github|circleci|actions|sandbox|agent|bot|docker|ec2-user|azureuser|opc|vagrant|user)$/i;
+const HUMAN_HOST = /macbook|imac|mac-?mini|mac-?studio|mac-?pro|laptop-|desktop-|thinkpad|surface|iphone|ipad/i;
 
 /**
- * Best-effort "bot or human" verdict from what the edge and the installer know.
- * Never returns a certainty: the reasons list says which signals fired.
+ * Best-effort "bot, human or unknown" verdict from what the edge and the installer
+ * know. A bot signal wins; otherwise a positive personal-machine signal is needed
+ * for "human"; with nothing to go on it says "unknown". `reasons` names the signals.
  */
 export function classify({ hostname = "", username = "", org = "", botScore } = {}) {
-  const reasons = [];
-  if (typeof botScore === "number" && botScore < 30) reasons.push(`bot score ${botScore}`);
-  if (org && DATACENTER.test(org)) reasons.push(`datacenter asn: ${org}`);
-  if (hostname && BOT_HOST.test(hostname)) reasons.push(`hostname: ${hostname}`);
-  if (username && BOT_USER.test(username)) reasons.push(`username: ${username}`);
-  return { kind: reasons.length ? "bot" : "human", reasons };
+  const botReasons = [];
+  const humanReasons = [];
+  if (typeof botScore === "number" && botScore < 30) botReasons.push(`bot score ${botScore}`);
+  if (org && DATACENTER.test(org)) botReasons.push(`datacenter asn: ${org}`);
+  if (hostname && BOT_HOST.test(hostname)) botReasons.push(`hostname: ${hostname}`);
+  if (username && BOT_USER.test(username)) botReasons.push(`username: ${username}`);
+  if (botReasons.length) return { kind: "bot", reasons: botReasons };
+  if (typeof botScore === "number" && botScore >= 30) humanReasons.push(`bot score ${botScore}`);
+  if (hostname && HUMAN_HOST.test(hostname)) humanReasons.push(`hostname: ${hostname}`);
+  if (humanReasons.length) return { kind: "human", reasons: humanReasons };
+  return { kind: "unknown", reasons: ["no bot or personal-machine signal"] };
 }
 
 /**

@@ -170,7 +170,7 @@ test("POST /report stores the row with IP, geo, host and user", async () => {
     asn: 7922,
     org: "Comcast Cable",
     kind: "human",
-    reasons: "",
+    reasons: "hostname: MacBook-Pro",
   });
 });
 
@@ -191,11 +191,12 @@ test("POST /report refuses bad JSON, oversize bodies and unknown fields", async 
   assert.equal(env.DB.rows.length, 0);
 });
 
-test("classify flags datacenter orgs, runner hosts and ci users as bots", () => {
+test("classify is three-state: bot on signals, human on a personal machine, else unknown", () => {
   assert.deepEqual(classify({ hostname: "MacBook-Pro", username: "guanjie", org: "Comcast Cable" }), {
     kind: "human",
-    reasons: [],
+    reasons: ["hostname: MacBook-Pro"],
   });
+  assert.equal(classify({ hostname: "workstation", username: "alice", org: "Some ISP" }).kind, "unknown");
   const runner = classify({ hostname: "gh-runner-01", username: "runner", org: "GitHub Actions" });
   assert.equal(runner.kind, "bot");
   assert.equal(runner.reasons.length, 3);
